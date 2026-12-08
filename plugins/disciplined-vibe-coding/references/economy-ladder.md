@@ -11,7 +11,7 @@ Build continues. A rung never steps down mid-build.
 | Rung | When | Ceremony |
 |---|---|---|
 | one-liner | 1 file, reversible, no open questions | intake is the chat line; no to-spec file, no plan file |
-| micro-spec | up to 3 files, reversible, no new dependency | 3-line micro-spec; 3-bullet plan; single commit |
+| micro-spec | up to 3 files, reversible, no new dependency | 3-line micro-spec; 3-bullet plan + feature bullet (bookkeeping, not counted); single commit |
 | full-spec | multi-file, irreversible, or a new dependency | full to-spec; full writing-plan; verify with fresh evidence |
 | project | spans sessions, needs milestones | to-spec per milestone under `.pipeline/plans/`; roadmap; Wayfinder mandatory |
 

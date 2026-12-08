@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.3.5 - 2026-12-07
+
+Every job now lists its features before building starts, and every check names
+the feature it proves. A feature with no check fails the done-claim instead of
+shipping on trust. Covered by `tests/dvc_behavioural.py` (97/97);
+`scripts/selfcheck.sh` passes 56/56 but is lint only and proves nothing on its
+own.
+
+- Added: feature map in Plan. The plan seeds a user-words feature list sized to
+  the rung: a feature phrase inside the one-liner chat line, one bookkeeping
+  bullet at micro-spec (it does not count toward the 3-bullet cap), and a
+  `Feature map` section from full-spec up, each feature paired with the check
+  that proves it. `templates/writing-plan.md` carries the section.
+- Added: feature map check in Verify. Every check names the user-visible
+  feature it proves, and a feature with no check FAILS the done-claim: the gap
+  is reported, never closed. The report gains a coverage count.
+- Fixed: a missing or stale map stops the claim instead of passing quietly. The
+  work goes back to Plan for a re-stamp (plan step 9 reverts the body to
+  DRAFT), then returns to Verify to prove. Verify never writes or patches the
+  map, so the reviewer stays independent of what it reviews.
+- Changed: the map is edited only in Plan, by re-stamp. Adding, dropping, or
+  rewording a feature is a scope decision, so it follows the same road the
+  execute ruling ledger sends structural changes down.
+- Changed: ladder carve-out at micro-spec, where the feature bullet is
+  bookkeeping and sits outside the 3-bullet plan cap.
+- Changed: `README.md` sells the change. A new "Proof you can read" section
+  explains it in plain words, and the install section gives both paths as
+  copy-paste commands.
+
 ## 0.3.4 - 2026-11-19
 
 The reviewer is independent per round. It used to ask every teardown round in

@@ -2,7 +2,7 @@
 name: disciplined-vibe-coding
 description: Run any coding task through Intake, Define, Economy gate, Plan, Teardown, Build, Verify, Commit — with Wayfinder tracking riding along. Use at the start of any build, fix, or multi-session project.
 phase: Any
-version: 0.3.4
+version: 0.3.5
 ---
 
 # Disciplined vibe-coding pipeline — end to end
@@ -145,6 +145,7 @@ Full format at full-spec rung and above (`templates/writing-plan.md`):
 steps, files touched, test strategy, verify criteria, commit message draft.
 At micro-spec rung it collapses to 3 bullets. Never freeform
 "I'll figure it out as I go."
+The plan carries a **feature map**: every user-visible feature in the user's words, each proved by a check. It scales with the rung — a feature phrase on the one-liner chat line, one bullet at micro-spec (bookkeeping, not one of the 3), a `Feature map` section from full-spec up.
 `to-tickets` fires on its conditions, not on request: at full-spec rung and above, with an approved plan, when the work needs the split (8+ steps, 2+ workers, or multi-session), it cuts ticket groups with explicit `blocked by:` edges inside this plan file. Draft before teardown; publish only after teardown passes and the quiz is approved — the quiz stays mandatory because publishing dispatches workers, and `scripts/dvc_tickets.py check --tickets <ids>` is the gate that tells the skill approval **and teardown** were recorded on this plan. Headless runs draft under `.pipeline/tickets/` and stop: with no `--interactive` approval they cannot pass that check. Do not fire below full-spec, on a plan already ticketed, or to publish from a headless run.
 
 ## 3.5. Teardown — goldfish review before code counts

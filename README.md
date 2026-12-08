@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
-[![Version](https://img.shields.io/badge/version-0.3.4-orange.svg)](plugins/disciplined-vibe-coding/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.5-orange.svg)](plugins/disciplined-vibe-coding/CHANGELOG.md)
 
 ## What it does
 
@@ -38,6 +38,18 @@ done is written down, no shipping past a failed check, no claiming success
 because a command did not error, no committing secrets, no rounding a
 near-miss up to good enough.
 
+## Proof you can read
+
+Before building starts, the agent writes down the features the job will
+deliver, in your words, and sizes that list to the job. Each check along the
+way names the feature it proves. A feature with no check fails the claim, so
+the work goes back to be proved instead of shipping on trust. The final report
+ends with a count: four features, four covered.
+
+This is how AI-built work earns trust without anyone reading every line. You
+read a list of features, you read a list of checks, and you see the two line
+up. A bigger job gets a longer list, not a looser one.
+
 ## Stakes-aware, not one-size-fits-all
 
 Every task gets a tier: **TOY** (learning, nothing at risk), **WORKFLOW**
@@ -64,16 +76,26 @@ as it goes, use this.
 
 Two ways in. Both are plain files; nothing to compile.
 
-**Path A: Ask your agent.** Paste this sentence into your coding assistant:
+**Path A: Ask your agent.** Copy this line into your coding assistant:
 
-> Install the disciplined-vibe-coding plugin from https://github.com/bmtrnavsky/disciplined-vibe-coding.
+```
+Install the disciplined-vibe-coding plugin from https://github.com/bmtrnavsky/disciplined-vibe-coding.
+```
 
-**Path B: Self install.**
+**Path B: Self install.** Run these two commands, then do the three steps
+below.
 
-1. Get the files: `git clone https://github.com/bmtrnavsky/disciplined-vibe-coding`, or download the ZIP from the same page and unzip it.
-2. Copy the persona (`SOUL.md`) and the skills folder into your assistant, using its own instructions for where written guidance lives.
-3. Open `USER.md.template`, fill in the bracketed lines about you and what you're building, and save it where your assistant reads it.
-4. Per-assistant details (exactly which folders to copy, and what changes when your assistant has no skill loader) are in `READERS.md`.
+```bash
+git clone https://github.com/bmtrnavsky/disciplined-vibe-coding
+cd disciplined-vibe-coding
+```
+
+1. Copy the persona (`SOUL.md`) and the skills folder into your assistant, using its own instructions for where written guidance lives.
+2. Open `USER.md.template`, fill in the bracketed lines about you and what you're building, and save it where your assistant reads it.
+3. Per-assistant details (exactly which folders to copy, and what changes when your assistant has no skill loader) are in `READERS.md`.
+
+No git? Use the green Code button on the repo page, choose Download ZIP, and
+unzip it. Everything after that is the same.
 
 ## How to use it
 

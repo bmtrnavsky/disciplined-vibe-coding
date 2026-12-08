@@ -16,6 +16,15 @@ Full-spec+ only, when `plan` offers the ticket breakdown: `### T<n> <title>` the
 Purpose: full list, so review can check blast radius.
 -
 
+## Feature map
+
+Purpose: the user-visible features this plan touches, one line each in the
+user's words, and the check that proves each one. Every feature needs a check;
+a feature with none fails Verify. Edited only by Plan, by re-stamp.
+| Feature (user's words) | Proved by |
+|---|---|
+| - | - |
+
 ## Test strategy
 
 Purpose: what fails first, what proves it passes (`test-first`: RED, then GREEN).
