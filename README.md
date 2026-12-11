@@ -1,5 +1,7 @@
 # A coding agent for non-engineers and vibe coders
 
+![Terminal demo: the spec-lock gate blocks the edit, then Verify passes](docs/terminal-demo.gif)
+
 ![Disciplined Vibe Coding](docs/social-preview.png)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
