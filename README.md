@@ -135,6 +135,17 @@ public-facing systems without a rollback plan and a second pair of eyes.
 On small, low-risk jobs it stays light; the heavier checks appear when the
 stakes do.
 
+## More in this suite
+
+Four public MIT projects, each usable on its own:
+
+| Project | What it gives you |
+|---|---|
+| [storm-fusion-research-pipeline](https://github.com/bmtrnavsky/storm-fusion-research-pipeline) | Multi-model research panel: seats retrieve and cite, a verifier checks every quote, a human holds the gates. |
+| [spec-driven-data-analysis](https://github.com/bmtrnavsky/spec-driven-data-analysis) | Data analysis that shows its work: the question is locked before the data opens, evidence is append-only, a fresh reviewer checks it. |
+| [scire-sensus](https://github.com/bmtrnavsky/scire-sensus) | Personal knowledge RAG on Postgres/pgvector: hybrid search where every hit carries its file path and page. |
+| [deepseek-whale](https://github.com/bmtrnavsky/deepseek-whale) | DeepSeek peak/off-peak pricing in the Hermes desktop titlebar, so you never pay full price by accident. |
+
 ## License
 
 MIT for everything original to this pack. The thirteen skills draw on
