@@ -402,10 +402,11 @@ def cmd_build(workdir, build_cmd):
             out, err = proc.communicate(timeout=30)
         except subprocess.TimeoutExpired:
             out, err = "", ""
-        (workdir / "build-log.txt").write_text(
+        dvc_report.safe_write_text(
+            workdir, workdir / "build-log.txt",
             f"$ {build_cmd}\nexit: timeout after {timeout}s\n"
             f"--- stdout ---\n{out or ''}"
-            f"--- stderr ---\n{err or ''}", encoding="utf-8")
+            f"--- stderr ---\n{err or ''}")
         print(f"build: TIMED OUT after {timeout}s; killed — failing the "
               f"run (DVC_BUILD_TIMEOUT={timeout})", flush=True)
         return "timeout"
@@ -416,11 +417,11 @@ def cmd_build(workdir, build_cmd):
     # build output, so the command and its captured output are recorded
     # as a workdir file (a reviewer that never sees what was built, or
     # that it ran at all, cannot review the build).
-    (workdir / "build-log.txt").write_text(
+    dvc_report.safe_write_text(
+        workdir, workdir / "build-log.txt",
         f"$ {build_cmd}\nexit: {rc}\n"
         f"--- stdout ---\n{out}"
         f"--- stderr ---\n{err}",
-        encoding="utf-8",
     )
     return rc
 

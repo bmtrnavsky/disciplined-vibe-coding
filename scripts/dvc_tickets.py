@@ -41,7 +41,12 @@ def _sha(path):
 
 def _plan_path(workdir, plan):
     if plan:
-        return Path(plan)
+        root = Path(workdir).resolve()
+        p = Path(plan)
+        p = (p if p.is_absolute() else root / p).resolve()
+        if p == root or root not in p.parents:
+            raise SystemExit(f"plan path escapes workdir: {plan}")
+        return p
     plans = sorted((Path(workdir) / PLANS_REL).glob("*.md"))
     if len(plans) != 1:
         raise SystemExit(f"cannot pick the plan ({len(plans)} under {PLANS_REL}/); "

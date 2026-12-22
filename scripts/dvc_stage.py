@@ -101,8 +101,11 @@ def log(workdir, stage_name, gate, result, reason="", by="", why="", plan=None):
     if by or why:
         rec["by"], rec["why"] = by, why
     if plan:
+        root = Path(workdir).resolve()
         p = Path(plan)
-        p = p if p.is_absolute() else Path(workdir) / p
+        p = (p if p.is_absolute() else root / p).resolve()
+        if p == root or root not in p.parents:
+            raise SystemExit(f"plan path escapes workdir: {plan}")
         if not p.is_file():
             raise SystemExit(f"plan not found: {p}")
         rec["plan"] = p.name

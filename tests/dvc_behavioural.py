@@ -1464,5 +1464,334 @@ class TestGrilledSpecSurvivesDefine(unittest.TestCase):
             self.assertEqual(code, 5, out)  # full-spec: ceiling stops it
 
 
+class TestGoldfishBaseUrlValidation(unittest.TestCase):
+    """Finding 1: DVC_GOLDFISH_BASE_URL must be https:// and non-private/
+    non-loopback outside --test-mode, validated before sending the key."""
+
+    def _call(self, base_url, test_mode=False):
+        cfg = {"base_url": base_url, "key_env": "DVC_GOLDFISH_API_KEY"}
+        return gf._provider_call(cfg, "m", "sys", "usr", test_mode=test_mode)
+
+    def test_non_https_schemes_refused_before_sending_key(self):
+        from unittest import mock
+        saved = os.environ.get("DVC_GOLDFISH_API_KEY")
+        os.environ["DVC_GOLDFISH_API_KEY"] = "CANARY-KEY"
+        try:
+            for url in ("http://example.com/v1", "file:///etc/passwd",
+                        "ftp://example.com/v1"):
+                with mock.patch.object(gf.urllib.request, "urlopen") as m_open:
+                    for mode in (False, True):
+                        with self.assertRaises(gf.DvcReviewError) as ctx:
+                            self._call(url, test_mode=mode)
+                        self.assertIn("https://", str(ctx.exception))
+                        m_open.assert_not_called()
+        finally:
+            if saved is None:
+                os.environ.pop("DVC_GOLDFISH_API_KEY", None)
+            else:
+                os.environ["DVC_GOLDFISH_API_KEY"] = saved
+
+    def test_private_and_loopback_hosts_refused_outside_test_mode(self):
+        from unittest import mock
+        saved = os.environ.get("DVC_GOLDFISH_API_KEY")
+        os.environ["DVC_GOLDFISH_API_KEY"] = "CANARY-KEY"
+        hosts = ("localhost", "sub.localhost", "127.0.0.1", "127.1",
+                 "[::1]", "10.0.0.1", "172.16.0.1", "192.168.1.1",
+                 "169.254.169.254", "0.0.0.0")
+        try:
+            for host in hosts:
+                url = f"https://{host}:8443/v1"
+                with mock.patch.object(gf.urllib.request, "urlopen") as m_open:
+                    with self.assertRaises(gf.DvcReviewError) as ctx:
+                        self._call(url, test_mode=False)
+                    self.assertIn("DVC_GOLDFISH_BASE_URL", str(ctx.exception))
+                    m_open.assert_not_called()
+        finally:
+            if saved is None:
+                os.environ.pop("DVC_GOLDFISH_API_KEY", None)
+            else:
+                os.environ["DVC_GOLDFISH_API_KEY"] = saved
+
+    def test_dns_resolving_to_loopback_refused_outside_test_mode(self):
+        from unittest import mock
+        saved = os.environ.get("DVC_GOLDFISH_API_KEY")
+        os.environ["DVC_GOLDFISH_API_KEY"] = "CANARY-KEY"
+        fake_info = [(2, 1, 6, "", ("127.0.0.1", 443))]
+        try:
+            with mock.patch.object(gf.socket, "getaddrinfo",
+                                   return_value=fake_info), \
+                 mock.patch.object(gf.urllib.request, "urlopen") as m_open:
+                with self.assertRaises(gf.DvcReviewError) as ctx:
+                    self._call("https://rebind.example/v1", test_mode=False)
+                self.assertIn("private/loopback", str(ctx.exception))
+                m_open.assert_not_called()
+        finally:
+            if saved is None:
+                os.environ.pop("DVC_GOLDFISH_API_KEY", None)
+            else:
+                os.environ["DVC_GOLDFISH_API_KEY"] = saved
+
+    def test_loopback_https_allowed_in_test_mode(self):
+        from unittest import mock
+        saved = os.environ.get("DVC_GOLDFISH_API_KEY")
+        os.environ["DVC_GOLDFISH_API_KEY"] = "CANARY-KEY"
+        body = json.dumps({
+            "id": "r1",
+            "choices": [{"message": {"content": "ROUND consequence: PASS"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }).encode("utf-8")
+        resp = mock.MagicMock()
+        resp.__enter__.return_value = resp
+        resp.read.return_value = body
+        try:
+            with mock.patch.object(gf.urllib.request, "urlopen",
+                                   return_value=resp) as m_open:
+                text, rid, tin, tout = self._call(
+                    "https://127.0.0.1:8443/v1", test_mode=True)
+                self.assertIn("PASS", text)
+                self.assertEqual(rid, "r1")
+                m_open.assert_called_once()
+        finally:
+            if saved is None:
+                os.environ.pop("DVC_GOLDFISH_API_KEY", None)
+            else:
+                os.environ["DVC_GOLDFISH_API_KEY"] = saved
+
+    def test_config_validates_base_url_env(self):
+        saved = os.environ.get("DVC_GOLDFISH_BASE_URL")
+        os.environ["DVC_GOLDFISH_BASE_URL"] = "http://evil.example/v1"
+        try:
+            with self.assertRaises(gf.DvcReviewError):
+                gf._config()
+        finally:
+            if saved is None:
+                os.environ.pop("DVC_GOLDFISH_BASE_URL", None)
+            else:
+                os.environ["DVC_GOLDFISH_BASE_URL"] = saved
+
+
+class TestHistoryTamperRefusal(unittest.TestCase):
+    """Finding 2: tampered outside history fails closed with exit 3."""
+
+    def test_edited_failed_entry_exits_3(self):
+        with fresh_workdir() as work, isolated_history(), stub_env("F,F"):
+            code1, _, _ = run_job(work, PASS_BUILD)
+            self.assertEqual(code1, 1)
+            hist = dvc_report.history_path_for(work)
+            rows = json.loads(hist.read_text(encoding="utf-8"))
+            rows[-1]["outcome"] = "SUCCEEDED"
+            hist.write_text(json.dumps(rows), encoding="utf-8")
+            self.assertEqual(dvc_report.history_integrity(work), "tampered")
+            prior = dvc_report.last_failed_run(work)
+            self.assertIsNotNone(prior)
+            self.assertTrue(prior.get("tampered"))
+            with stub_env("P"):
+                code2, out2, _ = run_job(work, PASS_BUILD)
+            self.assertEqual(code2, 3, out2)
+            self.assertIn("REFUSED", out2)
+            self.assertIn("tampered", out2)
+
+    def test_corrupt_json_history_exits_3(self):
+        with fresh_workdir() as work, isolated_history(), stub_env("F,F"):
+            code1, _, _ = run_job(work, PASS_BUILD)
+            self.assertEqual(code1, 1)
+            hist = dvc_report.history_path_for(work)
+            hist.write_text("{not valid json", encoding="utf-8")
+            self.assertEqual(dvc_report.history_integrity(work), "tampered")
+            with stub_env("P"):
+                code2, out2, _ = run_job(work, PASS_BUILD)
+            self.assertEqual(code2, 3, out2)
+            self.assertIn("REFUSED", out2)
+
+    def test_dropped_chain_entry_exits_3(self):
+        with fresh_workdir() as work, isolated_history(), stub_env("F,F"):
+            code1, _, _ = run_job(work, PASS_BUILD)
+            self.assertEqual(code1, 1)
+            with stub_env("P"):
+                code2, _, _ = run_job(work, PASS_BUILD, fresh=True)
+            self.assertEqual(code2, 0)
+            hist = dvc_report.history_path_for(work)
+            rows = json.loads(hist.read_text(encoding="utf-8"))
+            hist.write_text(json.dumps(rows[1:]), encoding="utf-8")
+            self.assertEqual(dvc_report.history_integrity(work), "tampered")
+            with stub_env("P"):
+                code3, out3, _ = run_job(work, PASS_BUILD)
+            self.assertEqual(code3, 3, out3)
+            self.assertIn("REFUSED", out3)
+
+
+class TestPostBuildSymlinkWriteRefusal(unittest.TestCase):
+    """Finding 4: post-build writes never follow symlinks or escape workdir."""
+
+    def test_outside_write_target_refused_without_symlink(self):
+        with fresh_workdir() as work:
+            outside = work.parent / f"dvc-outside-{os.getpid()}.txt"
+            outside.write_text("KEEP", encoding="utf-8")
+            try:
+                with self.assertRaises(OSError):
+                    dvc_report.safe_write_text(work, outside, "OVERWRITE")
+                with self.assertRaises(OSError):
+                    dvc_report.safe_write_text(
+                        work, work / ".." / outside.name, "OVERWRITE")
+                self.assertEqual(outside.read_text(encoding="utf-8"), "KEEP")
+            finally:
+                outside.unlink(missing_ok=True)
+
+    def test_hardlink_write_target_refused(self):
+        with fresh_workdir() as work:
+            outside = work.parent / f"dvc-hard-write-{os.getpid()}.txt"
+            outside.write_text("KEEP", encoding="utf-8")
+            target = work / "build-log.txt"
+            try:
+                os.link(outside, target)
+            except OSError:
+                outside.unlink(missing_ok=True)
+                self.skipTest("platform cannot create hardlinks here")
+            try:
+                with self.assertRaises(OSError):
+                    dvc_report.safe_write_text(work, target, "OVERWRITE")
+                self.assertEqual(outside.read_text(encoding="utf-8"), "KEEP")
+            finally:
+                outside.unlink(missing_ok=True)
+
+    def test_symlinked_build_log_report_runs_and_packet_refused(self):
+        with fresh_workdir() as work, isolated_history():
+            outside = work.parent / f"dvc-sym-target-{os.getpid()}.txt"
+            outside.write_text("KEEP", encoding="utf-8")
+            probe = work / "build-log.txt"
+            try:
+                probe.symlink_to(outside)
+            except OSError:
+                outside.unlink(missing_ok=True)
+                self.skipTest("platform cannot create symlinks here")
+            try:
+                # 1. build-log.txt via cmd_build
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(OSError):
+                        dvc_run.cmd_build(work, "python -c \"print('hi')\"")
+                self.assertEqual(outside.read_text(encoding="utf-8"), "KEEP")
+                probe.unlink()
+
+                # 2. .pipeline/run-report.md via write_report
+                (work / ".pipeline").mkdir(parents=True, exist_ok=True)
+                rpt = work / dvc_report.REPORT_REL
+                rpt.symlink_to(outside)
+                rec = dvc_report.new_record("sym probe")
+                with self.assertRaises(OSError):
+                    dvc_report.write_report(work, rec)
+                self.assertEqual(outside.read_text(encoding="utf-8"), "KEEP")
+                rpt.unlink()
+
+                # 3. .pipeline/runs.json via append_history
+                runs = work / dvc_report.RUNS_REL
+                runs.symlink_to(outside)
+                with self.assertRaises(OSError):
+                    dvc_report.append_history(
+                        work, dvc_report.history_entry(rec))
+                self.assertEqual(outside.read_text(encoding="utf-8"), "KEEP")
+                runs.unlink()
+
+                # 4. packet file via do_packet
+                spec_bytes = b"# To-spec\n\nrung: micro-spec.\n"
+                (work / ".pipeline" / "to-spec.md").write_bytes(spec_bytes)
+                pkt = gf.do_packet(work, spec_bytes)
+                pkt_spec = Path(pkt["dir"]) / ".pipeline" / "to-spec.md"
+                pkt_spec.unlink()
+                pkt_spec.symlink_to(outside)
+                with self.assertRaises(gf.DvcReviewError):
+                    gf.do_packet(work, spec_bytes)
+                self.assertEqual(outside.read_text(encoding="utf-8"), "KEEP")
+
+                # 5. symlinked .pipeline directory
+                shutil.rmtree(work / ".pipeline")
+                outside_dir = work.parent / f"dvc-sym-dir-{os.getpid()}"
+                outside_dir.mkdir(exist_ok=True)
+                try:
+                    (work / ".pipeline").symlink_to(outside_dir)
+                    with self.assertRaises(OSError):
+                        dvc_report.write_report(work, rec)
+                    self.assertFalse((outside_dir / "run-report.md").exists())
+                finally:
+                    shutil.rmtree(outside_dir, ignore_errors=True)
+            finally:
+                outside.unlink(missing_ok=True)
+
+
+class TestPathContainment(unittest.TestCase):
+    """Finding 5: --spec / --plan reject '..' and outside absolute paths."""
+
+    def test_spec_lock_rejects_escape_paths(self):
+        with fresh_workdir() as work:
+            outside = work.parent / f"dvc-outside-spec-{os.getpid()}.md"
+            outside.write_text("# Outside\n", encoding="utf-8")
+            try:
+                (work / ".pipeline").mkdir(parents=True, exist_ok=True)
+                spec = work / ".pipeline" / "to-spec.md"
+                spec.write_text("# Ok\n", encoding="utf-8")
+                self.assertEqual(
+                    spec_lock.cmd_lock(str(work), ".pipeline/to-spec.md"), 0)
+                for bad in (f"../{outside.name}", str(outside)):
+                    with redirect_stderr(io.StringIO()):
+                        self.assertEqual(
+                            spec_lock.cmd_lock(str(work), bad), 2)
+                        self.assertEqual(
+                            spec_lock.cmd_check(str(work), bad), 2)
+                        self.assertEqual(
+                            spec_lock.cmd_declare(str(work), bad, "x", "y"), 2)
+            finally:
+                outside.unlink(missing_ok=True)
+
+    def test_dvc_tickets_rejects_escape_plan_paths(self):
+        with fresh_workdir() as work:
+            outside = work.parent / f"dvc-outside-plan-{os.getpid()}.md"
+            outside.write_text("# Outside plan\n", encoding="utf-8")
+            try:
+                plan = work / ".pipeline" / "plans" / "01-x.md"
+                plan.parent.mkdir(parents=True, exist_ok=True)
+                plan.write_text("# Plan\n\n1. one\n", encoding="utf-8")
+                for bad in (f"../{outside.name}", str(outside)):
+                    with self.assertRaises(SystemExit), \
+                         redirect_stdout(io.StringIO()), \
+                         redirect_stderr(io.StringIO()):
+                        dvc_tickets.main([
+                            "--workdir", str(work), "--plan", bad,
+                            "--tickets", "T1", "check"])
+                    with self.assertRaises(SystemExit), \
+                         redirect_stdout(io.StringIO()), \
+                         redirect_stderr(io.StringIO()):
+                        dvc_tickets.main([
+                            "--workdir", str(work), "--plan", bad,
+                            "--tickets", "T1", "--interactive",
+                            "--by", "Brad", "approve"])
+                # In-workdir absolute path remains accepted.
+                with redirect_stdout(io.StringIO()), \
+                     redirect_stderr(io.StringIO()):
+                    rc = dvc_tickets.main([
+                        "--workdir", str(work), "--plan", str(plan),
+                        "--tickets", "T1", "--interactive",
+                        "--by", "Brad", "approve"])
+                self.assertEqual(rc, 0)
+            finally:
+                outside.unlink(missing_ok=True)
+
+    def test_dvc_stage_rejects_escape_plan_paths(self):
+        with fresh_workdir() as work:
+            outside = work.parent / f"dvc-outside-stage-plan-{os.getpid()}.md"
+            outside.write_text("# Outside plan\n", encoding="utf-8")
+            try:
+                plan = work / ".pipeline" / "plans" / "01-x.md"
+                plan.parent.mkdir(parents=True, exist_ok=True)
+                plan.write_text("# Plan\n\n1. one\n", encoding="utf-8")
+                for bad in (f"../{outside.name}", str(outside)):
+                    with self.assertRaises(SystemExit):
+                        dvc_stage.log(work, "Teardown", "G4", "PASS", plan=bad)
+                # In-workdir absolute path remains accepted.
+                rec = dvc_stage.log(work, "Teardown", "G4", "PASS",
+                                    plan=str(plan))
+                self.assertEqual(rec["plan"], plan.name)
+            finally:
+                outside.unlink(missing_ok=True)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

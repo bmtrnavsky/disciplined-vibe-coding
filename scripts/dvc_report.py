@@ -21,6 +21,7 @@ never "completed with notes". It is written to
 import hashlib
 import json
 import os
+import stat
 import time
 from pathlib import Path
 
@@ -68,9 +69,13 @@ def history_integrity(workdir):
     """
     path = history_path_for(workdir)
     try:
-        rows = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
         return "legacy" if (Path(workdir) / RUNS_REL).is_file() else "empty"
+    try:
+        rows = json.loads(raw)
+    except ValueError:
+        return "tampered"
     if not isinstance(rows, list):
         return "tampered"
     if not rows:
@@ -390,13 +395,81 @@ def load_history(workdir):
     return rows if rows is not None else []
 
 
+def _safe_target(workdir, target):
+    """Verify target stays inside workdir and has no symlink components.
+
+    Checks every existing component from workdir down to target with lstat,
+    refuses hardlinks on the target file, and checks resolved containment
+    within Path(workdir).resolve(). Raises OSError on any violation.
+    """
+    workdir_p = Path(workdir)
+    root = workdir_p.resolve()
+    target_p = Path(target)
+    try:
+        rel = target_p.relative_to(workdir_p)
+    except ValueError:
+        try:
+            rel = target_p.relative_to(root)
+        except ValueError:
+            raise OSError(
+                f"refusing write outside workdir: {target_p}") from None
+    if any(part == ".." for part in rel.parts):
+        raise OSError(f"refusing write with '..' component: {target_p}")
+    cur = root
+    for part in rel.parts:
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise OSError(f"refusing write through symlink: {cur}")
+        if (cur == root / rel and not stat.S_ISDIR(st.st_mode)
+                and st.st_nlink > 1):
+            raise OSError(
+                f"refusing write through hardlink ({st.st_nlink} links): "
+                f"{cur}")
+        resolved_cur = cur.resolve()
+        if resolved_cur != root and root not in resolved_cur.parents:
+            raise OSError(
+                f"refusing write resolving outside workdir: {cur}")
+    resolved = cur.resolve()
+    if resolved == root or root not in resolved.parents:
+        raise OSError(f"refusing write resolving outside workdir: {target_p}")
+    return cur
+
+
+def safe_write_bytes(workdir, target, data: bytes) -> Path:
+    """Write bytes inside workdir without following symlinks or escaping."""
+    cur = _safe_target(workdir, target)
+    cur.parent.mkdir(parents=True, exist_ok=True)
+    cur = _safe_target(workdir, cur)
+    flags = (os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+             | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_BINARY", 0))
+    fd = os.open(os.fspath(cur), flags, 0o644)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+    return cur
+
+
+def safe_write_text(workdir, target, text: str, encoding="utf-8") -> Path:
+    """Write UTF-8 text inside workdir without following symlinks/escapes."""
+    return safe_write_bytes(workdir, target, text.encode(encoding))
+
+
 def last_failed_run(workdir):
     """The latest run if it failed, else None.
 
     Only the newest entry blocks: a SUCCEEDED run after an old FAIL
     clears the coast. Anything else lets a stale FAIL block fresh
-    work forever, which is a different bug.
+    work forever, which is a different bug. A tampered outside history
+    chain fails closed so rewriting history cannot dodge the refusal.
     """
+    if history_integrity(workdir) == "tampered":
+        return {"run_id": "tampered", "job": "?", "outcome": "FAILED",
+                "rule": "history-tampered", "rounds": "?",
+                "tampered": True}
     rows = [r for r in load_history(workdir) if isinstance(r, dict)]
     if not rows:
         return None
@@ -406,6 +479,10 @@ def last_failed_run(workdir):
 
 def refusal_text(prior):
     """What a re-run over a FAILED run must print and then stop on."""
+    if prior.get("tampered"):
+        return ("REFUSED: run history integrity check failed (tampered). "
+                "It stays on the record. Re-run with --fresh to start a "
+                "new run that cites this one.")
     return (f"REFUSED: workdir holds a FAILED run ({prior.get('run_id')}; "
             f"job {prior.get('job')!r}, rule {prior.get('rule')}, "
             f"{prior.get('rounds', '?')} rounds). It stays on the record. "
@@ -464,8 +541,7 @@ def append_history(workdir, entry):
     tmp.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, path)
     mirror = Path(workdir) / RUNS_REL
-    mirror.parent.mkdir(parents=True, exist_ok=True)
-    mirror.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
+    safe_write_text(workdir, mirror, json.dumps(rows, indent=2) + "\n")
     return rows
 
 
@@ -496,7 +572,6 @@ def write_report(workdir, rec):
     entries = load_history(workdir) + [history_entry(rec)]
     rec["history"] = entries
     path = workdir / REPORT_REL
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render(workdir, rec), encoding="utf-8")
+    safe_write_text(workdir, path, render(workdir, rec))
     append_history(workdir, history_entry(rec))
     return path

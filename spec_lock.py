@@ -52,8 +52,23 @@ def read_lock(path):
     return data
 
 
+def _resolve_spec(workdir, spec_rel):
+    """Resolve spec_rel and verify containment inside workdir."""
+    root = Path(workdir).resolve()
+    p = Path(spec_rel)
+    resolved = (p if p.is_absolute() else root / p).resolve()
+    if resolved == root or root not in resolved.parents:
+        raise ValueError(f"spec path escapes workdir: {spec_rel}")
+    return resolved
+
+
 def cmd_lock(workdir, spec_rel):
-    digest = sha256_file(Path(workdir) / spec_rel)  # raises -> exit 2
+    try:
+        spec_path = _resolve_spec(workdir, spec_rel)
+    except ValueError as exc:
+        print(f"BLOCKED: {exc}", file=sys.stderr)
+        return 2
+    digest = sha256_file(spec_path)  # raises -> exit 2
     lock = {
         "spec": spec_rel,
         "sha256": digest,
@@ -74,8 +89,9 @@ def cmd_check(workdir, spec_rel):
         print(f"BLOCKED: lock missing or unreadable ({exc})", file=sys.stderr)
         return 2
     try:
-        current = sha256_file(Path(workdir) / spec_rel)
-    except OSError as exc:
+        spec_path = _resolve_spec(workdir, spec_rel)
+        current = sha256_file(spec_path)
+    except (OSError, ValueError) as exc:
         print(f"BLOCKED: spec unreadable ({exc})", file=sys.stderr)
         return 2
     if current != lock.get("sha256"):
@@ -97,8 +113,9 @@ def cmd_declare(workdir, spec_rel, by, why):
         print(f"BLOCKED: lock missing or unreadable ({exc})", file=sys.stderr)
         return 2
     try:
-        current = sha256_file(Path(workdir) / spec_rel)
-    except OSError as exc:
+        spec_path = _resolve_spec(workdir, spec_rel)
+        current = sha256_file(spec_path)
+    except (OSError, ValueError) as exc:
         print(f"BLOCKED: spec unreadable ({exc})", file=sys.stderr)
         return 2
     lock["declarations"].append(

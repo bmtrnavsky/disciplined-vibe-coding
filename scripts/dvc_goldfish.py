@@ -57,15 +57,23 @@ and in the report.
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 import random
 import re
+import socket
 import stat
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+import dvc_report  # noqa: E402
 
 ROUNDS = ("consequence", "alternatives")
 
@@ -158,7 +166,75 @@ def _est_tokens(data: bytes) -> int:
     return max(1, len(data) // 4)
 
 
-def _config():
+def _is_disallowed_ip(ip) -> bool:
+    return (ip.is_private or ip.is_loopback or ip.is_link_local
+            or ip.is_unspecified or ip.is_multicast or ip.is_reserved)
+
+
+def _validate_base_url(base_url: str, test_mode: bool = False,
+                       resolve: bool = False) -> str:
+    """Validate DVC_GOLDFISH_BASE_URL before any key or packet leaves.
+
+    Always requires https://. Refuses localhost and private/loopback/
+    link-local/unspecified/reserved/multicast hosts unless --test-mode
+    is active.
+    """
+    parsed = urllib.parse.urlparse((base_url or "").strip())
+    if parsed.scheme.lower() != "https":
+        raise DvcReviewError(
+            f"{BASE_ENV} must use https:// (got scheme {parsed.scheme!r}); "
+            f"failing closed")
+    host = parsed.hostname
+    if not host:
+        raise DvcReviewError(
+            f"{BASE_ENV} has no hostname ({base_url!r}); failing closed")
+    if test_mode:
+        return base_url
+    low = host.rstrip(".").lower()
+    if (low == "localhost" or low.endswith(".localhost")
+            or low == "ip6-localhost"):
+        raise DvcReviewError(
+            f"{BASE_ENV} refuses loopback host {host!r} outside --test-mode; "
+            f"failing closed")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is None:
+        # Catch legacy IPv4 forms (e.g. 127.1, 0x7f000001, 2130706433)
+        # without touching DNS.
+        try:
+            ip = ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            ip = None
+    if ip is not None:
+        if _is_disallowed_ip(ip):
+            raise DvcReviewError(
+                f"{BASE_ENV} refuses private/loopback host {host!r} "
+                f"outside --test-mode; failing closed")
+        return base_url
+    if resolve:
+        try:
+            infos = socket.getaddrinfo(
+                host, parsed.port or 443, type=socket.SOCK_STREAM)
+        except socket.gaierror as exc:
+            raise DvcReviewError(
+                f"{BASE_ENV} host {host!r} could not be resolved ({exc}); "
+                f"failing closed") from None
+        for info in infos:
+            addr = info[4][0]
+            try:
+                resolved_ip = ipaddress.ip_address(addr.split("%", 1)[0])
+            except ValueError:
+                continue
+            if _is_disallowed_ip(resolved_ip):
+                raise DvcReviewError(
+                    f"{BASE_ENV} host {host!r} resolves to private/loopback "
+                    f"address {resolved_ip} outside --test-mode; failing closed")
+    return base_url
+
+
+def _config(test_mode: bool = False):
     cap_raw = os.environ.get(CAP_ENV, "")
     try:
         cap = int(cap_raw) if cap_raw else DEFAULT_MAX_TOKENS
@@ -168,8 +244,11 @@ def _config():
     if cap <= 0:
         raise DvcReviewError(
             f"{CAP_ENV} must be a positive integer, got {cap_raw!r}")
+    base_url = _validate_base_url(
+        os.environ.get(BASE_ENV, "") or DEFAULT_BASE_URL,
+        test_mode=test_mode, resolve=False)
     return {
-        "base_url": os.environ.get(BASE_ENV, "") or DEFAULT_BASE_URL,
+        "base_url": base_url,
         "model": os.environ.get(MODEL_ENV, "") or DEFAULT_MODEL,
         "key_env": KEY_ENV,
         "max_tokens": cap,
@@ -326,7 +405,8 @@ def _collect_outputs(workdir: Path):
     return included, inventory
 
 
-def do_packet(workdir, define_spec: bytes | None = None) -> dict:
+def do_packet(workdir, define_spec: bytes | None = None,
+              test_mode: bool = False) -> dict:
     """Assemble the fixed file set under .pipeline/packets/<hash>/.
 
     The directory name is the packet's own content hash, so the builder
@@ -335,7 +415,7 @@ def do_packet(workdir, define_spec: bytes | None = None) -> dict:
     carries that — never the current file (fix E).
     """
     workdir = Path(workdir)
-    cfg = _config()
+    cfg = _config(test_mode=test_mode)
     files = _packet_files(workdir, define_spec)
     digest = hashlib.sha256(f"{FORMAT_PACKET}\n".encode())
     manifest_files = []
@@ -355,18 +435,26 @@ def do_packet(workdir, define_spec: bytes | None = None) -> dict:
             f"packet exceeds goldfish cap ({total} > {cfg['max_tokens']} "
             f"tokens); failing closed:\n{listing}")
     dest = workdir / PACKETS_REL / packet_hash
-    dest.mkdir(parents=True, exist_ok=True)
     for rel, data in files:
         target = dest / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+        try:
+            dvc_report.safe_write_bytes(workdir, target, data)
+        except OSError as exc:
+            raise DvcReviewError(
+                f"packet refuses write to {rel} ({exc}); failing closed"
+            ) from None
     manifest = {"format": FORMAT_PACKET, "packet_hash": packet_hash,
                 "files": manifest_files, "tokens_total": total,
                 "cap": cfg["max_tokens"],
                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
-    (dest / "manifest.json").write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8")
+    try:
+        dvc_report.safe_write_text(
+            workdir, dest / "manifest.json",
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    except OSError as exc:
+        raise DvcReviewError(
+            f"packet refuses write to manifest.json ({exc}); failing closed"
+        ) from None
     return {"packet_hash": packet_hash, "files": len(files),
             "tokens": total, "dir": str(dest)}
 
@@ -416,7 +504,9 @@ def _stub_response(rounds, verdict: str) -> str:
 
 
 def _provider_call(cfg: dict, model: str, system: str,
-                   user: str) -> tuple[str, str, int, int]:
+                   user: str,
+                   test_mode: bool = False) -> tuple[str, str, int, int]:
+    _validate_base_url(cfg["base_url"], test_mode=test_mode, resolve=True)
     key = os.environ.get(cfg["key_env"], "")
     if not key:
         raise DvcReviewError(
@@ -519,8 +609,8 @@ def do_review_run(workdir, rounds: list[str],
     provider (a real call is identical on every iteration).
     """
     workdir = Path(workdir)
-    cfg = _config()
-    pkt = do_packet(workdir, define_spec)
+    cfg = _config(test_mode=test_mode)
+    pkt = do_packet(workdir, define_spec, test_mode=test_mode)
     packet_dir = Path(pkt["dir"])
     manifest = json.loads((packet_dir / "manifest.json").read_text(
         encoding="utf-8"))
@@ -543,7 +633,7 @@ def do_review_run(workdir, rounds: list[str],
             user_msg = _inline_packet(packet_dir, manifest)
             try:
                 text, rid, tin, tout = _provider_call(
-                    cfg, cfg["model"], brief, user_msg)
+                    cfg, cfg["model"], brief, user_msg, test_mode=test_mode)
             except DvcReviewError as exc:
                 raise DvcReviewError(f"round '{rnd}': {exc}") from exc
         request_hash = _request_hash(cfg["model"], brief, packet_dir, manifest)
