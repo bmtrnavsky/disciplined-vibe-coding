@@ -452,6 +452,140 @@ class TestFailIsAlwaysRecorded(unittest.TestCase):
             self.assert_next_run_is_refused(work)
 
 
+class TestClearFailures(unittest.TestCase):
+    """Runs that already failed correctly, but explained it badly."""
+
+    def reviewed_run(self, work, provider):
+        """The real runner with a mocked provider; returns code and output."""
+        from unittest import mock
+        env = {"DVC_GOLDFISH_API_KEY": "fake", "DVC_TEST_MODE": "",
+               "DVC_GOLDFISH_STUB": ""}
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(gf, "_provider_call", provider):
+            return run_job(work, PASS_BUILD, test_mode=False)
+
+    def test_report_shows_answers_from_an_unfinished_review(self):
+        """One FAIL came back, then a crash: the report must not say the
+        review never ran, and must not quote an older run's answers."""
+        from unittest import mock
+        with fresh_workdir() as work:
+            old = mock.Mock(side_effect=[("ROUND consequence: FAIL - older run", "", 1, 1),
+                                         ("ROUND alternatives: PASS", "", 1, 1)])
+            self.reviewed_run(work, old)
+            crash = mock.Mock(side_effect=[
+                ("ROUND consequence: FAIL - loses\tdata", "", 1, 1),
+                RuntimeError("boom")])
+            env = {"DVC_GOLDFISH_API_KEY": "fake", "DVC_TEST_MODE": "",
+                   "DVC_GOLDFISH_STUB": ""}
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(gf, "_provider_call", crash):
+                code, _, text = run_job(work, PASS_BUILD, fresh=True,
+                                        test_mode=False)
+        self.assertEqual(code, 1)
+        self.assertIn("Teardown started but did not finish", text)
+        self.assertIn("'consequence': FAIL", text)
+        self.assertIn("loses data", text)
+        self.assertNotIn("older run", text)
+        self.assertNotIn("Teardown never ran", text)
+        self.assertNotIn("stopped before Teardown", text)
+
+    def test_unfinished_review_with_no_answer_or_a_broken_record(self):
+        def broken(cfg, model, system, user, test_mode=False):
+            raise RuntimeError("boom")
+
+        with fresh_workdir() as work:
+            code, _, text = self.reviewed_run(work, broken)
+            self.assertEqual(code, 1)
+            self.assertIn("No answer was recorded", text)
+            record = dvc_report.new_record("probe")
+            record["first_review_call"] = 1
+            base = work / ".pipeline" / "reviews" / "goldfish"
+            base.mkdir(parents=True)
+            for name, body in (("call-0001.json", "not json"),
+                               ("call-0002.json", "[]"),
+                               ("call-odd.json", "{}")):
+                (base / name).write_text(body, encoding="utf-8")
+            self.assertIn("No answer was recorded", "\n".join(
+                dvc_report._unfinished_review(work, record)))
+
+    def test_drift_messages(self):
+        """Said once, and a declared change is not called undeclared."""
+        append = "open('.pipeline/to-spec.md','ab').write(b'x')"
+        undeclared = f'"{sys.executable}" -c "{append}"'
+        declared = (f'{undeclared} && "{sys.executable}" '
+                    f'"{ROOT / "spec_lock.py"}" --workdir . declare '
+                    "--by builder --why convenient")
+        for build in (undeclared, declared):
+            with self.subTest(build=build), fresh_workdir() as work, \
+                    stub_env("P,P"):
+                code, out, _ = run_job(work, build)
+                self.assertEqual(code, 1)
+                self.assertIn("spec drift: spec changed", out)
+                self.assertNotIn("spec drift: spec drift", out)
+                self.assertNotIn("STOP: undeclared", out)
+                self.assertIn("STOP: the spec changed with no legitimate "
+                              "declaration", out)
+
+    def test_empty_reply_is_named(self):
+        """A null, missing or blank answer fails its round in plain words."""
+        from unittest import mock
+
+        class Reply(io.BytesIO):
+            pass
+
+        for content in (None, "", " \n"):
+            opener = mock.Mock()
+            opener.open.side_effect = lambda req, timeout, c=content: Reply(
+                json.dumps({"choices": [{"message": {"content": c}}]}).encode())
+            with self.subTest(content=content), fresh_workdir() as work, \
+                    mock.patch.object(gf, "_provider_opener",
+                                      return_value=opener), \
+                    mock.patch.object(gf, "_validate_base_url",
+                                      side_effect=lambda url, **_: url):
+                code, out, text = self.reviewed_run(work, gf._provider_call)
+                self.assertEqual(code, 1)
+                self.assertNotIn("CRASH", out)
+                self.assertIn("the reviewer sent nothing back", text)
+                self.assertEqual(goldfish_state(work)["outcome"]["rule"],
+                                 "first-fail")
+                self.assertEqual(opener.open.call_count, 2)
+
+    def test_missing_spec_is_named(self):
+        for module, argv in (
+                (spec_lock, ["lock"]),
+                (gf, ["packet"])):
+            with self.subTest(argv=argv), fresh_workdir() as work:
+                err = io.StringIO()
+                argv = (["--workdir", str(work)] + argv if module is spec_lock
+                        else argv + ["--workdir", str(work)])
+                with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                    self.assertEqual(module.main(argv), 2)
+                self.assertIn("BLOCKED:", err.getvalue())
+                self.assertIn("spec unreadable", err.getvalue())
+                self.assertFalse((work / ".pipeline" / "spec.lock").exists())
+
+    def test_tampered_packet_is_never_sent(self):
+        """The packet changes after its hashes were recorded."""
+        from unittest import mock
+        real = gf.do_packet
+
+        def tampered(*args, **kwargs):
+            packet = real(*args, **kwargs)
+            path = Path(packet["dir"]) / ".pipeline" / "to-spec.md"
+            path.write_text("swapped", encoding="utf-8")
+            return packet
+
+        provider = mock.Mock(return_value=("ROUND consequence: PASS", "", 1, 1))
+        with fresh_workdir() as work, \
+                mock.patch.object(gf, "do_packet", tampered):
+            code, out, _ = self.reviewed_run(work, provider)
+            self.assertEqual(code, 1)
+            self.assertEqual(provider.call_count, 0)
+            self.assertIn("refusing swapped packet", out)
+            self.assertEqual(goldfish_state(work)["outcome"]["rule"],
+                             "review-error")
+
+
 class TestRunHistory(unittest.TestCase):
     def test_rerun_over_fail_is_refused_and_cited(self):
         """A re-run over a FAILED run exits 3, names it, keeps the record."""
