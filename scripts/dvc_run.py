@@ -317,7 +317,7 @@ def gate_or_stop(workdir, run_record, gate_id, name, gate_passed, reason, next_s
                  should_record=True):
     """Evaluate one gate: pass records PASS, fail records FAIL and stops.
 
-    record=False prints the line without touching the report record --
+    should_record=False prints the line without touching the report record --
     for Verify's own mapping line, which main() already recorded.
     """
     if should_record:
