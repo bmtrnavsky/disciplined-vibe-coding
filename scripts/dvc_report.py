@@ -41,7 +41,8 @@ def history_path_for(workdir):
     """Authoritative history file: outside the build-writable workdir.
 
     The build owns the workdir before and during the run, so a record
-    that lives inside it can be emptied to erase a FAIL.
+    that lives inside it can be emptied to erase a FAIL. This path is outside
+    the workdir but not out of reach: the build keeps HOME, so it could write here.
     One file per workdir, named by the resolved workdir's hash, under
     ~/.dvc/history (or $DVC_HISTORY_DIR, which tests use to isolate).
     """

@@ -2,8 +2,8 @@
 
 One command takes a job description and drives the pipeline to
 completion without stopping: no password prompt, no approval step, no
-`input()` anywhere. The run ends by itself — it finishes (exit 0) or a
-failed build command stops it (exit 1). It never waits for a human.
+`input()` anywhere. The run ends by itself, with one of the exit codes
+listed below. It never waits for a human.
 
 Order is Define → Plan → Build → Teardown(review) → Verify:
 the goldfish reviews the spec, plan and build output. A reviewer that never
@@ -315,7 +315,10 @@ def cmd_teardown_review(workdir, run_id, spec_at_define, test_mode=False):
 
 def gate_or_stop(workdir, run_record, gate_id, name, gate_passed, reason, next_stage,
                  should_record=True):
-    """Evaluate one gate: pass records PASS, fail records FAIL and stops.
+    """Evaluate one gate: pass records PASS, fail records FAIL.
+
+    Returns gate_passed; on False the caller stops the run.
+
 
     should_record=False prints the line without touching the report record --
     for Verify's own mapping line, which main() already recorded.

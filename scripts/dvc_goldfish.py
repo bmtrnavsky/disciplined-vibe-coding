@@ -612,7 +612,7 @@ def _request_hash(model: str, brief: str, packet_dir: Path,
     """
     digest = hashlib.sha256(
         f"{FORMAT_CALL}\n{model}\n".encode() + brief.encode() + b"\n[]\n")
-    _verify_packet(packet_dir, manifest)  # refuse a swapped packet first
+    _verify_packet(packet_dir, manifest)  # refuse a swapped packet before reading it
     for file_entry in manifest["files"]:
         digest.update((packet_dir / file_entry["path"]).read_bytes())
     return digest.hexdigest()
