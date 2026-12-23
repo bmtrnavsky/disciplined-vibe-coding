@@ -15,21 +15,15 @@ GATE PASS: G5 build/proof-green — build command exit 0.
 [Teardown]
 STUB — canned verdict, no model consulted (packet <hex>)
 OBJECTION consequence: — objection: the artifact says nothing about what happens if we build exactly this, and where it breaks. [STUB — canned verdict, no model consulted]
-OBJECTION alternatives: — objection: the artifact says nothing about what else solves it, and whether this is the strongest option. [STUB — canned verdict, no model consulted]
-elephant reworks the artifact; re-reviewing from the top
-STUB — canned verdict, no model consulted (packet <hex>)
-OBJECTION consequence: — objection: the artifact says nothing about what happens if we build exactly this, and where it breaks. [STUB — canned verdict, no model consulted]
-OBJECTION alternatives: — objection: the artifact says nothing about what else solves it, and whether this is the strongest option. [STUB — canned verdict, no model consulted]
-STOP: goldfish loop ends -- FAILURE (same-round rule: 'consequence' failed twice, no third attempt).
+goldfish alternatives: no objection STUB (attempt 1, spec <hex>, packet <hex>)
+STOP: goldfish loop ends -- FAILURE (first-fail rule: nothing is reworked in this run, so the reviewer is not asked again).
 round that could not pass: consequence
-run: <run> (failures total 4, cap 3; round consecutive 2 of 2)
+run: <run> (failures total 1, cap 3; round consecutive 1 of 2)
 objections (verbatim):
   - OBJECTION consequence: — objection: the artifact says nothing about what happens if we build exactly this, and where it breaks. [STUB — canned verdict, no model consulted]
-  - OBJECTION consequence: — objection: the artifact says nothing about what happens if we build exactly this, and where it breaks. [STUB — canned verdict, no model consulted]
 what the elephant tried in response:
-  - after 'consequence' failure 1 of 2: rework recorded as new build output on disk; spec untouched
-  - after 'consequence' failure 2 of 2: rework recorded as new build output on disk; spec untouched
-spec hashes across these failures: <hex>, <hex> (count keyed by round within run <run>; amendment does not reset it)
+  - after 'consequence' failure 1 of 1: nothing: no rework happens in this run
+spec hashes across these failures: <hex> (count keyed by round within run <run>; amendment does not reset it)
 GATE FAIL: G4 teardown/goldfish-pass — goldfish loop ended in FAILURE STUB — no model consulted (see objections above). Stopping before Verify.
 STOP: goldfish loop ended in FAILURE; Verify never runs.
 report: <tmp>/work/.pipeline/run-report.md
@@ -46,16 +40,16 @@ report: <tmp>/work/.pipeline/run-report.md
   ],
   "same_round_limit": 2,
   "total_failure_cap": 3,
-  "total_failures": 4,
+  "total_failures": 1,
   "stub": true,
   "per_round": {
     "consequence": {
-      "fails_consec": 2,
-      "attempts": 2
+      "fails_consec": 1,
+      "attempts": 1
     },
     "alternatives": {
-      "fails_consec": 2,
-      "attempts": 2
+      "fails_consec": 0,
+      "attempts": 1
     }
   },
   "verdicts": [
@@ -68,52 +62,25 @@ report: <tmp>/work/.pipeline/run-report.md
       "objections": [
         "OBJECTION consequence: /u2014 objection: the artifact says nothing about what happens if we build exactly this, and where it breaks. [STUB /u2014 canned verdict, no model consulted]"
       ],
-      "elephant_response": "rework recorded as new build output on disk; spec untouched",
+      "elephant_response": "nothing: no rework happens in this run",
       "round_fails_consec": 1
     },
     {
       "seq": 2,
       "round": "alternatives",
-      "verdict": "FAIL",
+      "verdict": "PASS",
       "spec_sha": "<hex>",
       "packet_hash": "<hex>",
-      "objections": [
-        "OBJECTION alternatives: /u2014 objection: the artifact says nothing about what else solves it, and whether this is the strongest option. [STUB /u2014 canned verdict, no model consulted]"
-      ],
-      "elephant_response": "rework recorded as new build output on disk; spec untouched",
-      "round_fails_consec": 1
-    },
-    {
-      "seq": 3,
-      "round": "consequence",
-      "verdict": "FAIL",
-      "spec_sha": "<hex>",
-      "packet_hash": "<hex>",
-      "objections": [
-        "OBJECTION consequence: /u2014 objection: the artifact says nothing about what happens if we build exactly this, and where it breaks. [STUB /u2014 canned verdict, no model consulted]"
-      ],
-      "elephant_response": "rework recorded as new build output on disk; spec untouched",
-      "round_fails_consec": 2
-    },
-    {
-      "seq": 4,
-      "round": "alternatives",
-      "verdict": "FAIL",
-      "spec_sha": "<hex>",
-      "packet_hash": "<hex>",
-      "objections": [
-        "OBJECTION alternatives: /u2014 objection: the artifact says nothing about what else solves it, and whether this is the strongest option. [STUB /u2014 canned verdict, no model consulted]"
-      ],
-      "elephant_response": "rework recorded as new build output on disk; spec untouched",
-      "round_fails_consec": 2
+      "objections": [],
+      "elephant_response": null
     }
   ],
   "outcome": {
     "result": "FAIL",
-    "rule": "same-round",
+    "rule": "first-fail",
     "round": "consequence",
     "run_id": "<run>",
-    "failures_total": 4
+    "failures_total": 1
   }
 }
 
@@ -240,137 +207,11 @@ report: <tmp>/work/.pipeline/run-report.md
     ]
   },
   "request_hash": "<hex>",
-  "response": "ROUND alternatives: FAIL /u2014 objection: the artifact says nothing about what else solves it, and whether this is the strongest option./n",
+  "response": "ROUND alternatives: PASS /u2014 stubbed pass./n",
   "results": {
     "alternatives": {
-      "note": "/u2014 objection: the artifact says nothing about what else solves it, and whether this is the strongest option.",
-      "verdict": "fail"
-    }
-  },
-  "round": "alternatives",
-  "rounds": [
-    "alternatives"
-  ],
-  "stub": true,
-  "tokens_in": <n>,
-  "tokens_out": <n>
-}
-
-=== work: .pipeline/reviews/goldfish/call-0003.json
-{
-  "brief_hash": "<hex>",
-  "created_at": "<date>",
-  "format": "dvc-goldfish-v1",
-  "model": "gemini-2.5-flash-lite",
-  "packet_dir": "<tmp>/work/.pipeline/packets/<hex>",
-  "packet_hash": "<hex>",
-  "provider_request_id": "stub-0003",
-  "request": {
-    "model": "gemini-2.5-flash-lite",
-    "system": "# Goldfish system prompt (packet review). `dvc_goldfish` fills ONLY the/n# stage and round list below. Nothing else reaches the reviewer: no chat,/n# no memory, no RAG, no builder notes, no teardown scratch. The recorded/n# brief hash is the hash of these bytes./n#/n# You are Goldfish: a one-shot reviewer with no tools, no memory, and no/n# context beyond the packet inlined below. You see ONLY the packet files:/n# the locked to-spec, the plan, and the build output (after Build runs)./n# Never the builder's process, notes, or intentions./n#/n# STAGE: teardown/n#/nROUNDS TO RUN:/nROUND consequence: what happens if we build exactly this, and where it breaks./n/n#/n# Rules:/n# - Judge ONLY what the packet shows. Do not invent code, do not assume/n#   steps the packet does not record. Quote the packet file and section/n#   that earns or fails each round./n# - Every round you were asked to run gets exactly one verdict line, and/n#   that line MUST begin with exactly this text:/n#     ROUND <name>: PASS /u2014 <one line, what in the packet earns it>/n#   or/n#     ROUND <name>: FAIL /u2014 objection: <one concrete objection tied to a/n#     packet file/section, plus what would resolve it>/n#   Do not echo the round descriptions back. Do not use headings, numbers,/n#   or bare PASS/FAIL lines. A verdict that does not begin with/n#   /"ROUND <name>:/" is not a verdict: the round is then marked failed./n# - Be adversarial where the packet is vague and generous where it is/n#   concrete. Saying the right words without showing the work is a FAIL:/n#   /"no consequences considered/" with no analysis named is an objection,/n#   not a pass. Stating /"we considered nothing/" earns a FAIL./n# - An empty or missing artifact fails its round: there is nothing to judge./n# - You cannot approve. There is no approve verdict, no PASS-all shortcut,/n#   no overall judgment. Silence on a round is not a verdict /u2014 every asked/n#   round needs its line. Say nothing outside the verdict lines./n",
-    "tools": [],
-    "user_files": [
-      {
-        "bytes": <n>,
-        "path": ".pipeline/to-spec.md",
-        "sha256": "<hex>"
-      },
-      {
-        "bytes": <n>,
-        "path": ".pipeline/spec.lock",
-        "sha256": "<hex>"
-      },
-      {
-        "bytes": <n>,
-        "path": ".pipeline/plans/01-add-a-retry.md",
-        "sha256": "<hex>"
-      },
-      {
-        "bytes": <n>,
-        "path": "build-log.txt",
-        "sha256": "<hex>"
-      },
-      {
-        "bytes": <n>,
-        "path": "out.txt",
-        "sha256": "<hex>"
-      },
-      {
-        "bytes": <n>,
-        "path": ".pipeline/outputs-inventory.txt",
-        "sha256": "<hex>"
-      }
-    ]
-  },
-  "request_hash": "<hex>",
-  "response": "ROUND consequence: FAIL /u2014 objection: the artifact says nothing about what happens if we build exactly this, and where it breaks./n",
-  "results": {
-    "consequence": {
-      "note": "/u2014 objection: the artifact says nothing about what happens if we build exactly this, and where it breaks.",
-      "verdict": "fail"
-    }
-  },
-  "round": "consequence",
-  "rounds": [
-    "consequence"
-  ],
-  "stub": true,
-  "tokens_in": <n>,
-  "tokens_out": <n>
-}
-
-=== work: .pipeline/reviews/goldfish/call-0004.json
-{
-  "brief_hash": "<hex>",
-  "created_at": "<date>",
-  "format": "dvc-goldfish-v1",
-  "model": "gemini-2.5-flash-lite",
-  "packet_dir": "<tmp>/work/.pipeline/packets/<hex>",
-  "packet_hash": "<hex>",
-  "provider_request_id": "stub-0004",
-  "request": {
-    "model": "gemini-2.5-flash-lite",
-    "system": "# Goldfish system prompt (packet review). `dvc_goldfish` fills ONLY the/n# stage and round list below. Nothing else reaches the reviewer: no chat,/n# no memory, no RAG, no builder notes, no teardown scratch. The recorded/n# brief hash is the hash of these bytes./n#/n# You are Goldfish: a one-shot reviewer with no tools, no memory, and no/n# context beyond the packet inlined below. You see ONLY the packet files:/n# the locked to-spec, the plan, and the build output (after Build runs)./n# Never the builder's process, notes, or intentions./n#/n# STAGE: teardown/n#/nROUNDS TO RUN:/nROUND alternatives: what else solves it, and whether this is the strongest option./n/n#/n# Rules:/n# - Judge ONLY what the packet shows. Do not invent code, do not assume/n#   steps the packet does not record. Quote the packet file and section/n#   that earns or fails each round./n# - Every round you were asked to run gets exactly one verdict line, and/n#   that line MUST begin with exactly this text:/n#     ROUND <name>: PASS /u2014 <one line, what in the packet earns it>/n#   or/n#     ROUND <name>: FAIL /u2014 objection: <one concrete objection tied to a/n#     packet file/section, plus what would resolve it>/n#   Do not echo the round descriptions back. Do not use headings, numbers,/n#   or bare PASS/FAIL lines. A verdict that does not begin with/n#   /"ROUND <name>:/" is not a verdict: the round is then marked failed./n# - Be adversarial where the packet is vague and generous where it is/n#   concrete. Saying the right words without showing the work is a FAIL:/n#   /"no consequences considered/" with no analysis named is an objection,/n#   not a pass. Stating /"we considered nothing/" earns a FAIL./n# - An empty or missing artifact fails its round: there is nothing to judge./n# - You cannot approve. There is no approve verdict, no PASS-all shortcut,/n#   no overall judgment. Silence on a round is not a verdict /u2014 every asked/n#   round needs its line. Say nothing outside the verdict lines./n",
-    "tools": [],
-    "user_files": [
-      {
-        "bytes": <n>,
-        "path": ".pipeline/to-spec.md",
-        "sha256": "<hex>"
-      },
-      {
-        "bytes": <n>,
-        "path": ".pipeline/spec.lock",
-        "sha256": "<hex>"
-      },
-      {
-        "bytes": <n>,
-        "path": ".pipeline/plans/01-add-a-retry.md",
-        "sha256": "<hex>"
-      },
-      {
-        "bytes": <n>,
-        "path": "build-log.txt",
-        "sha256": "<hex>"
-      },
-      {
-        "bytes": <n>,
-        "path": "out.txt",
-        "sha256": "<hex>"
-      },
-      {
-        "bytes": <n>,
-        "path": ".pipeline/outputs-inventory.txt",
-        "sha256": "<hex>"
-      }
-    ]
-  },
-  "request_hash": "<hex>",
-  "response": "ROUND alternatives: FAIL /u2014 objection: the artifact says nothing about what else solves it, and whether this is the strongest option./n",
-  "results": {
-    "alternatives": {
-      "note": "/u2014 objection: the artifact says nothing about what else solves it, and whether this is the strongest option.",
-      "verdict": "fail"
+      "note": "/u2014 stubbed pass.",
+      "verdict": "pass"
     }
   },
   "round": "alternatives",
@@ -386,7 +227,7 @@ report: <tmp>/work/.pipeline/run-report.md
 # Run report -- add a retry
 
 Result: FAILED
-The run failed at Teardown: the goldfish stopped it by the same-round rule on round 'consequence'. It stopped before Verify.
+The run failed at Teardown: the goldfish stopped it by the first-fail rule on round 'consequence'. It stopped before Verify.
 STUB — Teardown review used canned verdicts; no model was consulted.
 
 Run: <run> - <date> - took <secs>s - workdir <tmp>/work
@@ -398,40 +239,28 @@ Run: <run> - <date> - took <secs>s - workdir <tmp>/work
   Rung: rung: micro-spec, reversible single-file change inside the workdir.
 - Plan: 01-add-a-retry.md in .pipeline/plans/
 - Build: `"<python>" -c "open('out.txt','wb').write(b'built')"` exited 0
-- Outputs on disk: .pipeline/to-spec.md, .pipeline/spec.lock, .pipeline/goldfish.json, .pipeline/wayfinder.md, .pipeline/plans/01-add-a-retry.md, .pipeline/packets/<hex>/, .pipeline/reviews/goldfish/call-0001.json, .pipeline/reviews/goldfish/call-0002.json, .pipeline/reviews/goldfish/call-0003.json, .pipeline/reviews/goldfish/call-0004.json, .pipeline/run-report.md
+- Outputs on disk: .pipeline/to-spec.md, .pipeline/spec.lock, .pipeline/goldfish.json, .pipeline/wayfinder.md, .pipeline/plans/01-add-a-retry.md, .pipeline/packets/<hex>/, .pipeline/reviews/goldfish/call-0001.json, .pipeline/reviews/goldfish/call-0002.json, .pipeline/run-report.md
 
 ## 2. What the goldfish objected to
 
 STUB — this review used canned verdicts; no model was consulted.
 
-### Round 'consequence' -- 2 objection(s)
+### Round 'consequence' -- 1 objection(s)
 
 - Review #1, quoted verbatim:
   > OBJECTION consequence: — objection: the artifact says nothing about what happens if we build exactly this, and where it breaks. [STUB — canned verdict, no model consulted]
-- Review #3, quoted verbatim:
-  > OBJECTION consequence: — objection: the artifact says nothing about what happens if we build exactly this, and where it breaks. [STUB — canned verdict, no model consulted]
-
-### Round 'alternatives' -- 2 objection(s)
-
-- Review #2, quoted verbatim:
-  > OBJECTION alternatives: — objection: the artifact says nothing about what else solves it, and whether this is the strongest option. [STUB — canned verdict, no model consulted]
-- Review #4, quoted verbatim:
-  > OBJECTION alternatives: — objection: the artifact says nothing about what else solves it, and whether this is the strongest option. [STUB — canned verdict, no model consulted]
 
 
 ## 3. What changed in response
 
-- After 'consequence' failure 1 of 2 (review #1): rework recorded as new build output on disk; spec untouched
-- After 'consequence' failure 2 of 2 (review #3): rework recorded as new build output on disk; spec untouched
-- After 'alternatives' failure 1 of 2 (review #2): rework recorded as new build output on disk; spec untouched
-- After 'alternatives' failure 2 of 2 (review #4): rework recorded as new build output on disk; spec untouched
+- After 'consequence' failure 1 of 1 (review #1): nothing: no rework happens in this run
 - The spec itself was never touched to force a pass (the loop forbids it).
 
 ## 4. How many rounds it took
 
 - Rounds: consequence, alternatives (2 rounds).
-- Reviews: 4 total (0 pass(es), 4 failure(s); 'consequence': 2 review(s), 'alternatives': 2 review(s)).
-- Ending: stopped by the same-round rule -- 'consequence' failed 2 times in a row, no third attempt.
+- Reviews: 2 total (1 pass(es), 1 failure(s); 'consequence': 1 review(s), 'alternatives': 1 review(s)).
+- Ending: stopped at the first FAIL -- nothing is reworked in this run, so the reviewer was not asked again.
 
 ## 5. Gates
 
@@ -460,7 +289,7 @@ Advisory (no machine check can evaluate these; they never block):
 
 ## 7. Why it stopped
 
-The run failed at Teardown: the goldfish stopped it by the same-round rule on round 'consequence'. It stopped before Verify.
+The run failed at Teardown: the goldfish stopped it by the first-fail rule on round 'consequence'. It stopped before Verify.
 
 
 ## 8. Run history in this workdir
@@ -468,7 +297,7 @@ The run failed at Teardown: the goldfish stopped it by the same-round rule on ro
 - History file: <tmp>/history/<hex>.json (outside the workdir, so the build cannot rewrite it; integrity: empty).
 
 - Runs recorded: 1 (oldest first).
-- <run>: FAILED -- add a retry (2 rounds, rule same-round, <date>)
+- <run>: FAILED -- add a retry (2 rounds, rule first-fail, <date>)
 
 === work: .pipeline/runs.json
 [
@@ -476,7 +305,7 @@ The run failed at Teardown: the goldfish stopped it by the same-round rule on ro
     "run_id": "<run>",
     "job": "add a retry",
     "outcome": "FAILED",
-    "rule": "same-round",
+    "rule": "first-fail",
     "rounds": 2,
     "when": "<date>",
     "prev": "genesis",
@@ -524,7 +353,7 @@ built
     "run_id": "<run>",
     "job": "add a retry",
     "outcome": "FAILED",
-    "rule": "same-round",
+    "rule": "first-fail",
     "rounds": 2,
     "when": "<date>",
     "prev": "genesis",

@@ -110,16 +110,42 @@ def goldfish_state(work):
 PASS_BUILD = "python -c \"open('out.txt','w').write('built')\""
 
 
+def run_reworking_loop(work):
+    """The review loop with a caller that really changes the files.
+
+    Returns the saved state and everything printed. The unattended runner
+    never gets here twice: see TestReviewFailIsFinal.
+    """
+    (work / ".pipeline" / "plans").mkdir(parents=True, exist_ok=True)
+    (work / ".pipeline" / "to-spec.md").write_text(
+        "# To-spec (micro)\n\nJob: probe\n\nrung: micro-spec\n",
+        encoding="utf-8")
+    spec_lock.cmd_lock(str(work), ".pipeline/to-spec.md")
+    (work / ".pipeline" / "plans" / "01-plan.md").write_text(
+        "# Plan (micro)\n\n- a\n- b\n- c\n", encoding="utf-8")
+    artifact = work / "out.txt"
+    artifact.write_text("built\n", encoding="utf-8")
+
+    def rework(round_name, objections):
+        with artifact.open("a", encoding="utf-8") as handle:
+            handle.write(f"answered {round_name}\n")
+        return f"reworked out.txt for {round_name}"
+
+    out = io.StringIO()
+    with redirect_stdout(out):
+        gf.run_loop(work, rework, run_id="rework-probe", test_mode=True)
+    return goldfish_state(work), out.getvalue()
+
+
 class TestStopRules(unittest.TestCase):
     def test_same_round_stops_at_two(self):
-        """Two straight failures on one round: no third attempt, exit 1."""
+        """Two straight failures on one round: no third attempt."""
         with fresh_workdir() as work, stub_env("F,F"):
-            code, out, text = run_job(work, PASS_BUILD)
-            self.assertEqual(code, 1)
+            st, out = run_reworking_loop(work)
             self.assertIn("same-round", out)
             self.assertIn("no third attempt", out)
-            self.assertIn("Result: FAILED", text)
-            st = goldfish_state(work)
+            self.assertIn("elephant reworks the artifact", out)
+            self.assertEqual(st["outcome"]["result"], "FAIL")
             self.assertEqual(st["outcome"]["rule"], "same-round")
             self.assertEqual(st["per_round"]["consequence"]["attempts"], 2)
             calls = list((work / ".pipeline" / "reviews" / "goldfish"
@@ -135,12 +161,10 @@ class TestStopRules(unittest.TestCase):
         total-cap rule (R+1 = 3) can stop this run.
         """
         with fresh_workdir() as work, stub_env("F,P;P,F;F,P"):
-            code, out, text = run_job(work, PASS_BUILD)
-            self.assertEqual(code, 1, out)
-            self.assertIn("Result: FAILED", text)
+            st, out = run_reworking_loop(work)
+            self.assertEqual(st["outcome"]["result"], "FAIL")
             self.assertIn("total failure cap", out)
             self.assertNotIn("same-round", out)
-            st = goldfish_state(work)
             self.assertEqual(st["outcome"]["rule"], "total-cap")
             self.assertEqual(st["total_failures"], 3)
             self.assertEqual(st["per_round"]["consequence"]["attempts"], 3)
@@ -153,9 +177,7 @@ class TestStopRules(unittest.TestCase):
     def test_fail_then_recover_passes(self):
         """F,F then P,P: answering the objections clears both rounds."""
         with fresh_workdir() as work, stub_env("F,F;P,P"):
-            code, out, _ = run_job(work, PASS_BUILD)
-            self.assertEqual(code, 0, out)
-            st = goldfish_state(work)
+            st, out = run_reworking_loop(work)
             self.assertEqual(st["outcome"]["result"], "PASS")
             self.assertEqual(st["total_failures"], 2)
             self.assertEqual(st["per_round"]["consequence"]["fails_consec"], 0,
@@ -170,13 +192,13 @@ class TestStopRules(unittest.TestCase):
                               for c in calls], ["fail", "fail", "pass", "pass"])
             # The FAIL path keeps one record per round on the same bytes.
             self.assertEqual(calls[0]["packet_hash"], calls[1]["packet_hash"])
+            self.assertNotEqual(calls[1]["packet_hash"], calls[2]["packet_hash"],
+                                "the second pass reviews the reworked files")
 
     def test_failure_count_survives_spec_amendment(self):
         """Amending + re-locking the spec mid-run cannot reset the count."""
         with fresh_workdir() as work, stub_env("F,F"):
-            code, out, text = run_job(work, PASS_BUILD)
-            self.assertEqual(code, 1)
-            st = goldfish_state(work)
+            st, _ = run_reworking_loop(work)
             self.assertEqual(st["outcome"]["rule"], "same-round")
             # Amend the spec and re-lock, then prove the count keying never
             # used the spec hash: a second failure still stops, not resets.
