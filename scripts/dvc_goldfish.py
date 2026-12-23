@@ -13,13 +13,17 @@ Contract (Brad's stop rules):
   verdict, so rounds cannot collude on a pass. It cannot amend anything,
   cannot run anything, and cannot approve: there is no approve verdict.
   A PASS verdict on every round is the only way the loop passes.
-- Objections go to the caller's `elephant_respond`, then review restarts
-  from the top round, because rework can break earlier passes. The
-  unattended runner (dvc_run.py) only records a response: it does not
-  rework anything, so the next review sees the files as they are then.
+- A caller that can rework the files passes `elephant_respond`: it gets
+  the objections, then review restarts from the top round, because rework
+  can break earlier passes. The unattended runner (dvc_run.py) reworks
+  nothing, so it passes None and rule 0 applies.
 
 Stop rules:
 
+0. First-fail rule -- with nobody to rework the files, the first FAIL ends
+   the run. Asking again about the same files could only turn a FAIL into a
+   PASS by luck. Both rounds are still asked, so every objection is kept.
+   Rules 1 and 2 apply only when a caller reworks the files.
 1. Same-round rule (Brad's number: 2) -- two CONSECUTIVE failures on one
    round stop the run. Only the first round that failed in the latest pass
    is tested; a later round that failed twice can end as total-cap.
@@ -32,7 +36,7 @@ Stop rules:
    run fails each round at most once on first sight; the (R+1)-th failure
    proves cleared ground broke again -- global thrash, not convergence.
 
-On either stop the run reports FAILURE: the round that could not pass,
+On any stop the run reports FAILURE: the round that could not pass,
 the objections verbatim, and what the elephant tried. No partial success,
 no spec loosening, no advance past Teardown.
 
@@ -120,6 +124,12 @@ ROUND_LINE_RE = re.compile(
     r"^ROUND\s+([A-Za-z][A-Za-z0-9_-]*)\s*:\s*(PASS|FAIL)\b(.*)$",
     re.IGNORECASE,
 )
+
+# A PASS line whose own reason says this, or a capital FAIL, is not a pass.
+# Lowercase "fail" is allowed: "fails fast" is ordinary prose in a reason.
+CANNOT_JUDGE_RE = re.compile(
+    r"\b(?:can\s?not|can['\u2019]?t|could\s?n['\u2019]?t|could\s+not|unable\s+to)"
+    r"\s+(?:be\s+)?judge", re.IGNORECASE)
 
 # Workdir entries that never enter a packet: run plumbing, history, and
 # bytecode. Everything else the build produced is the artifact under review.
@@ -619,29 +629,47 @@ def _request_hash(model: str, brief: str, packet_dir: Path,
 
 
 def parse_verdicts(text: str, rounds: list[str]) -> dict[str, tuple[str, str]]:
-    """Map each requested round to (verdict, objection). Missing rounds, or
-    a round the reviewer cannot judge, fail closed.
+    """Map each requested round to (verdict, objection). Fails closed.
+
+    A round passes only if the reply is nothing but verdict lines for the
+    requested rounds, as the packet template demands, and every line for
+    this round is a PASS whose reason does not say FAIL or "cannot judge".
+    Looking for a FAIL in free text would always miss some wording, so any
+    other text fails the round. The objection holds each line that failed it.
 
     Raises DvcReviewError if a requested round has no verdict line;
     do_review_run records that as a FAIL for the round."""
-    found: dict[str, tuple[str, str]] = {}
+    lines = []  # (round the line is a verdict for, or None; verdict; its text)
     for line in text.splitlines():
         match = ROUND_LINE_RE.match(line.strip())
         if match and match.group(1).lower() in rounds:
-            found[match.group(1).lower()] = (match.group(2).upper(),
-                                             match.group(3).strip())
-    missing = [round_name for round_name in rounds if round_name not in found]
+            lines.append((match.group(1).lower(), match.group(2).upper(),
+                          match.group(3).strip()))
+        else:
+            lines.append((None, None, line.strip()))
+    named = {line_round for line_round, _, _ in lines}
+    missing = [round_name for round_name in rounds if round_name not in named]
     if missing:
         raise DvcReviewError(
             f"goldfish response names no verdict for round(s) "
             f"{', '.join(missing)}; recorded as-is and the round does not "
             f"pass:\n{text.strip()[:2000]}")
     judged = {}
-    for round_name, (verdict, note) in found.items():
-        if "cannot judge" in note.lower() or "can't judge" in note.lower():
-            judged[round_name] = ("FAIL", f"reviewer states it cannot judge: {note}")
+    for round_name in rounds:
+        own_lines = [(verdict, note) for line_round, verdict, note in lines
+                     if line_round in (round_name, None)]
+        objections = []
+        for verdict, note in own_lines:
+            if CANNOT_JUDGE_RE.search(note):
+                objections.append(f"reviewer states it cannot judge: {note}")
+            elif verdict is None and note:
+                objections.append(f"text outside the verdict line: {note}")
+            elif verdict == "FAIL" or "FAIL" in note:
+                objections.append(note)
+        if objections:
+            judged[round_name] = ("FAIL", "; ".join(filter(None, objections)))
         else:
-            judged[round_name] = (verdict, note)
+            judged[round_name] = [answer for answer in own_lines if answer[0]][-1]
     return judged
 
 
@@ -863,7 +891,8 @@ def _record_objection(workdir, state, call, round_name, review_number,
     print(objection, flush=True)
     round_tally["fails_consec"] += 1
     state["total_failures"] += 1
-    response = elephant_respond(round_name, [objection])
+    response = (elephant_respond(round_name, [objection]) if elephant_respond
+                else "nothing: no rework happens in this run")
     state["verdicts"].append({
         "seq": review_number, "round": round_name, "verdict": "FAIL",
         "spec_sha": spec_sha,
@@ -888,11 +917,17 @@ def _end_as_passed(workdir, state):
     return state
 
 
-def _apply_stop_rules(workdir, state, first_failed_round):
+def _apply_stop_rules(workdir, state, first_failed_round, can_rework):
     """Return the final state if a stop rule fired, else None.
 
-    The same-round rule is checked before the total cap.
+    With nobody to rework the files, the first FAIL is final. Otherwise the
+    same-round rule is checked before the total cap.
     """
+    if not can_rework:
+        return _end_as_failed(
+            workdir, state, "first-fail", first_failed_round,
+            "first-fail rule: nothing is reworked in this run, "
+            "so the reviewer is not asked again")
     round_tally = state["per_round"][first_failed_round]
     if round_tally["fails_consec"] >= SAME_ROUND_LIMIT:
         return _end_as_failed(
@@ -914,9 +949,9 @@ def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
 
     Each iteration assembles a fresh packet from the workdir and makes one
     model call per round, so rounds never see each other's verdicts.
-    ``elephant_respond``(round,
-    objections) returns a response text. It may rework the files (never the
-    spec); this function does not require it to.
+    ``elephant_respond``(round, objections) reworks the files (never the
+    spec) and returns a response text. Pass None when nothing can rework
+    them: the first FAIL then ends the loop, after every round was asked.
     Returns the state dict (outcome.result is PASS/FAIL).
     spec_at_define (bytes) freezes the spec entry at the Define version —
     the reviewer judges that, never the current file.
@@ -955,10 +990,9 @@ def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
                                   review_number, spec_sha, elephant_respond)
         if not failed_rounds:
             return _end_as_passed(workdir, state)
-        if _apply_stop_rules(workdir, state, failed_rounds[0]) is not None:
+        if _apply_stop_rules(workdir, state, failed_rounds[0],
+                             elephant_respond is not None) is not None:
             return state
-        # The message says "reworks", but only elephant_respond could do that,
-        # and the unattended runner's version only records a response.
         print("elephant reworks the artifact; "
               "re-reviewing from the top", flush=True)
         # loop: fresh packet, fresh call; consecutive counts persist.

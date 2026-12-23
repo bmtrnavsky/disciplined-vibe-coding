@@ -1,0 +1,353 @@
+$ run_loop with rework, F,P;P,P
+--- stdout
+STUB — canned verdict, no model consulted (packet <hex>)
+OBJECTION consequence: — objection: the artifact says nothing about what happens if we build exactly this, and where it breaks. [STUB — canned verdict, no model consulted]
+goldfish alternatives: no objection STUB (attempt 1, spec <hex>, packet <hex>)
+elephant reworks the artifact; re-reviewing from the top
+STUB — canned verdict, no model consulted (packet <hex>)
+goldfish consequence: no objection STUB (attempt 2, spec <hex>, packet <hex>)
+goldfish alternatives: no objection STUB (attempt 2, spec <hex>, packet <hex>)
+goldfish loop: PASS STUB — no model consulted -- 2 rounds, 1 objection(s) answered, run rework-probe
+## 3. What changed in response
+
+- After 'consequence' failure 1 of 1 (review #1): reworked out.txt for consequence
+- The spec itself was never touched to force a pass (the loop forbids it).
+## 4. How many rounds it took
+
+- Rounds: consequence, alternatives (2 rounds).
+- Reviews: 4 total (3 pass(es), 1 failure(s); 'consequence': 2 review(s), 'alternatives': 2 review(s)).
+- Ending: success -- all rounds passed after 1 objection(s) answered. STUB — no model was consulted.
+
+--- stderr
+
+--- returned None
+=== work: .pipeline/goldfish.json
+{
+  "run_id": "rework-probe",
+  "rounds": [
+    "consequence",
+    "alternatives"
+  ],
+  "same_round_limit": 2,
+  "total_failure_cap": 3,
+  "total_failures": 1,
+  "stub": true,
+  "per_round": {
+    "consequence": {
+      "fails_consec": 0,
+      "attempts": 2
+    },
+    "alternatives": {
+      "fails_consec": 0,
+      "attempts": 2
+    }
+  },
+  "verdicts": [
+    {
+      "seq": 1,
+      "round": "consequence",
+      "verdict": "FAIL",
+      "spec_sha": "<hex>",
+      "packet_hash": "<hex>",
+      "objections": [
+        "OBJECTION consequence: /u2014 objection: the artifact says nothing about what happens if we build exactly this, and where it breaks. [STUB /u2014 canned verdict, no model consulted]"
+      ],
+      "elephant_response": "reworked out.txt for consequence",
+      "round_fails_consec": 1
+    },
+    {
+      "seq": 2,
+      "round": "alternatives",
+      "verdict": "PASS",
+      "spec_sha": "<hex>",
+      "packet_hash": "<hex>",
+      "objections": [],
+      "elephant_response": null
+    },
+    {
+      "seq": 3,
+      "round": "consequence",
+      "verdict": "PASS",
+      "spec_sha": "<hex>",
+      "packet_hash": "<hex>",
+      "objections": [],
+      "elephant_response": null
+    },
+    {
+      "seq": 4,
+      "round": "alternatives",
+      "verdict": "PASS",
+      "spec_sha": "<hex>",
+      "packet_hash": "<hex>",
+      "objections": [],
+      "elephant_response": null
+    }
+  ],
+  "outcome": {
+    "result": "PASS",
+    "run_id": "rework-probe",
+    "rounds": [
+      "consequence",
+      "alternatives"
+    ],
+    "failures_total": 1
+  }
+}
+
+=== work: packet file lock-pending.txt
+=== work: packet file outputs-inventory.txt
+=== work: packet file 01.md
+=== work: packet file to-spec.md
+=== work: packet file out.txt
+=== work: packet file lock-pending.txt
+=== work: packet file outputs-inventory.txt
+=== work: packet file 01.md
+=== work: packet file to-spec.md
+=== work: packet file out.txt
+=== work: .pipeline/plans/01.md
+# Plan (micro)
+
+- a step
+
+=== work: .pipeline/reviews/goldfish/call-0001.json
+{
+  "brief_hash": "<hex>",
+  "created_at": "<date>",
+  "format": "dvc-goldfish-v1",
+  "model": "gemini-2.5-flash-lite",
+  "packet_dir": "<tmp>/work/.pipeline/packets/<hex>",
+  "packet_hash": "<hex>",
+  "provider_request_id": "stub-0001",
+  "request": {
+    "model": "gemini-2.5-flash-lite",
+    "system": "# Goldfish system prompt (packet review). `dvc_goldfish` fills ONLY the/n# stage and round list below. Nothing else reaches the reviewer: no chat,/n# no memory, no RAG, no builder notes, no teardown scratch. The recorded/n# brief hash is the hash of these bytes./n#/n# You are Goldfish: a one-shot reviewer with no tools, no memory, and no/n# context beyond the packet inlined below. You see ONLY the packet files:/n# the locked to-spec, the plan, and the build output (after Build runs)./n# Never the builder's process, notes, or intentions./n#/n# STAGE: teardown/n#/nROUNDS TO RUN:/nROUND consequence: what happens if we build exactly this, and where it breaks./n/n#/n# Rules:/n# - Judge ONLY what the packet shows. Do not invent code, do not assume/n#   steps the packet does not record. Quote the packet file and section/n#   that earns or fails each round./n# - Every round you were asked to run gets exactly one verdict line, and/n#   that line MUST begin with exactly this text:/n#     ROUND <name>: PASS /u2014 <one line, what in the packet earns it>/n#   or/n#     ROUND <name>: FAIL /u2014 objection: <one concrete objection tied to a/n#     packet file/section, plus what would resolve it>/n#   Do not echo the round descriptions back. Do not use headings, numbers,/n#   or bare PASS/FAIL lines. A verdict that does not begin with/n#   /"ROUND <name>:/" is not a verdict: the round is then marked failed./n# - Be adversarial where the packet is vague and generous where it is/n#   concrete. Saying the right words without showing the work is a FAIL:/n#   /"no consequences considered/" with no analysis named is an objection,/n#   not a pass. Stating /"we considered nothing/" earns a FAIL./n# - An empty or missing artifact fails its round: there is nothing to judge./n# - You cannot approve. There is no approve verdict, no PASS-all shortcut,/n#   no overall judgment. Silence on a round is not a verdict /u2014 every asked/n#   round needs its line. Say nothing outside the verdict lines./n",
+    "tools": [],
+    "user_files": [
+      {
+        "bytes": <n>,
+        "path": ".pipeline/to-spec.md",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": ".pipeline/lock-pending.txt",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": ".pipeline/plans/01.md",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": "out.txt",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": ".pipeline/outputs-inventory.txt",
+        "sha256": "<hex>"
+      }
+    ]
+  },
+  "request_hash": "<hex>",
+  "response": "ROUND consequence: FAIL /u2014 objection: the artifact says nothing about what happens if we build exactly this, and where it breaks./n",
+  "results": {
+    "consequence": {
+      "note": "/u2014 objection: the artifact says nothing about what happens if we build exactly this, and where it breaks.",
+      "verdict": "fail"
+    }
+  },
+  "round": "consequence",
+  "rounds": [
+    "consequence"
+  ],
+  "stub": true,
+  "tokens_in": <n>,
+  "tokens_out": <n>
+}
+
+=== work: .pipeline/reviews/goldfish/call-0002.json
+{
+  "brief_hash": "<hex>",
+  "created_at": "<date>",
+  "format": "dvc-goldfish-v1",
+  "model": "gemini-2.5-flash-lite",
+  "packet_dir": "<tmp>/work/.pipeline/packets/<hex>",
+  "packet_hash": "<hex>",
+  "provider_request_id": "stub-0002",
+  "request": {
+    "model": "gemini-2.5-flash-lite",
+    "system": "# Goldfish system prompt (packet review). `dvc_goldfish` fills ONLY the/n# stage and round list below. Nothing else reaches the reviewer: no chat,/n# no memory, no RAG, no builder notes, no teardown scratch. The recorded/n# brief hash is the hash of these bytes./n#/n# You are Goldfish: a one-shot reviewer with no tools, no memory, and no/n# context beyond the packet inlined below. You see ONLY the packet files:/n# the locked to-spec, the plan, and the build output (after Build runs)./n# Never the builder's process, notes, or intentions./n#/n# STAGE: teardown/n#/nROUNDS TO RUN:/nROUND alternatives: what else solves it, and whether this is the strongest option./n/n#/n# Rules:/n# - Judge ONLY what the packet shows. Do not invent code, do not assume/n#   steps the packet does not record. Quote the packet file and section/n#   that earns or fails each round./n# - Every round you were asked to run gets exactly one verdict line, and/n#   that line MUST begin with exactly this text:/n#     ROUND <name>: PASS /u2014 <one line, what in the packet earns it>/n#   or/n#     ROUND <name>: FAIL /u2014 objection: <one concrete objection tied to a/n#     packet file/section, plus what would resolve it>/n#   Do not echo the round descriptions back. Do not use headings, numbers,/n#   or bare PASS/FAIL lines. A verdict that does not begin with/n#   /"ROUND <name>:/" is not a verdict: the round is then marked failed./n# - Be adversarial where the packet is vague and generous where it is/n#   concrete. Saying the right words without showing the work is a FAIL:/n#   /"no consequences considered/" with no analysis named is an objection,/n#   not a pass. Stating /"we considered nothing/" earns a FAIL./n# - An empty or missing artifact fails its round: there is nothing to judge./n# - You cannot approve. There is no approve verdict, no PASS-all shortcut,/n#   no overall judgment. Silence on a round is not a verdict /u2014 every asked/n#   round needs its line. Say nothing outside the verdict lines./n",
+    "tools": [],
+    "user_files": [
+      {
+        "bytes": <n>,
+        "path": ".pipeline/to-spec.md",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": ".pipeline/lock-pending.txt",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": ".pipeline/plans/01.md",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": "out.txt",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": ".pipeline/outputs-inventory.txt",
+        "sha256": "<hex>"
+      }
+    ]
+  },
+  "request_hash": "<hex>",
+  "response": "ROUND alternatives: PASS /u2014 stubbed pass./n",
+  "results": {
+    "alternatives": {
+      "note": "/u2014 stubbed pass.",
+      "verdict": "pass"
+    }
+  },
+  "round": "alternatives",
+  "rounds": [
+    "alternatives"
+  ],
+  "stub": true,
+  "tokens_in": <n>,
+  "tokens_out": <n>
+}
+
+=== work: .pipeline/reviews/goldfish/call-0003.json
+{
+  "brief_hash": "<hex>",
+  "created_at": "<date>",
+  "format": "dvc-goldfish-v1",
+  "model": "gemini-2.5-flash-lite",
+  "packet_dir": "<tmp>/work/.pipeline/packets/<hex>",
+  "packet_hash": "<hex>",
+  "provider_request_id": "stub-0003",
+  "request": {
+    "model": "gemini-2.5-flash-lite",
+    "system": "# Goldfish system prompt (packet review). `dvc_goldfish` fills ONLY the/n# stage and round list below. Nothing else reaches the reviewer: no chat,/n# no memory, no RAG, no builder notes, no teardown scratch. The recorded/n# brief hash is the hash of these bytes./n#/n# You are Goldfish: a one-shot reviewer with no tools, no memory, and no/n# context beyond the packet inlined below. You see ONLY the packet files:/n# the locked to-spec, the plan, and the build output (after Build runs)./n# Never the builder's process, notes, or intentions./n#/n# STAGE: teardown/n#/nROUNDS TO RUN:/nROUND consequence: what happens if we build exactly this, and where it breaks./n/n#/n# Rules:/n# - Judge ONLY what the packet shows. Do not invent code, do not assume/n#   steps the packet does not record. Quote the packet file and section/n#   that earns or fails each round./n# - Every round you were asked to run gets exactly one verdict line, and/n#   that line MUST begin with exactly this text:/n#     ROUND <name>: PASS /u2014 <one line, what in the packet earns it>/n#   or/n#     ROUND <name>: FAIL /u2014 objection: <one concrete objection tied to a/n#     packet file/section, plus what would resolve it>/n#   Do not echo the round descriptions back. Do not use headings, numbers,/n#   or bare PASS/FAIL lines. A verdict that does not begin with/n#   /"ROUND <name>:/" is not a verdict: the round is then marked failed./n# - Be adversarial where the packet is vague and generous where it is/n#   concrete. Saying the right words without showing the work is a FAIL:/n#   /"no consequences considered/" with no analysis named is an objection,/n#   not a pass. Stating /"we considered nothing/" earns a FAIL./n# - An empty or missing artifact fails its round: there is nothing to judge./n# - You cannot approve. There is no approve verdict, no PASS-all shortcut,/n#   no overall judgment. Silence on a round is not a verdict /u2014 every asked/n#   round needs its line. Say nothing outside the verdict lines./n",
+    "tools": [],
+    "user_files": [
+      {
+        "bytes": <n>,
+        "path": ".pipeline/to-spec.md",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": ".pipeline/lock-pending.txt",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": ".pipeline/plans/01.md",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": "out.txt",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": ".pipeline/outputs-inventory.txt",
+        "sha256": "<hex>"
+      }
+    ]
+  },
+  "request_hash": "<hex>",
+  "response": "ROUND consequence: PASS /u2014 stubbed pass./n",
+  "results": {
+    "consequence": {
+      "note": "/u2014 stubbed pass.",
+      "verdict": "pass"
+    }
+  },
+  "round": "consequence",
+  "rounds": [
+    "consequence"
+  ],
+  "stub": true,
+  "tokens_in": <n>,
+  "tokens_out": <n>
+}
+
+=== work: .pipeline/reviews/goldfish/call-0004.json
+{
+  "brief_hash": "<hex>",
+  "created_at": "<date>",
+  "format": "dvc-goldfish-v1",
+  "model": "gemini-2.5-flash-lite",
+  "packet_dir": "<tmp>/work/.pipeline/packets/<hex>",
+  "packet_hash": "<hex>",
+  "provider_request_id": "stub-0004",
+  "request": {
+    "model": "gemini-2.5-flash-lite",
+    "system": "# Goldfish system prompt (packet review). `dvc_goldfish` fills ONLY the/n# stage and round list below. Nothing else reaches the reviewer: no chat,/n# no memory, no RAG, no builder notes, no teardown scratch. The recorded/n# brief hash is the hash of these bytes./n#/n# You are Goldfish: a one-shot reviewer with no tools, no memory, and no/n# context beyond the packet inlined below. You see ONLY the packet files:/n# the locked to-spec, the plan, and the build output (after Build runs)./n# Never the builder's process, notes, or intentions./n#/n# STAGE: teardown/n#/nROUNDS TO RUN:/nROUND alternatives: what else solves it, and whether this is the strongest option./n/n#/n# Rules:/n# - Judge ONLY what the packet shows. Do not invent code, do not assume/n#   steps the packet does not record. Quote the packet file and section/n#   that earns or fails each round./n# - Every round you were asked to run gets exactly one verdict line, and/n#   that line MUST begin with exactly this text:/n#     ROUND <name>: PASS /u2014 <one line, what in the packet earns it>/n#   or/n#     ROUND <name>: FAIL /u2014 objection: <one concrete objection tied to a/n#     packet file/section, plus what would resolve it>/n#   Do not echo the round descriptions back. Do not use headings, numbers,/n#   or bare PASS/FAIL lines. A verdict that does not begin with/n#   /"ROUND <name>:/" is not a verdict: the round is then marked failed./n# - Be adversarial where the packet is vague and generous where it is/n#   concrete. Saying the right words without showing the work is a FAIL:/n#   /"no consequences considered/" with no analysis named is an objection,/n#   not a pass. Stating /"we considered nothing/" earns a FAIL./n# - An empty or missing artifact fails its round: there is nothing to judge./n# - You cannot approve. There is no approve verdict, no PASS-all shortcut,/n#   no overall judgment. Silence on a round is not a verdict /u2014 every asked/n#   round needs its line. Say nothing outside the verdict lines./n",
+    "tools": [],
+    "user_files": [
+      {
+        "bytes": <n>,
+        "path": ".pipeline/to-spec.md",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": ".pipeline/lock-pending.txt",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": ".pipeline/plans/01.md",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": "out.txt",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": ".pipeline/outputs-inventory.txt",
+        "sha256": "<hex>"
+      }
+    ]
+  },
+  "request_hash": "<hex>",
+  "response": "ROUND alternatives: PASS /u2014 stubbed pass./n",
+  "results": {
+    "alternatives": {
+      "note": "/u2014 stubbed pass.",
+      "verdict": "pass"
+    }
+  },
+  "round": "alternatives",
+  "rounds": [
+    "alternatives"
+  ],
+  "stub": true,
+  "tokens_in": <n>,
+  "tokens_out": <n>
+}
+
+=== work: .pipeline/to-spec.md
+# To-spec
+
+Job: add a retry
+
+rung: micro-spec
+
+=== work: out.txt
+built
+answered consequence

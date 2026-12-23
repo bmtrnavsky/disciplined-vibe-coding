@@ -23,7 +23,7 @@ stops at the first check that fails.
 
 | Step | What happens | Stops with |
 |---|---|---|
-| Start | Refuse if the last run here FAILED or history was tampered with (`--fresh` overrides). | exit 3 |
+| Start | Refuse if the last run here FAILED (a crash or Ctrl-C counts) or history was tampered with (`--fresh` overrides). | exit 3 |
 | Grill check | An unanswered grill round for this job, or answered rounds with no grilled spec, means a person is needed. | exit 4 |
 | Define | Write the spec (or keep a grilled one) and lock its hash. | exit 1 |
 | Rung ceiling | A spec bigger than micro-spec is out of scope. | exit 5 |
@@ -38,17 +38,21 @@ stops at the first check that fails.
 
 G5 runs before G4: the reviewer has to see what was built.
 
-**Review stop rules.** Each pass asks two rounds, one model call each. The loop
-passes when neither objects. It fails when one round objects twice in a row
-(`same-round`, tested only on the first round that failed in that pass), when failures reach 3 (`total-cap`), or when the packet or
-provider is unusable (`review-error`). It never passes by default.
+**Review stop rules.** Each pass asks two rounds, one model call each. The run
+passes only when neither objects. A reply passes only if it is nothing but PASS
+verdict lines; other text, a capital FAIL or "cannot judge" makes it a FAIL. In an unattended run nothing is reworked, so the first
+FAIL ends it (`first-fail`), after both rounds were asked. An unusable packet or
+provider also ends it (`review-error`). Two more rules apply only to a caller
+that reworks the files between passes: one round fails twice in a row
+(`same-round`, tested on the first round that failed in that pass), or failures
+reach 3 (`total-cap`).
 
 ## Vocabulary
 
 | Word | Meaning |
 |---|---|
 | goldfish | A model reviewer with no memory. It can object; it cannot approve or edit. |
-| elephant | The builder, who has the context and answers objections. In an unattended run it only records a note; nothing is reworked. |
+| elephant | The builder, who has the context and answers objections. An unattended run has none: nothing is reworked. |
 | round | One question for the goldfish: `consequence` or `alternatives`. |
 | objection | A goldfish FAIL, with its reason. |
 | packet | The fixed, hashed set of files the goldfish sees. |

@@ -281,6 +281,10 @@ def _section_rounds(state):
                      "objection(s) answered."
                      + (" STUB — no model was consulted."
                         if state.get("stub") else ""))
+    elif outcome.get("rule") == "first-fail":
+        lines.append("- Ending: stopped at the first FAIL -- nothing is "
+                     "reworked in this run, so the reviewer was not asked "
+                     "again.")
     elif outcome.get("rule") == "same-round":
         lines.append(f"- Ending: stopped by the same-round rule -- "
                      f"'{outcome.get('round')}' failed "
@@ -462,8 +466,13 @@ def safe_write_bytes(workdir, target, data: bytes) -> Path:
 
 
 def safe_write_text(workdir, target, text: str, encoding="utf-8") -> Path:
-    """Write UTF-8 text inside workdir without following symlinks/escapes."""
-    return safe_write_bytes(workdir, target, text.encode(encoding))
+    """Write UTF-8 text inside workdir without following symlinks/escapes.
+
+    A broken character is written as its escape code: it must never stop a
+    FAILED report from being saved.
+    """
+    return safe_write_bytes(workdir, target,
+                            text.encode(encoding, "backslashreplace"))
 
 
 def last_failed_run(workdir):

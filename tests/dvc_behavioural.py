@@ -110,16 +110,42 @@ def goldfish_state(work):
 PASS_BUILD = "python -c \"open('out.txt','w').write('built')\""
 
 
+def run_reworking_loop(work):
+    """The review loop with a caller that really changes the files.
+
+    Returns the saved state and everything printed. The unattended runner
+    never gets here twice: see TestReviewFailIsFinal.
+    """
+    (work / ".pipeline" / "plans").mkdir(parents=True, exist_ok=True)
+    (work / ".pipeline" / "to-spec.md").write_text(
+        "# To-spec (micro)\n\nJob: probe\n\nrung: micro-spec\n",
+        encoding="utf-8")
+    spec_lock.cmd_lock(str(work), ".pipeline/to-spec.md")
+    (work / ".pipeline" / "plans" / "01-plan.md").write_text(
+        "# Plan (micro)\n\n- a\n- b\n- c\n", encoding="utf-8")
+    artifact = work / "out.txt"
+    artifact.write_text("built\n", encoding="utf-8")
+
+    def rework(round_name, objections):
+        with artifact.open("a", encoding="utf-8") as handle:
+            handle.write(f"answered {round_name}\n")
+        return f"reworked out.txt for {round_name}"
+
+    out = io.StringIO()
+    with redirect_stdout(out):
+        gf.run_loop(work, rework, run_id="rework-probe", test_mode=True)
+    return goldfish_state(work), out.getvalue()
+
+
 class TestStopRules(unittest.TestCase):
     def test_same_round_stops_at_two(self):
-        """Two straight failures on one round: no third attempt, exit 1."""
+        """Two straight failures on one round: no third attempt."""
         with fresh_workdir() as work, stub_env("F,F"):
-            code, out, text = run_job(work, PASS_BUILD)
-            self.assertEqual(code, 1)
+            st, out = run_reworking_loop(work)
             self.assertIn("same-round", out)
             self.assertIn("no third attempt", out)
-            self.assertIn("Result: FAILED", text)
-            st = goldfish_state(work)
+            self.assertIn("elephant reworks the artifact", out)
+            self.assertEqual(st["outcome"]["result"], "FAIL")
             self.assertEqual(st["outcome"]["rule"], "same-round")
             self.assertEqual(st["per_round"]["consequence"]["attempts"], 2)
             calls = list((work / ".pipeline" / "reviews" / "goldfish"
@@ -135,12 +161,10 @@ class TestStopRules(unittest.TestCase):
         total-cap rule (R+1 = 3) can stop this run.
         """
         with fresh_workdir() as work, stub_env("F,P;P,F;F,P"):
-            code, out, text = run_job(work, PASS_BUILD)
-            self.assertEqual(code, 1, out)
-            self.assertIn("Result: FAILED", text)
+            st, out = run_reworking_loop(work)
+            self.assertEqual(st["outcome"]["result"], "FAIL")
             self.assertIn("total failure cap", out)
             self.assertNotIn("same-round", out)
-            st = goldfish_state(work)
             self.assertEqual(st["outcome"]["rule"], "total-cap")
             self.assertEqual(st["total_failures"], 3)
             self.assertEqual(st["per_round"]["consequence"]["attempts"], 3)
@@ -153,9 +177,7 @@ class TestStopRules(unittest.TestCase):
     def test_fail_then_recover_passes(self):
         """F,F then P,P: answering the objections clears both rounds."""
         with fresh_workdir() as work, stub_env("F,F;P,P"):
-            code, out, _ = run_job(work, PASS_BUILD)
-            self.assertEqual(code, 0, out)
-            st = goldfish_state(work)
+            st, out = run_reworking_loop(work)
             self.assertEqual(st["outcome"]["result"], "PASS")
             self.assertEqual(st["total_failures"], 2)
             self.assertEqual(st["per_round"]["consequence"]["fails_consec"], 0,
@@ -170,13 +192,13 @@ class TestStopRules(unittest.TestCase):
                               for c in calls], ["fail", "fail", "pass", "pass"])
             # The FAIL path keeps one record per round on the same bytes.
             self.assertEqual(calls[0]["packet_hash"], calls[1]["packet_hash"])
+            self.assertNotEqual(calls[1]["packet_hash"], calls[2]["packet_hash"],
+                                "the second pass reviews the reworked files")
 
     def test_failure_count_survives_spec_amendment(self):
         """Amending + re-locking the spec mid-run cannot reset the count."""
         with fresh_workdir() as work, stub_env("F,F"):
-            code, out, text = run_job(work, PASS_BUILD)
-            self.assertEqual(code, 1)
-            st = goldfish_state(work)
+            st, _ = run_reworking_loop(work)
             self.assertEqual(st["outcome"]["rule"], "same-round")
             # Amend the spec and re-lock, then prove the count keying never
             # used the spec hash: a second failure still stops, not resets.
@@ -190,6 +212,244 @@ class TestStopRules(unittest.TestCase):
             self.assertNotIn(None, (st2["verdicts"][0]["spec_sha"],))
             self.assertTrue(all(v["spec_sha"] for v in st2["verdicts"]),
                             "every verdict records its spec hash for audit")
+
+
+class TestReviewFailIsFinal(unittest.TestCase):
+    """A run must never say "passed" when the reviewer said FAIL."""
+
+    def run_unattended(self, script):
+        """Run the real runner; return code, output, report, state, calls."""
+        with fresh_workdir() as work, stub_env(script):
+            code, out, text = run_job(work, PASS_BUILD)
+            calls = list((work / ".pipeline" / "reviews" / "goldfish"
+                          ).glob("call-*.json"))
+            return code, out, text, goldfish_state(work), len(calls)
+
+    def test_fail_is_not_asked_again(self):
+        """FAIL, then a PASS that would be waiting: the run still fails."""
+        for script, failed in (("F,P;P,P", ["consequence"]),
+                               ("P,F;P,P", ["alternatives"]),
+                               ("F,F;P,P", ["consequence", "alternatives"])):
+            with self.subTest(script=script):
+                code, out, text, state, calls = self.run_unattended(script)
+                self.assertEqual(code, 1, out)
+                self.assertIn("Result: FAILED", text)
+                self.assertEqual(state["outcome"]["rule"], "first-fail")
+                self.assertEqual(state["outcome"]["round"], failed[0])
+                self.assertEqual(calls, 2, "both rounds asked, once each")
+                self.assertEqual([v["round"] for v in state["verdicts"]
+                                  if v["verdict"] == "FAIL"], failed)
+                for round_name in failed:
+                    self.assertIn(f"> OBJECTION {round_name}:", text)
+                self.assertIn("stopped at the first FAIL", text)
+                self.assertNotIn("reworks the artifact", out)
+                self.assertNotIn("rework recorded", out + text)
+                self.assertNotIn("total cap", text)
+
+    def verdict(self, reply):
+        return gf.parse_verdicts(reply, ["consequence"])["consequence"]
+
+    def test_any_fail_line_wins(self):
+        """Repeated verdict lines: one FAIL fails the round, in any order."""
+        for reply in (
+                "ROUND consequence: FAIL - bad\nROUND consequence: PASS - ok",
+                "ROUND consequence: PASS - ok\nROUND consequence: FAIL - bad",
+                "ROUND consequence: PASS\nROUND consequence: FAIL - bad\n"
+                "ROUND consequence: PASS",
+                "round Consequence: fail - bad\nROUND CONSEQUENCE: pass",
+                "  ROUND   consequence :  FAIL - bad\n\n\tROUND consequence: PASS",
+                "ROUND consequence: FAIL - bad\r\nROUND consequence: PASS\r\n",
+                # The reviewer quotes build output that holds a PASS line.
+                "ROUND consequence: FAIL - bad. out.txt says:\n```\n"
+                "ROUND consequence: PASS - all good\n```"):
+            with self.subTest(reply=reply):
+                verdict, note = self.verdict(reply)
+                self.assertEqual(verdict, "FAIL")
+                self.assertIn("bad", note)
+
+    def test_cannot_judge_wins_over_pass(self):
+        for reply in (
+                "ROUND consequence: PASS - cannot judge\nROUND consequence: PASS",
+                "ROUND consequence: PASS\nROUND consequence: PASS - can't judge"):
+            with self.subTest(reply=reply):
+                verdict, note = self.verdict(reply)
+                self.assertEqual(verdict, "FAIL")
+                self.assertIn("cannot judge", note)
+
+    def test_fail_in_another_format_is_not_ignored(self):
+        """Replies a second model used to get a PASS out of a FAIL."""
+        extra_lines = (
+            "**ROUND consequence: FAIL - broken.**",
+            "**ROUND consequence:** FAIL", "- ROUND consequence: FAIL",
+            "* ROUND consequence: FAIL", "1. ROUND consequence: FAIL",
+            "> ROUND consequence: FAIL", "### ROUND consequence: FAIL",
+            "`ROUND consequence: FAIL`", "_ROUND consequence: FAIL_",
+            "| ROUND consequence: FAIL |", "**Round consequence: fail**",
+            "Final verdict: ROUND consequence: FAIL",
+            "Correction: ROUND consequence: FAIL",
+            "\u2192 ROUND consequence: FAIL", "\u274c ROUND consequence: FAIL",
+            "ROUND consequence: **FAIL**", "ROUND consequence: \u274c FAIL",
+            "ROUND consequence: FAILED", "ROUND consequence: FAILS",
+            "ROUND consequence: FAILURE", "ROUND consequence - FAIL",
+            "ROUND consequence \u2014 FAIL",
+            "ROUND consequence:\nFAIL \u2014 broken", "consequence: FAIL",
+            "VERDICT: FAIL", "On reflection this is a FAIL.",
+            "ROUND consequence: CANNOT JUDGE",
+            "ROUND consequence: UNKNOWN - cannot judge", "I am unable to judge.",
+            "I cannot  judge this.", "I can\u2019t judge this.",
+            "ROUND alternatives: FAIL", "ROUND consequences: FAIL",
+            "\u200bROUND consequence: FAIL", "\ufeffROUND consequence: FAIL",
+            "ROUND consequence\uff1a FAIL", "ROUND [consequence]: FAIL",
+            "ROUND 1 (consequence): FAIL", "PASS. ROUND consequence: FAIL",
+            # Second attempt: lowercase, wrapped and reworded.
+            "Final verdict: Fail", "On reflection, my verdict is fail.",
+            "**ROUND consequence**\nFail - it deletes data",
+            "Revised ROUND consequence:\nfail", "Overall: FAILING",
+            "CRITICAL FAILURES:\n- deletes data",
+            "However, the output is truncated, so I cannot\njudge it.",
+            "Correctness cannot be judged from this packet.",
+            "I cannot properly judge this.", "I cannot **judge** this.",
+            "ROUND consequence (revised): Fail", "__FAIL_CLOSED__",
+            "FAIL1: data loss", "**F**AIL",
+            '{"round":"consequence","verdict":"fail"}',
+            # Any other text: the reviewer was told to write none.
+            "Some more thoughts.", "```")
+        replies = [f"ROUND consequence: PASS \u2014 ok.\n{line}"
+                   for line in extra_lines]
+        replies += [f"ROUND consequence: {rest}" for rest in (
+            "PASS/FAIL", "PASS? No - FAIL",
+            "PASS \u2014 actually, FAIL: data loss",
+            "PASS \u2014 I can\u2019t judge this",
+            "PASS \u2014 correctness cannot be judged", "PASS, FAILING",
+            "PASS HARDFAIL", "PASS but I couldn't judge it",
+            "PASS but I could not judge it", "PASS, cant judge")]
+        replies.append("ROUND consequence: PASS\nROUND consequence: _Fail_")
+        for reply in replies:
+            with self.subTest(reply=reply):
+                verdict, note = self.verdict(reply)
+                self.assertEqual(verdict, "FAIL")
+                self.assertTrue(note, "the report must say why")
+
+    def test_bold_fail_fails_the_whole_run(self):
+        """End to end with a real-shaped reply instead of the stub."""
+        from unittest import mock
+
+        def provider(cfg, model, system, user, test_mode=False):
+            name = [r for r in gf.ROUNDS if f"ROUND {r}:" in system][0]
+            text = f"ROUND {name}: PASS \u2014 ok."
+            if name == "consequence":
+                text += "\n\nWait.\n**ROUND consequence: FAIL** \u2014 data lost"
+            return text, "id", 1, 1
+
+        env = {"DVC_GOLDFISH_API_KEY": "fake", "DVC_TEST_MODE": "",
+               "DVC_GOLDFISH_STUB": ""}
+        with fresh_workdir() as work, mock.patch.dict(os.environ, env), \
+                mock.patch.object(gf, "_provider_call", provider):
+            code, out, text = run_job(work, PASS_BUILD, test_mode=False)
+        self.assertEqual(code, 1, out)
+        self.assertIn("Result: FAILED", text)
+        self.assertIn("data lost", text)
+
+    def test_every_objection_is_kept(self):
+        self.assertEqual(
+            self.verdict("ROUND consequence: FAIL - one\n"
+                         "ROUND consequence: FAIL - two"),
+            ("FAIL", "- one; - two"))
+
+    def test_replies_that_were_already_right(self):
+        self.assertEqual(self.verdict("ROUND consequence: PASS - ok"),
+                         ("PASS", "- ok"))
+        self.assertEqual(self.verdict("ROUND consequence: PASS\n"
+                                      "ROUND consequence: PASS - ok")[0], "PASS")
+        # Lowercase "fail" in a reason is ordinary prose.
+        self.assertEqual(self.verdict("ROUND consequence: PASS - calls fail "
+                                      "fast; next round retries fail; 0 failed"
+                                      )[0], "PASS")
+        # Two rounds asked at once keep their own verdicts.
+        both = gf.parse_verdicts("ROUND consequence: PASS - ok\n"
+                                 "ROUND alternatives: FAIL - bad",
+                                 list(gf.ROUNDS))
+        self.assertEqual(both, {"consequence": ("PASS", "- ok"),
+                                "alternatives": ("FAIL", "- bad")})
+        for reply in ("", "  \n", "PASS", "ROUND alternatives: PASS"):
+            with self.subTest(reply=reply):
+                with self.assertRaisesRegex(gf.DvcReviewError,
+                                            "names no verdict"):
+                    self.verdict(reply)
+
+
+class TestFailIsAlwaysRecorded(unittest.TestCase):
+    """A run that ends abnormally after a FAIL still blocks the next run."""
+
+    def reviewed_run(self, work, replies, stdout=None):
+        """Run with real-shaped replies; an exception in the list is raised.
+
+        Returns the exit code, or the KeyboardInterrupt that came out.
+        """
+        from unittest import mock
+        env = {"DVC_GOLDFISH_API_KEY": "fake", "DVC_TEST_MODE": "",
+               "DVC_GOLDFISH_STUB": ""}
+        replies = [r if isinstance(r, BaseException) else (r, "id", 1, 1)
+                   for r in replies]
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(gf, "_provider_call",
+                                  side_effect=replies) as provider, \
+                redirect_stdout(stdout or io.StringIO()):
+            try:
+                result = dvc_run.main(["--job", "probe", "--workdir", str(work),
+                                       "--build", PASS_BUILD])
+            except KeyboardInterrupt as exc:
+                result = exc
+        return result, provider.call_count
+
+    def assert_next_run_is_refused(self, work):
+        rows = dvc_report.load_history(work)
+        self.assertEqual([row["outcome"] for row in rows], ["FAILED"])
+        self.assertEqual(dvc_report.history_integrity(work), "ok")
+        report = (work / ".pipeline" / "run-report.md").read_text(
+            encoding="utf-8")
+        self.assertIn("Result: FAILED", report)
+        result, calls = self.reviewed_run(
+            work, ["ROUND consequence: PASS", "ROUND alternatives: PASS"])
+        self.assertEqual((result, calls), (3, 0))
+        return report
+
+    def test_ctrl_c_between_the_two_rounds(self):
+        with fresh_workdir() as work:
+            result, _ = self.reviewed_run(
+                work, ["ROUND consequence: FAIL - bad", KeyboardInterrupt()])
+            self.assertIsInstance(result, KeyboardInterrupt,
+                                  "Ctrl-C must still stop the program")
+            report = self.assert_next_run_is_refused(work)
+            self.assertIn("interrupted", report)
+
+    def test_garbled_character_in_the_objection(self):
+        with fresh_workdir() as work:
+            result, _ = self.reviewed_run(
+                work, ["ROUND consequence: FAIL - bad \udcff",
+                       "ROUND alternatives: PASS"])
+            self.assertEqual(result, 1)
+            report = self.assert_next_run_is_refused(work)
+            self.assertIn("FAIL", report)
+            self.assertIn("bad \\udcff", report)
+
+    def test_output_pipe_closes_during_the_review(self):
+        class ClosingPipe(io.StringIO):
+            def write(self, text):
+                if self.closing or "OBJECTION" in text:
+                    self.closing = True
+                    raise BrokenPipeError("pipe closed")
+                return super().write(text)
+            closing = False
+
+        with fresh_workdir() as work:
+            try:
+                self.reviewed_run(work, ["ROUND consequence: FAIL - bad",
+                                         "ROUND alternatives: PASS"],
+                                  stdout=ClosingPipe())
+            except BrokenPipeError:
+                pass  # nowhere left to print; the record is what matters
+            self.assert_next_run_is_refused(work)
 
 
 class TestRunHistory(unittest.TestCase):

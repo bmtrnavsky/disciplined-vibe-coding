@@ -26,6 +26,7 @@ for _p in (str(ROOT), str(ROOT / "scripts")):
 
 import dvc_gates  # noqa: E402
 import dvc_goldfish  # noqa: E402
+import dvc_report  # noqa: E402
 import dvc_run  # noqa: E402
 import dvc_stage  # noqa: E402
 import dvc_tickets  # noqa: E402
@@ -128,19 +129,52 @@ def run_build_timeout(s):
     s.run(build=f'{PY} -c "import time; time.sleep(20)"')
 
 
-def run_same_round_stop(s):
+def run_both_rounds_fail(s):
     os.environ["DVC_GOLDFISH_STUB"] = "F,F"
     s.run()
 
 
-def run_total_cap_stop(s):
+def run_first_round_fails(s):
     os.environ["DVC_GOLDFISH_STUB"] = "F,P;P,F;F,P"
     s.run()
 
 
-def run_objection_answered(s):
+def run_fail_is_not_asked_again(s):
     os.environ["DVC_GOLDFISH_STUB"] = "F,P;P,P"
     s.run()
+
+
+def _reworking_loop(s, stub):
+    """The review loop for a caller that changes the files between passes."""
+    os.environ["DVC_GOLDFISH_STUB"] = stub
+    s.put(".pipeline/to-spec.md", "# To-spec\n\nJob: add a retry\n\nrung: micro-spec\n")
+    s.put(".pipeline/plans/01.md", "# Plan (micro)\n\n- a step\n")
+    s.put("out.txt", "built\n")
+
+    def rework(round_name, objections):
+        text = (s.work / "out.txt").read_bytes().decode()
+        s.put("out.txt", text + f"answered {round_name}\n")
+        return f"reworked out.txt for {round_name}"
+
+    def loop_then_report():
+        state = dvc_goldfish.run_loop(s.work, rework, "rework-probe",
+                                      test_mode=True)
+        print("\n".join(dvc_report._section_responses(state)
+                        + dvc_report._section_rounds(state)))
+
+    s.call(f"run_loop with rework, {stub}", loop_then_report)
+
+
+def loop_same_round_stop(s):
+    _reworking_loop(s, "F,F")
+
+
+def loop_total_cap_stop(s):
+    _reworking_loop(s, "F,P;P,F;F,P")
+
+
+def loop_objection_answered(s):
+    _reworking_loop(s, "F,P;P,P")
 
 
 def run_review_error(s):
@@ -342,7 +376,7 @@ def cli_goldfish_packet(s):
 
 
 SCENARIOS = {name: fn for name, fn in globals().items()
-             if name.startswith(("run_", "cli_"))}
+             if name.startswith(("run_", "loop_", "cli_"))}
 
 
 def play(name):
