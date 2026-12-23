@@ -145,40 +145,51 @@ def _split_into_loops(records):
     return loops
 
 
-def _check_loop(loop, required, limit=None, before=None):
-    """Return (ok, why) for one loop. The rule order is deliberate."""
-    if limit is not None:
-        fails = [position for position, stage_entry in enumerate(loop)
-                 if stage_entry.get("result") == "FAIL"]
-        tail = loop[fails[-1] + 1:] if fails else loop
-        ahead = [stage_entry["stage"] for stage_entry in tail
-                 if _stage_position(stage_entry) >= limit]
-        if ahead:
-            return False, (f"{ahead[0]} is recorded while checking the stages "
-                           f"before {before}; the gate was not asked before "
-                           "the stage ran")
+def _stage_ran_early(loop, limit, before):
+    """A stage at or past `before` was recorded after the last FAIL."""
+    if limit is None:
+        return None
+    fails = [position for position, stage_entry in enumerate(loop)
+             if stage_entry.get("result") == "FAIL"]
+    tail = loop[fails[-1] + 1:] if fails else loop
+    for stage_entry in tail:
+        if _stage_position(stage_entry) >= limit:
+            return (f"{stage_entry['stage']} is recorded while checking the "
+                    f"stages before {before}; the gate was not asked before "
+                    "the stage ran")
+    return None
 
-    for position, stage_entry in enumerate(loop):
-        if stage_entry["stage"] != "Build":
-            continue
-        last_spec_position = next((k for k in range(position - 1, -1, -1)
-                                   if loop[k]["stage"] in SPEC_OR_PLAN), -1)
-        if not any(loop[k]["stage"] == "Teardown"
-                   and loop[k].get("result") in ("PASS", "BYPASS")
-                   for k in range(last_spec_position + 1, position)):
-            return False, ("pre-build gate: Build was recorded with no Teardown "
-                           "pass since the last Define/Economy/Plan record; "
-                           "teardown reviews spec and plan before code")
 
-    for k in range(1, len(loop)):
-        if (_stage_position(loop[k]) < _stage_position(loop[k - 1])
-                and loop[k - 1].get("result") != "FAIL"):
-            return False, (f"stage order defect: {loop[k]['stage']} recorded "
-                           f"after {loop[k - 1]['stage']} with no failed gate "
-                           "before it; rework may step back only right after a "
-                           "FAIL, and a new loop starts with Define after a "
-                           "Verify pass")
+def _build_without_teardown(loop):
+    """Build with no Teardown pass since the last Define/Economy/Plan."""
+    torn_down = False
+    for stage_entry in loop:
+        if stage_entry["stage"] in SPEC_OR_PLAN:
+            torn_down = False
+        elif stage_entry["stage"] == "Teardown":
+            torn_down = torn_down or stage_entry.get("result") in ("PASS", "BYPASS")
+        elif stage_entry["stage"] == "Build" and not torn_down:
+            return ("pre-build gate: Build was recorded with no Teardown "
+                    "pass since the last Define/Economy/Plan record; "
+                    "teardown reviews spec and plan before code")
+    return None
 
+
+def _step_back_without_fail(loop):
+    """An earlier stage recorded right after anything other than a FAIL."""
+    for previous_entry, stage_entry in zip(loop, loop[1:]):
+        if (_stage_position(stage_entry) < _stage_position(previous_entry)
+                and previous_entry.get("result") != "FAIL"):
+            return (f"stage order defect: {stage_entry['stage']} recorded "
+                    f"after {previous_entry['stage']} with no failed gate "
+                    "before it; rework may step back only right after a "
+                    "FAIL, and a new loop starts with Define after a "
+                    "Verify pass")
+    return None
+
+
+def _fail_never_cleared(loop, limit):
+    """A FAIL with no later PASS or BYPASS of the same gate and stage."""
     for position, stage_entry in enumerate(loop):
         if stage_entry.get("result") != "FAIL":
             continue
@@ -189,18 +200,34 @@ def _check_loop(loop, required, limit=None, before=None):
                    and later_entry.get("stage") == stage_entry["stage"]
                    and later_entry.get("result") in ("PASS", "BYPASS")
                    for later_entry in loop[position + 1:]):
-            return False, (f"gate {gate} FAILED at {stage_entry['stage']} and no later "
-                           f"PASS at {stage_entry['stage']}; a failed gate blocks the "
-                           "next stage")
+            return (f"gate {gate} FAILED at {stage_entry['stage']} and no later "
+                    f"PASS at {stage_entry['stage']}; a failed gate blocks the "
+                    "next stage")
+    return None
 
+
+def _stage_never_logged(loop, required, before):
+    """A required stage with no PASS or logged bypass."""
     passed = {stage_entry["stage"] for stage_entry in loop
               if stage_entry.get("result") in ("PASS", "BYPASS")}
     missing = [s for s in required if s not in passed]
-    if missing:
-        return False, ("unlogged stage(s)" + (f" before {before}" if before else "")
-                       + ": " + ", ".join(missing)
-                       + " — no PASS or logged bypass, so it reads as an "
-                       "unlogged bypass")
+    if not missing:
+        return None
+    return ("unlogged stage(s)" + (f" before {before}" if before else "")
+            + ": " + ", ".join(missing)
+            + " — no PASS or logged bypass, so it reads as an "
+            "unlogged bypass")
+
+
+def _check_loop(loop, required, limit=None, before=None):
+    """Return (loop_is_clean, reason). The rule order is deliberate."""
+    reason = (_stage_ran_early(loop, limit, before)
+              or _build_without_teardown(loop)
+              or _step_back_without_fail(loop)
+              or _fail_never_cleared(loop, limit)
+              or _stage_never_logged(loop, required, before))
+    if reason:
+        return False, reason
     return True, None
 
 
