@@ -10,7 +10,7 @@ the run passes (gate G7). Undeclared drift fails the run at Verify
 (gate G7 spec-stable in scripts/dvc_gates.py) — a build that rewrites
 the spec is caught there, never waved through. This module only
 records; the run enforces.
-There is no pre_tool_call hook — the 8ba8aaa blocking hook was removed
+There is no pre_tool_call hook — the old blocking hook was removed
 on purpose (autonomous runs must never wait on a human). Reads were
 never gated and still aren't.
 """
@@ -63,6 +63,10 @@ def _resolve_spec(workdir, spec_rel):
 
 
 def cmd_lock(workdir, spec_rel):
+    """Hash the spec and write a fresh lock with no declarations.
+
+    Returns 0, or 2 when the spec path escapes the workdir.
+    """
     try:
         spec_path = _resolve_spec(workdir, spec_rel)
     except ValueError as exc:
@@ -83,6 +87,10 @@ def cmd_lock(workdir, spec_rel):
 
 
 def cmd_check(workdir, spec_rel):
+    """Compare the spec with its lock.
+
+    Returns 0 when unchanged, 1 on drift, 2 when the lock or spec cannot be read.
+    """
     try:
         lock = read_lock(lock_path_for(workdir))
     except (OSError, ValueError, json.JSONDecodeError) as exc:
@@ -107,6 +115,10 @@ def cmd_check(workdir, spec_rel):
 
 
 def cmd_declare(workdir, spec_rel, by, reason):
+    """Re-hash the spec and append who changed it and why.
+
+    Returns 0, or 2 when the lock or spec cannot be read.
+    """
     try:
         lock = read_lock(lock_path_for(workdir))
     except (OSError, ValueError, json.JSONDecodeError) as exc:
@@ -129,6 +141,7 @@ def cmd_declare(workdir, spec_rel, by, reason):
 
 
 def main(argv=None):
+    """Command line: lock, check or declare. Returns that command's exit code."""
     parser = argparse.ArgumentParser(description="DVC spec lock")
     parser.add_argument("--workdir", default=".", help="build workdir (default: cwd)")
     subcommands = parser.add_subparsers(dest="cmd", required=True)

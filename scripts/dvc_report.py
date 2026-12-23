@@ -1,4 +1,4 @@
-"""End-of-run report for the autonomous DVC run (card 4/4).
+"""End-of-run report for the autonomous DVC run.
 
 Brad is not watching while the run goes, so this file is the only thing
 he sees afterwards. It answers eight questions in plain words:
@@ -34,7 +34,7 @@ TEARDOWN_REL = ".pipeline/teardown.md"  # legacy scratch file (pre-fix-A runs on
 PACKETS_REL = ".pipeline/packets"
 REVIEWS_REL = ".pipeline/reviews/goldfish"
 WAYFINDER_REL = ".pipeline/wayfinder.md"
-RUNS_REL = ".pipeline/runs.json"  # fix C: legacy workdir mirror (convenience copy)
+RUNS_REL = ".pipeline/runs.json"  # legacy workdir mirror (convenience copy)
 HISTORY_ENV = "DVC_HISTORY_DIR"  # tests point the outside store at a tmp dir
 
 
@@ -42,7 +42,7 @@ def history_path_for(workdir):
     """Authoritative history file: outside the build-writable workdir.
 
     The build owns the workdir before and during the run, so a record
-    that lives inside it can be emptied to erase a FAIL (fix F MED-3).
+    that lives inside it can be emptied to erase a FAIL.
     One file per workdir, named by the resolved workdir's hash, under
     ~/.dvc/history (or $DVC_HISTORY_DIR, which tests use to isolate).
     """
@@ -91,6 +91,7 @@ def history_integrity(workdir):
 
 
 def _read_rows(path):
+    """The JSON list in a history file; None if missing or not a list."""
     try:
         rows = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -100,7 +101,7 @@ GATE_ORDER = ("G1", "G2", "G3", "G4", "G5", "G6", "G7")
 
 
 def _one_line(text):
-    """Collapse free text to one line (fix G MED-4).
+    """Collapse free text to one line.
 
     --job and --build are free text (often model-derived). Interpolated
     raw, a newline + 'Result: SUCCEEDED' forges a leading verdict above
@@ -139,6 +140,7 @@ def _file_sha256(path):
 
 
 def _rung_line(spec_text):
+    """The spec's rung line, or an empty string if it has none."""
     for line in spec_text.splitlines():
         if line.strip().lower().startswith("rung:"):
             return line.strip()
@@ -146,6 +148,7 @@ def _rung_line(spec_text):
 
 
 def _section_built(workdir, run_record):
+    """Report section 1: the job, spec, plan, build result and files written."""
     lines = ["## 1. What was built", ""]
     lines.append(f"- Job: {_one_line(run_record['job'])}")
     spec = workdir / SPEC_REL
@@ -195,11 +198,13 @@ def _section_built(workdir, run_record):
 
 
 def _fail_verdicts(state):
+    """The review verdicts that failed."""
     return [v for v in state.get("verdicts", [])
             if v.get("verdict") == "FAIL"]
 
 
 def _section_objections(state):
+    """Report section 2: every objection, quoted, grouped by round."""
     lines = ["## 2. What the goldfish objected to", ""]
     if state is None:
         lines.append("Teardown never ran, so the goldfish reviewed nothing.")
@@ -230,6 +235,7 @@ def _section_objections(state):
 
 
 def _section_responses(state):
+    """Report section 3: what the elephant did after each failure."""
     lines = ["## 3. What changed in response", ""]
     if state is None:
         lines.append("Teardown never ran, so nothing changed.")
@@ -253,6 +259,7 @@ def _section_responses(state):
 
 
 def _section_rounds(state):
+    """Report section 4: how many reviews ran and how the loop ended."""
     lines = ["## 4. How many rounds it took", ""]
     if state is None:
         lines.append("No rounds ran -- the run stopped before Teardown.")
@@ -291,6 +298,7 @@ def _section_rounds(state):
 
 
 def _section_gates(run_record):
+    """Report section 5: each gate's result, then the advisory items."""
     lines = ["## 5. Gates", ""]
     ran = {gate["id"] for gate in run_record["gates"]}
     for gate in run_record["gates"]:
@@ -309,6 +317,7 @@ def _section_gates(run_record):
 
 
 def _section_spec_drift(workdir, run_record):
+    """Report section 6: whether the spec moved and who declared it."""
     lines = ["## 6. Did the spec move", ""]
     try:
         current = _file_sha256(workdir / SPEC_REL)
@@ -383,7 +392,7 @@ def render(workdir, run_record):
 def load_history(workdir):
     """Every recorded run for this workdir, oldest first. Never raises.
 
-    Authoritative store is the outside file (fix F MED-3): emptying the
+    Authoritative store is the outside file: emptying the
     workdir mirror cannot erase a FAIL. The workdir file is read only
     when no outside store exists yet (pre-fix runs), so old FAILs still
     refuse after the upgrade.
@@ -490,6 +499,7 @@ def refusal_text(prior):
 
 
 def _section_history(entries, workdir=None):
+    """Report section 8: earlier runs here and whether history is intact."""
     lines = ["## 8. Run history in this workdir", ""]
     if workdir is not None:
         lines.append(f"- History file: {history_path_for(workdir)} "
@@ -511,7 +521,7 @@ def _section_history(entries, workdir=None):
 def append_history(workdir, entry):
     """Append one run to the history; the list only ever grows.
 
-    The outside file is authoritative (fix F MED-3) and hash-chained so
+    The outside file is authoritative and hash-chained so
     a rewrite is detectable; the write is atomic (tmp + replace). The
     workdir file stays as a convenience mirror for readers.
     """

@@ -9,6 +9,7 @@ from pathlib import Path
 
 
 def register(ctx):
+    """Plugin host entry point: register every skill, then the pipeline skill."""
     skills_dir = Path(__file__).parent / "skills"
     if skills_dir.is_dir():
         for child in sorted(skills_dir.iterdir()):

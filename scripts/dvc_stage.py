@@ -1,4 +1,4 @@
-"""Stage-gate record for interactive DVC sessions (M1 pre-build gate, M2).
+"""Stage-gate record for interactive DVC sessions.
 
 The skills say a failed gate blocks the next stage. In an interactive
 session nothing enforced that: the gate list was prose. This makes the
@@ -67,6 +67,7 @@ def plan_digest(path):
 
 
 def _stage_position(stage_entry):
+    """Where a log entry's stage sits in the pipeline order."""
     return STAGES.index(stage_entry["stage"])
 
 
@@ -75,6 +76,7 @@ def _stage_log_path(workdir):
 
 
 def _append_entry(workdir, stage_entry):
+    """Add one line to the stage log and return the entry."""
     path = _stage_log_path(workdir)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:
@@ -114,6 +116,11 @@ def log(workdir, stage_name, gate, result, reason="", by="", bypass_reason="", p
 
 
 def _read_stage_log(workdir):
+    """Read the stage log.
+
+    Returns None if there is no log, (entries, None) if it parses, or
+    (False, reason) if any line is not a valid entry.
+    """
     path = _stage_log_path(workdir)
     if not path.is_file():
         return None
@@ -271,7 +278,7 @@ def check(workdir, before=None):
 
 
 def teardown_for_plan(workdir, plan_path):
-    """Return (ok, why): was a Teardown pass recorded against this plan body?
+    """Return (passed, reason): was a Teardown pass recorded against this plan body?
 
     It proves the pass was logged on this exact plan (digest match), not that
     the review behind it was good. Only the newest loop counts: an earlier
@@ -305,6 +312,10 @@ def teardown_for_plan(workdir, plan_path):
 
 
 def main(argv=None):
+    """Command line: log, bypass or check.
+
+    `check` returns 1 when the record has a defect.
+    """
     parser = argparse.ArgumentParser(description="DVC interactive stage-gate record")
     parser.add_argument("--workdir", default=".")
     subcommands = parser.add_subparsers(dest="cmd", required=True)

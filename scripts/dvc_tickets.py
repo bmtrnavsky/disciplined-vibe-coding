@@ -1,4 +1,4 @@
-"""Publish gate for to-tickets (M7): approval is recorded, not claimed.
+"""Publish gate for to-tickets: approval is recorded, not claimed.
 
     python scripts/dvc_tickets.py --interactive --by Brad --tickets T1,T2 approve
     python scripts/dvc_tickets.py --tickets T1,T2 check
@@ -40,6 +40,11 @@ def _file_sha256(path):
 
 
 def _plan_path(workdir, plan):
+    """The plan to approve or check.
+
+    Refuses a path outside the workdir, or no --plan when there is not
+    exactly one plan file.
+    """
     if plan:
         root = Path(workdir).resolve()
         path = Path(plan)
@@ -55,10 +60,12 @@ def _plan_path(workdir, plan):
 
 
 def _ticket_ids(ticket_list):
+    """The comma-separated ids, stripped, unique and sorted."""
     return sorted({t.strip() for t in (ticket_list or "").split(",") if t.strip()})
 
 
 def _load_approvals(workdir):
+    """Every recorded approval. Refuses to go on if the file is unreadable."""
     path = Path(workdir) / APPROVALS_REL
     if not path.is_file():
         return []
@@ -70,6 +77,10 @@ def _load_approvals(workdir):
 
 
 def approve(workdir, plan_ref, tickets, by):
+    """Record that `by` approved these tickets for this plan body.
+
+    Refuses with no ticket ids or no plan file.
+    """
     ticket_ids = _ticket_ids(tickets)
     if not ticket_ids:
         raise SystemExit("no ticket ids given; nothing to approve")
@@ -135,6 +146,10 @@ def check(workdir, plan_ref, tickets):
 
 
 def main(argv=None):
+    """Command line: approve or check.
+
+    Returns 1 when the check fails, 2 when approval is refused.
+    """
     parser = argparse.ArgumentParser(description="DVC to-tickets publish gate")
     parser.add_argument("--workdir", default=".")
     parser.add_argument("--plan", default=None,

@@ -5,36 +5,36 @@ completion without stopping: no password prompt, no approval step, no
 `input()` anywhere. The run ends by itself — it finishes (exit 0) or a
 failed build command stops it (exit 1). It never waits for a human.
 
-Order is Define → Plan → Build → Teardown(review) → Verify (fix A):
+Order is Define → Plan → Build → Teardown(review) → Verify:
 the goldfish reviews the build output, not a plan. A reviewer that never
 sees what was built cannot review the build. This pass is the post-build
-DRIFT review (M1): the doctrine's pre-build teardown gate lives in
+DRIFT review: the doctrine's pre-build teardown gate lives in
 interactive sessions (`scripts/dvc_stage.py check`), which this runner
 cannot hold — its plan is its own boilerplate and no human is present.
 The two names are separate jobs, and both docs say so.
 
-No build command means NOT BUILT (fix B): a run with no --build built
+No build command means NOT BUILT: a run with no --build built
 nothing, so it cannot pass — the run stops at Build with result
 NOT BUILT, exit 2, and the goldfish never runs. Undeclared spec drift
-at Verify fails gate G7 (fix B): a build that rewrites the spec to
+at Verify fails gate G7: a build that rewrites the spec to
 "do nothing" is caught here, not waved through as SUCCEEDED. A declared
 change (`spec_lock.py declare --by NAME --why REASON`) still passes.
 
-The build can never hang on a prompt (fix B): stdin is closed
+The build can never hang on a prompt: stdin is closed
 (subprocess.DEVNULL) and the command is killed after the timeout
 (DVC_BUILD_TIMEOUT, default 30 min). A timed-out build fails the run.
 
-Spec record (fix B amends the old advisory-only rule): the spec is
+Spec record: the spec is
 hashed at Define via `spec_lock.cmd_lock`, declared changes are
 re-hashed with who/why, and Verify fails undeclared drift at gate G7.
 Declared drift stays visibility, never a block — unless the declaration
-was added during the Build window (fix E): the builder cannot declare
+was added during the Build window: the builder cannot declare
 its own drift, so G7 fails that.
 
-Gates (card 3): every gate the pipeline claims is evaluated by the run
+Gates: every gate the pipeline claims is evaluated by the run
 itself via `dvc_gates.py` — G1 spec-locked, G2 rung-declared, G3
 plan-shaped, G4 goldfish-pass, G5 proof-green, G6 done-claim-mapped,
-G7 spec-stable (fix B). A failed gate stops the run and names the
+G7 spec-stable. A failed gate stops the run and names the
 gate. G1-G3 grade artifacts this runner writes itself, so here they are
 SELF-CHECKS: G1 grades the --job input against the locked spec, G2 the
 declared rung's form, G3 the plan's shape. None can be turned red by a
@@ -42,14 +42,14 @@ builder; G4, G5 and G7 grade work the run did not do. What no machine
 check can evaluate stays labelled ADVISORY in the Verify output (A1-A6),
 with the plain reason why.
 
-Grilled spec (D6): Define writes its micro template only when the spec on
+Grilled spec: Define writes its micro template only when the spec on
 disk is not grill output. The trace is an explicit marker, not a timestamp:
 a `grilled-by: grill-with-docs` line means the grill wrote that spec, so
 Define locks and loads it instead of overwriting. `--overwrite-grilled-spec`
 is the only override and it records a BYPASS in the stage log. A loaded
 spec above micro-spec stops OUT OF SCOPE (exit 5).
 
-Parked grill (N3): the grill's headless rule writes its questions to
+Parked grill: the grill's headless rule writes its questions to
 `.pipeline/grill/<slug>-round-N.md` with a `status: open` or
 `status: answered` line (no line counts as open). A run over any round that
 is not answered, or over answered rounds with no grilled spec on disk,
@@ -60,13 +60,13 @@ Exit codes: 0 SUCCEEDED, 1 FAILED, 2 NOT BUILT, 3 REFUSED (the workdir
 holds a FAILED run; `--fresh` overrides), 4 NEEDS INPUT (a parked grill),
 5 OUT OF SCOPE (the spec's rung is above the runner's ceiling).
 
-Report (card 4/4): every exit — success, FAILED, or NOT BUILT — writes
+Report: every exit — success, FAILED, or NOT BUILT — writes
 `.pipeline/run-report.md` via `dvc_report.py` and prints
 `report: <path>` as the last line, so Brad can find what happened
 without having watched. A stopped run says FAILED or NOT BUILT in
 plain words, never "completed with notes".
 
-History (fix C, hardened by fix F): every finished run appends to an
+History: every finished run appends to an
 outside history file (`~/.dvc/history/<workdir-hash>.json`, hash-chained
 so rewrites are detectable; `.pipeline/runs.json` keeps a mirror copy),
 and the report cites all runs and names the history path. A
@@ -104,11 +104,13 @@ ROUND_STATUS_RE = re.compile(r"^status:[ \t]*([A-Za-z-]+)[ \t]*$",
 
 
 def _slug(job_description):
+    """A short file-name form of the job description."""
     keep = "".join(c.lower() if c.isalnum() else "-" for c in job_description)[:30]
     return "-".join(filter(None, keep.split("-"))) or "job"
 
 
 def print_stage_heading(name):
+    """Print the [Stage] line."""
     print(f"[{name}]", flush=True)
 
 
@@ -200,6 +202,10 @@ def grill_parked(workdir, job_description):
 
 
 def cmd_define(workdir, job_description, should_overwrite_grilled=False):
+    """Define stage: write the short spec (or keep a grilled one) and lock it.
+
+    Returns the spec's hash, or None when it could not be locked.
+    """
     print_stage_heading("Define")
     spec_rel = DEFAULT_SPEC
     spec = workdir / spec_rel
@@ -234,6 +240,7 @@ def cmd_define(workdir, job_description, should_overwrite_grilled=False):
 
 
 def cmd_plan(workdir, job_description):
+    """Plan stage: write the fixed three-bullet plan file."""
     print_stage_heading("Plan")
     plans = workdir / ".pipeline" / "plans"
     plans.mkdir(parents=True, exist_ok=True)
@@ -252,7 +259,7 @@ def _declaration_keys(workdir):
     """Declaration identities recorded before the Build window.
 
     G7 treats any declaration NOT in this pre-Build set as added during
-    Build — the builder declaring its own drift (fix E). Tuple of
+    Build — the builder declaring its own drift. Tuple of
     (old, new) hash pairs, never raising: an unreadable lock just means
     an empty pre-Build set.
     """
@@ -279,19 +286,24 @@ def _define_spec_bytes(workdir):
 
 
 def cmd_teardown_review(workdir, run_id, spec_at_define, test_mode=False):
-    # Goldfish (fix A): the reviewer assembles a hash-locked packet of
+    """Teardown stage: run the blind review of the build output.
+
+    Returns the review state; its outcome is PASS or FAIL.
+    """
+    # Goldfish: the reviewer assembles a hash-locked packet of
     # spec + plan + BUILD OUTPUT and reviews it with one model call per
     # iteration (SDDA-shaped). It runs AFTER Build, because a reviewer
     # that never sees what was built cannot review the build. That makes
     # it the post-build DRIFT review, not the doctrine's pre-build
-    # teardown (M1: see the module docstring). Rework = new build output
+    # teardown (see the module docstring). Rework = new build output
     # on disk; the loop never touches the spec.
-    # The packet uses the spec as locked at Define (fix E), never the
+    # The packet uses the spec as locked at Define, never the
     # current file: a build that hollowed the spec gets judged against
     # the real one.
     print_stage_heading("Teardown")
 
     def elephant_respond(round_name, objections):  # noqa: ARG001
+        """Record only: the rework is whatever is on disk at the next review."""
         return ("rework recorded as new build output on disk; "
                 "spec untouched")
 
@@ -321,6 +333,7 @@ def gate_or_stop(workdir, run_record, gate_id, name, gate_passed, reason, next_s
 
 
 def advisory_lines():
+    """One printable line per check that no machine can make."""
     return [f"ADVISORY {advisory_id} {name}: {reason}."
             for advisory_id, name, reason in dvc_gates.ADVISORIES]
 
@@ -356,7 +369,7 @@ def _kill_tree(proc):
 
 
 def _minimal_build_env():
-    """Explicit minimal env for the build subprocess (fix G MED-1).
+    """Explicit minimal env for the build subprocess.
 
     The build never inherits the parent env: the reviewer key and any
     operator credentials in it are unreachable from build commands.
@@ -369,10 +382,16 @@ def _minimal_build_env():
 
 
 def cmd_build(workdir, build_cmd):
+    """Build stage: run the --build command with no input and a time limit.
+
+    Returns its exit code, "not-built" when no command was given, or
+    "timeout" after killing the whole process tree. Writes build-log.txt
+    whenever a command ran.
+    """
     print_stage_heading("Build")
     timeout = _build_timeout()
     if not build_cmd:
-        # NOT BUILT (fix B): the "skeleton" run built nothing, so it
+        # NOT BUILT: the "skeleton" run built nothing, so it
         # stops here. Returning a sentinel the gate refuses keeps the
         # "no builder in that path" case from ever reading as a pass.
         print("build: no --build command; NOT BUILT, stopping before "
@@ -392,7 +411,7 @@ def cmd_build(workdir, build_cmd):
                             creationflags=flags,
                             env=_minimal_build_env())
     try:
-        # stdin closed (fix B): a build asking for input gets EOF, never
+        # stdin closed: a build asking for input gets EOF, never
         # an overnight hang. The timeout kills a stuck command instead of
         # waiting for morning.
         stdout_text, stderr_text = proc.communicate(timeout=timeout)
@@ -431,17 +450,22 @@ GATE_IDS_BEFORE_VERIFY = ("G1", "G2", "G3", "G4", "G5")
 
 
 def cmd_verify(workdir, run_record, locked_hash, declared_during_build=()):
-    # G6 done-claim-mapped (m1): derived from the in-run gate RECORD, not
+    """Verify stage: gates G6 and G7.
+
+    Returns False when an earlier gate is not recorded PASS, or when the
+    spec changed without a declaration made outside the Build stage.
+    """
+    # G6 done-claim-mapped: derived from the in-run gate RECORD, not
     # from control flow. Every earlier gate id must be recorded PASS; a
     # record with one missing or FAIL makes G6 record FAIL and Verify
     # return False. The gate writes its own line, so the line and the
     # record cannot disagree.
-    # G7 spec-stable (fix B): undeclared drift FAILS the run here. A
+    # G7 spec-stable: undeclared drift FAILS the run here. A
     # build that rewrote the spec to "do nothing" is caught by this
     # gate — Verify returns False and the caller reports FAILED.
-    # Fix E: a declaration added during the Build window fails too —
-    # build_decls holds the Build-window delta (the keys added while the
-    # builder held the workdir; m3), so G7 can tell a legitimate mid-run
+    # A declaration added during the Build window fails too —
+    # declared_during_build holds the Build-window delta (the keys added while the
+    # builder held the workdir), so G7 can tell a legitimate mid-run
     # amendment from the builder declaring itself.
     print_stage_heading("Verify")
     recorded = {g["id"]: g["outcome"] for g in run_record["gates"]}
@@ -471,6 +495,11 @@ def cmd_verify(workdir, run_record, locked_hash, declared_during_build=()):
 
 
 def main(argv=None):
+    """Read the flags and run the pipeline; return its exit code.
+
+    Refuses (exit 3) to start over a FAILED run without --fresh. A crash
+    still writes a FAILED report.
+    """
     parser = argparse.ArgumentParser(description="DVC autonomous run (no input)")
     parser.add_argument("--job", required=True, help="one-line job description")
     parser.add_argument("--workdir", default=".", help="build workdir")
@@ -489,7 +518,7 @@ def main(argv=None):
 
     workdir = Path(args.workdir)
     start_time = time.time()
-    # Refuse to start over a FAILED run (fix C): retrying with tweaked
+    # Refuse to start over a FAILED run: retrying with tweaked
     # text until green must not erase the failure from the record.
     if not args.fresh:
         prior = dvc_report.last_failed_run(workdir)
@@ -534,7 +563,8 @@ def _stop_unless_gate_passes(workdir, run_record, gate_id, name, check_result,
 
 
 def _stop_if_grill_parked(args, workdir, run_record):
-    # Parked grill (N3): a round file holds questions, not a spec, and the
+    """None to go on; exit code 4 when a grill round is unfinished."""
+    # Parked grill: a round file holds questions, not a spec, and the
     # runner cannot interview. Stop before Define writes anything at all.
     parked = grill_parked(workdir, args.job)
     if not parked:
@@ -557,7 +587,7 @@ def _stop_unless_spec_defined(args, workdir, run_record):
                          "The run failed at Define: the spec "
                          "could not be hashed, so nothing else ran.", 1)
     run_record["locked_hash"] = locked_hash
-    # N8: the runner cannot honor a spec above micro-spec (one micro plan,
+    # The runner cannot honor a spec above micro-spec (one micro plan,
     # a post-build review only). Stop before any gate, plan or build; the
     # spec on disk is kept as written; this is a result, not a gate.
     rung_is_supported, reason = dvc_gates.check_runner_rung(workdir)
@@ -592,7 +622,7 @@ def _build_and_watch_spec(args, workdir, run_record):
 
     Returns (spec_at_define, declared_during_build).
     """
-    # Fix E: snapshot before Build. The declaration keys recorded here
+    # Snapshot before Build. The declaration keys recorded here
     # are the only ones G7 counts as legitimate; anything added while
     # the builder holds the workdir is the builder declaring itself.
     # The Define spec bytes travel to the reviewer for the same reason:
@@ -612,7 +642,7 @@ def _stop_unless_build_passed(args, workdir, run_record):
     """Gate G5: not built, timed out and a non-zero exit all stop the run."""
     build_result = run_record["build_rc"]
     if build_result == "not-built":
-        # NOT BUILT (fix B): no builder in this path, so nothing may
+        # NOT BUILT: no builder in this path, so nothing may
         # pass. Exit 2 (not 1) so it never reads as a build failure
         # either — it is the absence of a build. The goldfish never runs.
         gate_or_stop(workdir, run_record, "G5", "build/proof-green", False,
@@ -677,9 +707,9 @@ def _verify_and_finish(workdir, run_record, declared_during_build, start_time):
     """Verify stage (G6, G7) and the run's final result."""
     if not cmd_verify(workdir, run_record, run_record["locked_hash"],
                       declared_during_build):
-        # G7 spec-stable (fix B): undeclared drift — e.g. a build that
+        # G7 spec-stable: undeclared drift — e.g. a build that
         # rewrote the spec to "do nothing" — fails the run at Verify.
-        # Fix E: a Build-window self-declaration fails here too.
+        # A Build-window self-declaration fails here too.
         print("STOP: undeclared spec drift; run ends here as FAILED.",
               flush=True)
         return _stop_run(workdir, run_record, "FAILED",

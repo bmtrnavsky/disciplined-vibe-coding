@@ -1,4 +1,4 @@
-"""Blind goldfish review loop for the autonomous DVC run (card 2/4, fix A).
+"""Blind goldfish review loop for the autonomous DVC run.
 
 Contract (Brad's stop rules):
 
@@ -35,7 +35,7 @@ On either stop the run reports FAILURE: the round that could not pass,
 the objections verbatim, and what the elephant tried. No partial success,
 no spec loosening, no advance past Teardown.
 
-Count keying (the p_g3 bypass): failure counts live in
+Count keying: failure counts live in
 ``.pipeline/goldfish.json`` keyed (run_id -> round). The spec hash is
 recorded on every verdict for audit but NEVER used as a key, so a mid-run
 amendment + re-lock cannot reset the count.
@@ -139,7 +139,8 @@ def _short_hash(full_hash):
 
 
 def _stub_allowed(test_mode=False) -> bool:
-    # Fix G MED-2: the stub needs the explicit CLI flag, not just an
+    """True only with both --test-mode and DVC_TEST_MODE=1."""
+    # The stub needs the explicit CLI flag, not just an
     # inherited env var — a cron/CI/agent shell carrying DVC_TEST_MODE=1
     # must never silently rubber-stamp the review gate.
     return bool(test_mode) and os.environ.get(TEST_ENV) == "1"
@@ -164,10 +165,12 @@ def _stub_tokens(test_mode=False, iteration=0):
 
 
 def _est_tokens(data: bytes) -> int:
+    """Rough token count: four bytes per token, at least one."""
     return max(1, len(data) // 4)
 
 
 def _is_disallowed_ip(ip) -> bool:
+    """True for any address that is not a normal public one."""
     return (ip.is_private or ip.is_loopback or ip.is_link_local
             or ip.is_unspecified or ip.is_multicast or ip.is_reserved)
 
@@ -236,6 +239,10 @@ def _validate_base_url(base_url: str, test_mode: bool = False,
 
 
 def _config(test_mode: bool = False):
+    """Provider settings from the environment.
+
+    Refuses (DvcReviewError) a bad token cap or base URL.
+    """
     cap_raw = os.environ.get(CAP_ENV, "")
     try:
         cap = int(cap_raw) if cap_raw else DEFAULT_MAX_TOKENS
@@ -262,8 +269,8 @@ def _packet_files(workdir: Path, spec_at_define: bytes | None = None):
     """Fixed file set. Never teardown scratch, never elephant responses,
     never run plumbing. Sees only the packet files.
 
-    The spec entry is the spec as locked at Define when define_spec is
-    given (fix E) — never the current file, so a build that hollowed
+    The spec entry is the spec as locked at Define when spec_at_define is
+    given — never the current file, so a build that hollowed
     the spec cannot shrink what the reviewer judges.
     """
     workdir = Path(workdir)
@@ -312,7 +319,7 @@ def _packet_files(workdir: Path, spec_at_define: bytes | None = None):
 
 
 def _safe_read_bytes(root: Path, path: Path, rel: str) -> bytes:
-    """Read one workdir file without trusting workdir contents (fix F).
+    """Read one workdir file without trusting workdir contents.
 
     The build owns the workdir before packet assembly, so every candidate
     is checked before it is read: a symlink is refused outright, a
@@ -365,7 +372,7 @@ def _collect_outputs(workdir: Path):
 
     Every candidate goes through _safe_read_bytes: a build-planted link
     to an outside file is refused at assembly and never reaches the
-    model provider (fix F HIGH-1).
+    model provider.
     """
     included = []
     inventory = []
@@ -412,8 +419,8 @@ def do_packet(workdir, spec_at_define: bytes | None = None,
 
     The directory name is the packet's own content hash, so the builder
     cannot swap what the reviewer sees without changing the path. Pass
-    define_spec (the spec bytes as locked at Define) and the packet
-    carries that — never the current file (fix E).
+    spec_at_define (the spec bytes as locked at Define) and the packet
+    carries that — never the current file.
     """
     workdir = Path(workdir)
     cfg = _config(test_mode=test_mode)
@@ -473,6 +480,7 @@ def _verify_packet(packet_dir: Path, manifest: dict):
 # ---------- brief + call ----------
 
 def load_brief_template() -> str:
+    """The review prompt template. Refuses when the file is missing."""
     path = REPO_ROOT / "templates" / "goldfish-packet.md"
     if not path.is_file():
         raise DvcReviewError(
@@ -497,6 +505,7 @@ def build_brief(rounds: list[str]) -> str:
 
 
 def _stub_response(rounds, verdict: str) -> str:
+    """A canned reviewer reply, pass or fail, for every round given."""
     if verdict == "pass":
         return "".join(f"ROUND {round_name}: PASS — stubbed pass.\n" for round_name in rounds)
     return "".join(
@@ -511,6 +520,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _provider_opener(ctx):
+    """An HTTPS opener that refuses every redirect."""
     return urllib.request.build_opener(
         urllib.request.HTTPSHandler(context=ctx), _NoRedirect())
 
@@ -518,6 +528,12 @@ def _provider_opener(ctx):
 def _provider_call(cfg: dict, model: str, system: str,
                    user: str,
                    test_mode: bool = False) -> tuple[str, str, int, int]:
+    """Send one round to the provider.
+
+    Returns (text, response_id, input_tokens, output_tokens). Refuses
+    (DvcReviewError) a bad URL, a missing key, a failed or redirected call,
+    or a reply it cannot parse. The key never appears in the error.
+    """
     _validate_base_url(cfg["base_url"], test_mode=test_mode, should_resolve_dns=True)
     key = os.environ.get(cfg["key_env"], "")
     if not key:
@@ -582,6 +598,7 @@ def _inline_packet(packet_dir: Path, manifest: dict) -> str:
 
 
 def _request_envelope(model: str, brief: str, manifest: dict) -> dict:
+    """What was asked, for the call record: files by hash, not contents."""
     return {"model": model, "system": brief,
             "user_files": [{"path": file_entry["path"], "sha256": file_entry["sha256"],
                             "bytes": file_entry["bytes"]} for file_entry in manifest["files"]],
@@ -590,6 +607,10 @@ def _request_envelope(model: str, brief: str, manifest: dict) -> dict:
 
 def _request_hash(model: str, brief: str, packet_dir: Path,
                   manifest: dict) -> str:
+    """Hash of model, prompt and packet files.
+
+    Refuses if a packet file changed on disk.
+    """
     digest = hashlib.sha256(
         f"{FORMAT_CALL}\n{model}\n".encode() + brief.encode() + b"\n[]\n")
     _verify_packet(packet_dir, manifest)  # refuse a swapped packet first
@@ -719,15 +740,16 @@ def state_path_for(workdir):
 
 
 def new_state(run_id):
+    """The empty review state for a run: no verdicts, no outcome yet."""
     return {
         "run_id": run_id,
         "rounds": list(ROUNDS),
         "same_round_limit": SAME_ROUND_LIMIT,
         "total_failure_cap": TOTAL_FAILURE_CAP,
         "total_failures": 0,
-        "stub": False,  # fix G MED-2: True once any verdict was stubbed
+        "stub": False,  # True once any verdict was stubbed
         # Counts keyed by round within this run file -- never by spec hash,
-        # so a mid-run amendment + re-lock cannot reset them (p_g3 bypass).
+        # so a mid-run amendment + re-lock cannot reset them.
         "per_round": {
             r: {"fails_consec": 0, "attempts": 0} for r in ROUNDS
         },
@@ -737,6 +759,7 @@ def new_state(run_id):
 
 
 def save_state(workdir, state):
+    """Write the review state to .pipeline/goldfish.json."""
     path = state_path_for(workdir)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
@@ -770,6 +793,7 @@ def format_failure(state, rule, round_name):
 
 
 def _spec_sha(workdir):
+    """Hash of the spec now on disk, or "?" if unreadable. Audit only."""
     try:
         data = (Path(workdir) / ".pipeline" / "to-spec.md").read_bytes()
     except OSError:
@@ -891,10 +915,10 @@ def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
     ``elephant_respond``(round,
     objections) reworks the artifact on disk (never the spec) and returns
     a response text. Returns the state dict (outcome.result is PASS/FAIL).
-    define_spec (bytes) freezes the spec entry at the Define version —
-    the reviewer judges that, never the current file (fix E).
+    spec_at_define (bytes) freezes the spec entry at the Define version —
+    the reviewer judges that, never the current file.
     test_mode (bool) comes from the explicit --test-mode CLI flag: only
-    then may the canned-verdict stub stand in for the provider (fix G),
+    then may the canned-verdict stub stand in for the provider,
     and every stubbed verdict is marked STUB.
     """
     workdir = Path(workdir)
@@ -936,6 +960,7 @@ def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
 
 
 def make_run_id():
+    """A new id from the time, process id and a random number."""
     return (f"{int(time.time())}x{os.getpid()}x{random.randint(0, 65535):04x}")
 
 
@@ -949,6 +974,7 @@ def cmd_packet(args):
 
 
 def main(argv=None):
+    """Command line: the `packet` command only."""
     parser = argparse.ArgumentParser(description="Blind goldfish review (no approve)")
     subcommands = parser.add_subparsers(dest="cmd", required=True)
     packet_parser = subcommands.add_parser("packet", help="assemble the hash-locked review packet")

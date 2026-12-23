@@ -1,4 +1,4 @@
-"""Automatic gates for the autonomous DVC run (card 3/4).
+"""Automatic gates for the autonomous DVC run.
 
 Every gate the pipeline claims is listed here exactly once: either with
 an automatic check the run evaluates itself (a failed gate stops the run
@@ -20,8 +20,8 @@ Gate table (id, what it means, status, check):
       Files touched / Verify / Rollback headings) or the ladder's micro
       shape ("# Plan ... micro"). A ticket file or junk fails here.
   G4 teardown/goldfish-pass  blind review raised no standing objection
-      AUTO: dvc_goldfish.run_loop outcome is PASS (card 2 stop rules).
-      This is the POST-BUILD DRIFT REVIEW (M1), not the doctrine's
+      AUTO: dvc_goldfish.run_loop outcome is PASS (the goldfish stop rules).
+      This is the POST-BUILD DRIFT REVIEW, not the doctrine's
       pre-build teardown (SKILL.md section 3.5a): the packet carries the
       build output, so it can only run after Build. The pre-build gate
       is interactive (`scripts/dvc_stage.py check --before Build`).
@@ -36,10 +36,10 @@ Gate table (id, what it means, status, check):
       change was declared via `spec_lock.py declare`
       AUTO: current spec hash equals the Define lock, or the lock was
       re-hashed with a declaration naming who and why. Undeclared drift
-      fails the run at Verify. (Fix B: a build that rewrites the spec to
-      "do nothing" no longer reads as SUCCEEDED. Fix E: a declaration
-      added during the Build window fails too — the builder cannot
-      declare its own drift.)
+      fails the run at Verify. (So a build that rewrites the spec to
+      "do nothing" cannot read as SUCCEEDED. A declaration added during
+      the Build window fails too — the builder cannot declare its own
+      drift.)
 
 Runner scope (not a gate): `check_runner_rung` compares the declared rung
 to the runner's ceiling, one-liner and micro-spec. A spec above it stops
@@ -128,14 +128,14 @@ def read_rung(text):
 
 
 # The plan shapes writing-plan.md and the economy ladder allow. A ticket
-# list, a spec, or junk matches neither (C3).
+# list, a spec, or junk matches neither.
 PLAN_SECTIONS = ("steps", "files touched", "verify", "rollback")
 
 
 def check_spec_locked(workdir, job_description):
     """G1: the --job input is recorded in a spec the lock still covers.
 
-    Grades Define's input, not just the file the runner wrote (C1): the
+    Grades Define's input, not just the file the runner wrote: the
     spec must carry the very job the operator passed, and the lock must
     still hash the spec on disk. A hollow or swapped spec fails here.
     """
@@ -177,7 +177,7 @@ def check_rung_declared(workdir):
     """G2: the declared rung names a real rung on the ladder.
 
     In dvc_run the runner writes this sentence itself, so the check grades
-    the declaration's form, never a human's choice (C2). A junk value
+    the declaration's form, never a human's choice. A junk value
     ("rung: probe") fails; an absent line fails.
     """
     try:
@@ -198,7 +198,7 @@ def check_runner_rung(workdir):
 
     The runner writes a micro plan and runs only a post-build review, so
     a full-spec or project spec would get micro ceremony. Above the
-    ceiling, `_run` stops with OUT OF SCOPE (exit 5) before any gate,
+    ceiling, `_run_pipeline` stops with OUT OF SCOPE (exit 5) before any gate,
     plan or build. Junk and unreadable specs pass here: G2 names them.
     """
     try:
@@ -223,7 +223,7 @@ BULLET_RE = re.compile(r"^([-*]|\d+\.)\s+")
 
 
 def _sections(text):
-    """[(heading text, body lines)] for each heading, lower-cased, no '#'."""
+    """[(heading, body lines)] per heading; headings lower-cased, no '#'."""
     sections = []
     for line in text.splitlines():
         if line.lstrip().startswith("#"):
@@ -251,7 +251,7 @@ def _bullet(line):
 
 
 def _plan_shape(text):
-    """(ok, why) for the two shapes the docs allow. See PLAN_SECTIONS.
+    """(passed, reason) for the two shapes the docs allow. See PLAN_SECTIONS.
 
     Headings match whole, so "Planning microservices" and "Stepsister" are
     not plans; every full-shape section also needs a body line that is not
@@ -284,7 +284,7 @@ def check_plan_shaped(workdir):
     """G3: a plan file in the fixed shape, not a list of non-empty lines.
 
     A ticket list, a copied spec, or junk written into .pipeline/plans/
-    does not satisfy "a plan exists" (C3). In dvc_run the runner writes
+    does not satisfy "a plan exists". In dvc_run the runner writes
     the plan, so this is a self-check on its artifact shape; a builder's
     plan meets the same bar.
     """
@@ -308,7 +308,7 @@ def check_build(returncode, had_command, timeout_s=None):
     """G5: build proof green. No build command is NOT BUILT (not a pass).
 
     timeout_s is the effective DVC_BUILD_TIMEOUT, so the message names the
-    limit that actually applied (m2), not the shipped default.
+    limit that actually applied, not the shipped default.
     """
     if not had_command:
         return False, "NOT BUILT: no --build command; nothing executed"
@@ -327,10 +327,10 @@ def check_spec_stable(workdir, locked_hash, declared_during_build=()):
     (the lock carries who/when/why). Anything else that moves the spec
     mid-run — including a build that rewrites it — fails here.
 
-    A declaration added during the Build window fails too (fix E): in
+    A declaration added during the Build window fails too: in
     an autonomous run nobody can legitimately declare during Build, so
     a builder that rewrites the spec and self-declares is caught here,
-    never waved through as SUCCEEDED. build_window holds the keys of
+    never waved through as SUCCEEDED. declared_during_build holds the keys of
     the declarations added while the builder held the workdir; only
     those fail — a declaration from outside Build stays a pass.
     """
@@ -354,7 +354,7 @@ def check_spec_stable(workdir, locked_hash, declared_during_build=()):
     declarations = lock.get("declarations") or []
     if lock.get("sha256") == current and declarations:
         # Build-window declarations are the builder declaring its own
-        # drift (fix E): any lock entry whose recorded hash pair was
+        # drift: any lock entry whose recorded hash pair was
         # added while the builder held the workdir fails the run. A
         # declaration from outside that window stays a pass.
         builder_declarations = [declaration for declaration in declarations
