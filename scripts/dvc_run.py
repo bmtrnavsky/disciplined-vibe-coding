@@ -319,7 +319,6 @@ def gate_or_stop(workdir, run_record, gate_id, name, gate_passed, reason, next_s
 
     Returns gate_passed; on False the caller stops the run.
 
-
     should_record=False prints the line without touching the report record --
     for Verify's own mapping line, which main() already recorded.
     """
