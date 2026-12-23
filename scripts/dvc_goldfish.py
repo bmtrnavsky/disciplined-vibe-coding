@@ -145,7 +145,7 @@ def _stub_allowed(test_mode=False) -> bool:
     return bool(test_mode) and os.environ.get(TEST_ENV) == "1"
 
 
-def _stub_tokens(test_mode=False, iteration=0):
+def _stub_script(test_mode=False, iteration=0):
     """Verdict script for tests; None in production (stub ignored there).
 
     ``F,P`` repeats on every iteration. A semicolon starts the next
@@ -693,7 +693,7 @@ def do_review_run(workdir, rounds: list[str],
     packet_dir = Path(packet["dir"])
     manifest = json.loads((packet_dir / "manifest.json").read_text(
         encoding="utf-8"))
-    stub_script = _stub_tokens(test_mode, iteration)
+    stub_script = _stub_script(test_mode, iteration)
     calls = []
     results = {}
     for i, round_name in enumerate(rounds):

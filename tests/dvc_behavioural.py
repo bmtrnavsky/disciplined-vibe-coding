@@ -1775,7 +1775,7 @@ class TestRefusalBranches(unittest.TestCase):
                 gf._validate_base_url("https://x.invalid/v1", should_resolve_dns=True)
         with mock.patch.dict(os.environ, {"DVC_TEST_MODE": "1",
                                           "DVC_GOLDFISH_STUB": " ; "}):
-            self.assertIsNone(gf._stub_tokens(True))
+            self.assertIsNone(gf._stub_script(True))
 
     def test_packet_refusals(self):
         from unittest import mock
