@@ -215,7 +215,7 @@ def cmd_define(workdir, job, overwrite_grilled=False):
             # unlogged bypass is a pipeline defect).
             dvc_stage.log(workdir, "Define", "G1", "BYPASS",
                           "operator flag replaced a grilled spec",
-                          by="operator", why="--overwrite-grilled-spec")
+                          by="operator", bypass_reason="--overwrite-grilled-spec")
             print("spec: BYPASS — operator flag replaced a grilled spec; "
                   "logged in .pipeline/stages.jsonl", flush=True)
         spec.write_text(

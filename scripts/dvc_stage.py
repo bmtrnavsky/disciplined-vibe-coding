@@ -66,23 +66,23 @@ def plan_digest(path):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _ix(rec):
-    return STAGES.index(rec["stage"])
+def _stage_position(stage_entry):
+    return STAGES.index(stage_entry["stage"])
 
 
-def _path(workdir):
+def _stage_log_path(workdir):
     return Path(workdir) / LOG_REL
 
 
-def _append(workdir, rec):
-    path = _path(workdir)
+def _append_entry(workdir, stage_entry):
+    path = _stage_log_path(workdir)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(rec, sort_keys=True) + "\n")
-    return rec
+        fh.write(json.dumps(stage_entry, sort_keys=True) + "\n")
+    return stage_entry
 
 
-def log(workdir, stage_name, gate, result, reason="", by="", why="", plan=None):
+def log(workdir, stage_name, gate, result, reason="", by="", bypass_reason="", plan=None):
     """Record one stage exit. Returns the record written.
 
     plan= binds the record to a plan file's digest, which is how a Teardown
@@ -92,103 +92,109 @@ def log(workdir, stage_name, gate, result, reason="", by="", why="", plan=None):
         raise SystemExit(f"unknown stage {stage_name!r}; one of {', '.join(STAGES)}")
     if result not in ("PASS", "FAIL", "BYPASS"):
         raise SystemExit(f"unknown result {result!r}; PASS, FAIL or BYPASS")
-    if result == "BYPASS" and not (by.strip() and why.strip()):
+    if result == "BYPASS" and not (by.strip() and bypass_reason.strip()):
         raise SystemExit("a bypass needs --by and --why: an unlogged bypass is a "
                          "pipeline defect")
-    rec = {"format": FORMAT, "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-           "stage": stage_name, "gate": gate, "result": result,
-           "reason": reason}
-    if by or why:
-        rec["by"], rec["why"] = by, why
+    stage_entry = {"format": FORMAT, "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                   "stage": stage_name, "gate": gate, "result": result,
+                   "reason": reason}
+    if by or bypass_reason:
+        stage_entry["by"], stage_entry["why"] = by, bypass_reason
     if plan:
         root = Path(workdir).resolve()
-        p = Path(plan)
-        p = (p if p.is_absolute() else root / p).resolve()
-        if p == root or root not in p.parents:
+        plan_path = Path(plan)
+        plan_path = (plan_path if plan_path.is_absolute() else root / plan_path).resolve()
+        if plan_path == root or root not in plan_path.parents:
             raise SystemExit(f"plan path escapes workdir: {plan}")
-        if not p.is_file():
-            raise SystemExit(f"plan not found: {p}")
-        rec["plan"] = p.name
-        rec["plan_digest"] = plan_digest(p)
-    return _append(workdir, rec)
+        if not plan_path.is_file():
+            raise SystemExit(f"plan not found: {plan_path}")
+        stage_entry["plan"] = plan_path.name
+        stage_entry["plan_digest"] = plan_digest(plan_path)
+    return _append_entry(workdir, stage_entry)
 
 
-def _read(workdir):
-    path = _path(workdir)
+def _read_stage_log(workdir):
+    path = _stage_log_path(workdir)
     if not path.is_file():
         return None
     records = []
-    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
         try:
-            rec = json.loads(line)
+            stage_entry = json.loads(line)
         except ValueError as exc:
-            return False, f"stage log line {n} is not JSON ({exc}); the log is not advisory"
-        if not isinstance(rec, dict) or rec.get("stage") not in STAGES:
-            return False, f"stage log line {n} names no real stage: {line.strip()[:60]}"
-        records.append(rec)
+            return False, (f"stage log line {line_number} is not JSON ({exc}); "
+                           "the log is not advisory")
+        if not isinstance(stage_entry, dict) or stage_entry.get("stage") not in STAGES:
+            return False, f"stage log line {line_number} names no real stage: {line.strip()[:60]}"
+        records.append(stage_entry)
     return records, None
 
 
-def _loops(records):
+def _split_into_loops(records):
     """Split the log into Define-to-Verify loops. Each loop is a list."""
     loops = [[]]
-    for rec in records:
-        prev = loops[-1][-1] if loops[-1] else None
-        if (prev is not None and rec["stage"] == "Define"
-                and prev["stage"] == "Verify"
-                and prev.get("result") in ("PASS", "BYPASS")):
+    for stage_entry in records:
+        previous_entry = loops[-1][-1] if loops[-1] else None
+        if (previous_entry is not None and stage_entry["stage"] == "Define"
+                and previous_entry["stage"] == "Verify"
+                and previous_entry.get("result") in ("PASS", "BYPASS")):
             loops.append([])
-        loops[-1].append(rec)
+        loops[-1].append(stage_entry)
     return loops
 
 
 def _check_loop(loop, required, limit=None, before=None):
     """Return (ok, why) for one loop. The rule order is deliberate."""
     if limit is not None:
-        fails = [i for i, r in enumerate(loop) if r.get("result") == "FAIL"]
+        fails = [position for position, stage_entry in enumerate(loop)
+                 if stage_entry.get("result") == "FAIL"]
         tail = loop[fails[-1] + 1:] if fails else loop
-        ahead = [r["stage"] for r in tail if _ix(r) >= limit]
+        ahead = [stage_entry["stage"] for stage_entry in tail
+                 if _stage_position(stage_entry) >= limit]
         if ahead:
             return False, (f"{ahead[0]} is recorded while checking the stages "
                            f"before {before}; the gate was not asked before "
                            "the stage ran")
 
-    for i, r in enumerate(loop):
-        if r["stage"] != "Build":
+    for position, stage_entry in enumerate(loop):
+        if stage_entry["stage"] != "Build":
             continue
-        j = next((k for k in range(i - 1, -1, -1)
-                  if loop[k]["stage"] in SPEC_OR_PLAN), -1)
+        last_spec_position = next((k for k in range(position - 1, -1, -1)
+                                   if loop[k]["stage"] in SPEC_OR_PLAN), -1)
         if not any(loop[k]["stage"] == "Teardown"
                    and loop[k].get("result") in ("PASS", "BYPASS")
-                   for k in range(j + 1, i)):
+                   for k in range(last_spec_position + 1, position)):
             return False, ("pre-build gate: Build was recorded with no Teardown "
                            "pass since the last Define/Economy/Plan record; "
                            "teardown reviews spec and plan before code")
 
     for k in range(1, len(loop)):
-        if _ix(loop[k]) < _ix(loop[k - 1]) and loop[k - 1].get("result") != "FAIL":
+        if (_stage_position(loop[k]) < _stage_position(loop[k - 1])
+                and loop[k - 1].get("result") != "FAIL"):
             return False, (f"stage order defect: {loop[k]['stage']} recorded "
                            f"after {loop[k - 1]['stage']} with no failed gate "
                            "before it; rework may step back only right after a "
                            "FAIL, and a new loop starts with Define after a "
                            "Verify pass")
 
-    for i, r in enumerate(loop):
-        if r.get("result") != "FAIL":
+    for position, stage_entry in enumerate(loop):
+        if stage_entry.get("result") != "FAIL":
             continue
-        if limit is not None and _ix(r) >= limit:
+        if limit is not None and _stage_position(stage_entry) >= limit:
             continue
-        gate = r.get("gate")
-        if not any(x.get("gate") == gate and x.get("stage") == r["stage"]
-                   and x.get("result") in ("PASS", "BYPASS")
-                   for x in loop[i + 1:]):
-            return False, (f"gate {gate} FAILED at {r['stage']} and no later "
-                           f"PASS at {r['stage']}; a failed gate blocks the "
+        gate = stage_entry.get("gate")
+        if not any(later_entry.get("gate") == gate
+                   and later_entry.get("stage") == stage_entry["stage"]
+                   and later_entry.get("result") in ("PASS", "BYPASS")
+                   for later_entry in loop[position + 1:]):
+            return False, (f"gate {gate} FAILED at {stage_entry['stage']} and no later "
+                           f"PASS at {stage_entry['stage']}; a failed gate blocks the "
                            "next stage")
 
-    passed = {r["stage"] for r in loop if r.get("result") in ("PASS", "BYPASS")}
+    passed = {stage_entry["stage"] for stage_entry in loop
+              if stage_entry.get("result") in ("PASS", "BYPASS")}
     missing = [s for s in required if s not in passed]
     if missing:
         return False, ("unlogged stage(s)" + (f" before {before}" if before else "")
@@ -211,30 +217,30 @@ def check(workdir, before=None):
     limit = STAGES.index(before) if before else len(STAGES)
     required = STAGES[:limit]
 
-    read = _read(workdir)
+    read = _read_stage_log(workdir)
     if read is None:
         return False, (f"no stage log ({LOG_REL}): every stage is unlogged, "
                        "which counts as an unlogged bypass")
-    records, bad = read
-    if bad:
-        return False, bad
+    records, log_error = read
+    if log_error:
+        return False, log_error
     if not records:
         return False, "stage log is empty: every stage is unlogged"
 
-    loops = _loops(records)
-    n = len(loops)
-    for num, loop in enumerate(loops[:-1], 1):
-        ok, why = _check_loop(loop, STAGES)
-        if not ok:
-            return False, f"loop {num} of {n}: {why}"
-    ok, why = _check_loop(loops[-1], required, limit if before else None, before)
-    if not ok:
-        return False, (f"loop {n} of {n}: {why}" if n > 1 else why)
+    loops = _split_into_loops(records)
+    loop_count = len(loops)
+    for loop_number, loop in enumerate(loops[:-1], 1):
+        log_is_clean, reason = _check_loop(loop, STAGES)
+        if not log_is_clean:
+            return False, f"loop {loop_number} of {loop_count}: {reason}"
+    log_is_clean, reason = _check_loop(loops[-1], required, limit if before else None, before)
+    if not log_is_clean:
+        return False, (f"loop {loop_count} of {loop_count}: {reason}" if loop_count > 1 else reason)
 
     bypasses = sum(1 for r in records if r.get("result") == "BYPASS")
     scope = f"before {before}" if before else "whole pipeline"
     return True, (f"{scope}: {len(required)} stage(s) passed or bypassed "
-                  f"({bypasses} logged bypass(es)); {n} loop(s)")
+                  f"({bypasses} logged bypass(es)); {loop_count} loop(s)")
 
 
 def teardown_for_plan(workdir, plan_path):
@@ -244,70 +250,72 @@ def teardown_for_plan(workdir, plan_path):
     the review behind it was good. Only the newest loop counts: an earlier
     loop's teardown belongs to the previous milestone.
     """
-    read = _read(workdir)
+    read = _read_stage_log(workdir)
     if read is None:
         return False, "no stage log: teardown was never recorded"
-    records, bad = read
-    if bad:
-        return False, bad
+    records, log_error = read
+    if log_error:
+        return False, log_error
 
-    last_td = None
-    for r in _loops(records)[-1]:
-        if r["stage"] in SPEC_OR_PLAN:
-            last_td = None
-        elif r["stage"] == "Teardown":
-            last_td = r if r.get("result") in ("PASS", "BYPASS") else None
-    if last_td is None:
+    last_teardown = None
+    for stage_entry in _split_into_loops(records)[-1]:
+        if stage_entry["stage"] in SPEC_OR_PLAN:
+            last_teardown = None
+        elif stage_entry["stage"] == "Teardown":
+            last_teardown = stage_entry if stage_entry.get("result") in ("PASS", "BYPASS") else None
+    if last_teardown is None:
         return False, ("no Teardown pass since the last Define/Economy/Plan "
                        "record in the current loop, or the latest Teardown "
                        "record is a FAIL")
-    if not last_td.get("plan_digest"):
+    if not last_teardown.get("plan_digest"):
         return False, ("the Teardown pass carries no plan digest; log it with "
                        "--plan <plan file>")
-    d = plan_digest(plan_path)
-    if last_td["plan_digest"] != d:
+    current_digest = plan_digest(plan_path)
+    if last_teardown["plan_digest"] != current_digest:
         return False, ("plan changed since Teardown passed; re-run teardown "
                        "and log it with --plan")
-    return True, f"teardown {last_td['result']} on this plan (digest {d[:12]})"
+    return True, f"teardown {last_teardown['result']} on this plan (digest {current_digest[:12]})"
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="DVC interactive stage-gate record")
-    ap.add_argument("--workdir", default=".")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    parser = argparse.ArgumentParser(description="DVC interactive stage-gate record")
+    parser.add_argument("--workdir", default=".")
+    subcommands = parser.add_subparsers(dest="cmd", required=True)
 
-    p = sub.add_parser("log", help="record one stage exit")
-    p.add_argument("--stage", required=True)
-    p.add_argument("--gate", required=True)
-    p.add_argument("--result", required=True, choices=("PASS", "FAIL"))
-    p.add_argument("--reason", default="")
-    p.add_argument("--plan", default=None,
-                   help="bind this record to a plan file's digest")
+    log_parser = subcommands.add_parser("log", help="record one stage exit")
+    log_parser.add_argument("--stage", required=True)
+    log_parser.add_argument("--gate", required=True)
+    log_parser.add_argument("--result", required=True, choices=("PASS", "FAIL"))
+    log_parser.add_argument("--reason", default="")
+    log_parser.add_argument("--plan", default=None,
+                            help="bind this record to a plan file's digest")
 
-    p = sub.add_parser("bypass", help="record a user-approved waiver")
-    p.add_argument("--stage", required=True)
-    p.add_argument("--gate", required=True)
-    p.add_argument("--by", required=True, help="who approved the waiver")
-    p.add_argument("--why", required=True, help="why it was waived")
-    p.add_argument("--reason", default="")
-    p.add_argument("--plan", default=None,
-                   help="bind this record to a plan file's digest")
+    bypass_parser = subcommands.add_parser("bypass", help="record a user-approved waiver")
+    bypass_parser.add_argument("--stage", required=True)
+    bypass_parser.add_argument("--gate", required=True)
+    bypass_parser.add_argument("--by", required=True, help="who approved the waiver")
+    bypass_parser.add_argument("--why", required=True, help="why it was waived")
+    bypass_parser.add_argument("--reason", default="")
+    bypass_parser.add_argument("--plan", default=None,
+                               help="bind this record to a plan file's digest")
 
-    p = sub.add_parser("check", help="fail on a skipped, failed or out-of-order stage")
-    p.add_argument("--before", default=None,
-                   help="check only the stages that must pass before this one")
+    check_parser = subcommands.add_parser(
+        "check", help="fail on a skipped, failed or out-of-order stage")
+    check_parser.add_argument("--before", default=None,
+                              help="check only the stages that must pass before this one")
 
-    ns = ap.parse_args(argv)
-    if ns.cmd == "check":
-        ok, why = check(ns.workdir, ns.before)
-        print(f"{'stage gates: OK' if ok else 'STAGE GATE DEFECT'}: {why}",
+    args = parser.parse_args(argv)
+    if args.cmd == "check":
+        log_is_clean, reason = check(args.workdir, args.before)
+        print(f"{'stage gates: OK' if log_is_clean else 'STAGE GATE DEFECT'}: {reason}",
               flush=True)
-        return 0 if ok else 1
-    rec = log(ns.workdir, ns.stage, ns.gate,
-              "BYPASS" if ns.cmd == "bypass" else ns.result,
-              ns.reason, getattr(ns, "by", ""), getattr(ns, "why", ""),
-              ns.plan)
-    print(f"{rec['result']} recorded: {rec['stage']} {rec['gate']}", flush=True)
+        return 0 if log_is_clean else 1
+    stage_entry = log(args.workdir, args.stage, args.gate,
+                      "BYPASS" if args.cmd == "bypass" else args.result,
+                      args.reason, getattr(args, "by", ""), getattr(args, "why", ""),
+                      args.plan)
+    print(f"{stage_entry['result']} recorded: {stage_entry['stage']} {stage_entry['gate']}",
+          flush=True)
     return 0
 
 
