@@ -515,27 +515,47 @@ def main(argv=None):
         return finish(workdir, run_record, 1)
 
 
-def _run_pipeline(args, workdir, run_record, start_time):
+def _stop_run(workdir, run_record, result, sentence, exit_code):
+    """Record why the run ended, write the report, return the exit code."""
+    run_record["stop"] = {"result": result, "sentence": sentence}
+    return finish(workdir, run_record, exit_code)
+
+
+def _stop_unless_gate_passes(workdir, run_record, gate_id, name, check_result,
+                             next_stage):
+    """Record one planning gate. None when it passed, else the exit code."""
+    gate_passed, reason = check_result
+    if gate_or_stop(workdir, run_record, gate_id, name, gate_passed, reason,
+                    next_stage):
+        return None
+    return _stop_run(workdir, run_record, "FAILED",
+                     f"The run failed at gate {gate_id} ({name}): {reason}. "
+                     f"It stopped before {next_stage}.", 1)
+
+
+def _stop_if_grill_parked(args, workdir, run_record):
     # Parked grill (N3): a round file holds questions, not a spec, and the
     # runner cannot interview. Stop before Define writes anything at all.
     parked = grill_parked(workdir, args.job)
-    if parked:
-        print_stage_heading("Define")
-        print(f"STOP: NEEDS INPUT — {parked}", flush=True)
-        if args.overwrite_grilled_spec:
-            print("--overwrite-grilled-spec does not override an open grill "
-                  "round", flush=True)
-        run_record["stop"] = {
-            "result": "NEEDS INPUT",
-            "sentence": (f"The run did not start: {parked}. No spec was "
-                         "written and nothing was built.")}
-        return finish(workdir, run_record, 4)
+    if not parked:
+        return None
+    print_stage_heading("Define")
+    print(f"STOP: NEEDS INPUT — {parked}", flush=True)
+    if args.overwrite_grilled_spec:
+        print("--overwrite-grilled-spec does not override an open grill "
+              "round", flush=True)
+    return _stop_run(workdir, run_record, "NEEDS INPUT",
+                     f"The run did not start: {parked}. No spec was "
+                     "written and nothing was built.", 4)
+
+
+def _stop_unless_spec_defined(args, workdir, run_record):
+    """Define stage, then the runner's rung ceiling."""
     locked_hash = cmd_define(workdir, args.job, args.overwrite_grilled_spec)
     if locked_hash is None:
-        run_record["stop"] = {"result": "FAILED",
-                              "sentence": "The run failed at Define: the spec "
-                                          "could not be hashed, so nothing else ran."}
-        return finish(workdir, run_record, 1)
+        return _stop_run(workdir, run_record, "FAILED",
+                         "The run failed at Define: the spec "
+                         "could not be hashed, so nothing else ran.", 1)
     run_record["locked_hash"] = locked_hash
     # N8: the runner cannot honor a spec above micro-spec (one micro plan,
     # a post-build review only). Stop before any gate, plan or build; the
@@ -543,39 +563,35 @@ def _run_pipeline(args, workdir, run_record, start_time):
     rung_is_supported, reason = dvc_gates.check_runner_rung(workdir)
     if not rung_is_supported:
         print(f"STOP: OUT OF SCOPE — {reason}", flush=True)
-        run_record["stop"] = {
-            "result": "OUT OF SCOPE",
-            "sentence": (f"The run did not plan or build: {reason}. "
-                         "The spec on disk was kept as written.")}
-        return finish(workdir, run_record, 5)
-    run_id = dvc_goldfish.make_run_id()
-    run_record["run_id"] = run_id
-    print(f"run: {run_id}", flush=True)
-    gate_passed, reason = dvc_gates.check_spec_locked(workdir, args.job)
-    if not gate_or_stop(workdir, run_record, "G1", "define/spec-locked",
-                        gate_passed, reason, "Plan"):
-        run_record["stop"] = {"result": "FAILED",
-                              "sentence": "The run failed at gate G1 "
-                                          f"(define/spec-locked): {reason}. "
-                                          "It stopped before Plan."}
-        return finish(workdir, run_record, 1)
-    gate_passed, reason = dvc_gates.check_rung_declared(workdir)
-    if not gate_or_stop(workdir, run_record, "G2", "economy/rung-declared",
-                        gate_passed, reason, "Plan"):
-        run_record["stop"] = {"result": "FAILED",
-                              "sentence": "The run failed at gate G2 "
-                                          f"(economy/rung-declared): {reason}. "
-                                          "It stopped before Plan."}
-        return finish(workdir, run_record, 1)
+        return _stop_run(workdir, run_record, "OUT OF SCOPE",
+                         f"The run did not plan or build: {reason}. "
+                         "The spec on disk was kept as written.", 5)
+    return None
+
+
+def _stop_unless_plan_ready(args, workdir, run_record):
+    """Gates G1 and G2, the Plan stage, then gate G3."""
+    exit_code = _stop_unless_gate_passes(
+        workdir, run_record, "G1", "define/spec-locked",
+        dvc_gates.check_spec_locked(workdir, args.job), "Plan")
+    if exit_code is not None:
+        return exit_code
+    exit_code = _stop_unless_gate_passes(
+        workdir, run_record, "G2", "economy/rung-declared",
+        dvc_gates.check_rung_declared(workdir), "Plan")
+    if exit_code is not None:
+        return exit_code
     cmd_plan(workdir, args.job)
-    gate_passed, reason = dvc_gates.check_plan_shaped(workdir)
-    if not gate_or_stop(workdir, run_record, "G3", "plan/shaped",
-                        gate_passed, reason, "Teardown"):
-        run_record["stop"] = {"result": "FAILED",
-                              "sentence": "The run failed at gate G3 "
-                                          f"(plan/shaped): {reason}. "
-                                          "It stopped before Teardown."}
-        return finish(workdir, run_record, 1)
+    return _stop_unless_gate_passes(
+        workdir, run_record, "G3", "plan/shaped",
+        dvc_gates.check_plan_shaped(workdir), "Teardown")
+
+
+def _build_and_watch_spec(args, workdir, run_record):
+    """Run the Build stage, noting what the builder declared meanwhile.
+
+    Returns (spec_at_define, declared_during_build).
+    """
     # Fix E: snapshot before Build. The declaration keys recorded here
     # are the only ones G7 counts as legitimate; anything added while
     # the builder holds the workdir is the builder declaring itself.
@@ -583,13 +599,18 @@ def _run_pipeline(args, workdir, run_record, start_time):
     # the packet judges the locked spec, never the hollowed file.
     declarations_before_build = _declaration_keys(workdir)
     spec_at_define = _define_spec_bytes(workdir)
-    build_result = cmd_build(workdir, args.build)
-    run_record["build_rc"] = build_result
+    run_record["build_rc"] = cmd_build(workdir, args.build)
     # The Build window delta: declarations the builder added while it
     # held the workdir. G7 fails on any of these; a declaration from
     # outside this window stays a pass.
     declared_during_build = tuple(k for k in _declaration_keys(workdir)
                                   if k not in set(declarations_before_build))
+    return spec_at_define, declared_during_build
+
+
+def _stop_unless_build_passed(args, workdir, run_record):
+    """Gate G5: not built, timed out and a non-zero exit all stop the run."""
+    build_result = run_record["build_rc"]
     if build_result == "not-built":
         # NOT BUILT (fix B): no builder in this path, so nothing may
         # pass. Exit 2 (not 1) so it never reads as a build failure
@@ -597,75 +618,108 @@ def _run_pipeline(args, workdir, run_record, start_time):
         gate_or_stop(workdir, run_record, "G5", "build/proof-green", False,
                      "NOT BUILT: no --build command; nothing executed",
                      "Teardown(review)")
-        run_record["stop"] = {
-            "result": "NOT BUILT",
-            "sentence": ("The run built nothing: no --build command was "
-                         "given, so no builder ran. It stopped at Build "
-                         "before the goldfish review.")}
         print("STOP: NOT BUILT — no --build command; run ends here.",
               flush=True)
-        return finish(workdir, run_record, 2)
+        return _stop_run(
+            workdir, run_record, "NOT BUILT",
+            "The run built nothing: no --build command was "
+            "given, so no builder ran. It stopped at Build "
+            "before the goldfish review.", 2)
     if build_result == "timeout":
         gate_or_stop(workdir, run_record, "G5", "build/proof-green", False,
                      f"build timed out after {_build_timeout()}s; killed "
                      "so an unattended run cannot hang",
                      "Teardown(review)")
-        run_record["stop"] = {
-            "result": "FAILED",
-            "sentence": (f"The run failed at Build: the build command "
-                         f"timed out after {_build_timeout()}s and was "
-                         f"killed. It stopped before the goldfish review.")}
         print("STOP: build timed out; run ends here.", flush=True)
-        return finish(workdir, run_record, 1)
-    gate_passed, reason = dvc_gates.check_build(build_result, bool(args.build), _build_timeout())
-    if not gate_or_stop(workdir, run_record, "G5", "build/proof-green",
-                        gate_passed, reason, "Teardown(review)"):
-        run_record["stop"] = {"result": "FAILED",
-                              "sentence": "The run failed at Build: the build "
-                                          f"command exited {build_result}. "
-                                          "It stopped before the goldfish review."}
-        print("STOP: build command failed; run ends here.", flush=True)
-        return finish(workdir, run_record, 1)
-    state = cmd_teardown_review(workdir, run_id, spec_at_define,
+        return _stop_run(
+            workdir, run_record, "FAILED",
+            f"The run failed at Build: the build command "
+            f"timed out after {_build_timeout()}s and was "
+            f"killed. It stopped before the goldfish review.", 1)
+    gate_passed, reason = dvc_gates.check_build(
+        build_result, bool(args.build), _build_timeout())
+    if gate_or_stop(workdir, run_record, "G5", "build/proof-green",
+                    gate_passed, reason, "Teardown(review)"):
+        return None
+    print("STOP: build command failed; run ends here.", flush=True)
+    return _stop_run(workdir, run_record, "FAILED",
+                     "The run failed at Build: the build "
+                     f"command exited {build_result}. "
+                     "It stopped before the goldfish review.", 1)
+
+
+def _stop_unless_review_passed(args, workdir, run_record, spec_at_define):
+    """Teardown(review) stage and gate G4."""
+    state = cmd_teardown_review(workdir, run_record["run_id"], spec_at_define,
                                 test_mode=args.test_mode)
     run_record["goldfish_state"] = state
     stub_mark = " STUB — no model consulted" if state.get("stub") else ""
-    if state["outcome"]["result"] != "PASS":
-        gate_or_stop(workdir, run_record, "G4", "teardown/goldfish-pass", False,
-                     f"goldfish loop ended in FAILURE{stub_mark} "
-                     "(see objections above)",
+    if state["outcome"]["result"] == "PASS":
+        gate_or_stop(workdir, run_record, "G4", "teardown/goldfish-pass", True,
+                     f"goldfish loop PASS{stub_mark}, no standing objection",
                      "Verify")
-        rule = state["outcome"].get("rule", "?")
-        round_name = state["outcome"].get("round", "?")
-        run_record["stop"] = {"result": "FAILED",
-                              "sentence": "The run failed at Teardown: the goldfish "
-                                          f"stopped it by the {rule} rule on round "
-                                          f"'{round_name}'. It stopped before Verify."}
-        print("STOP: goldfish loop ended in FAILURE; Verify never runs.",
-              flush=True)
-        return finish(workdir, run_record, 1)
-    gate_or_stop(workdir, run_record, "G4", "teardown/goldfish-pass", True,
-                 f"goldfish loop PASS{stub_mark}, no standing objection",
+        return None
+    gate_or_stop(workdir, run_record, "G4", "teardown/goldfish-pass", False,
+                 f"goldfish loop ended in FAILURE{stub_mark} "
+                 "(see objections above)",
                  "Verify")
-    if not cmd_verify(workdir, run_record, locked_hash, declared_during_build):
+    rule = state["outcome"].get("rule", "?")
+    round_name = state["outcome"].get("round", "?")
+    print("STOP: goldfish loop ended in FAILURE; Verify never runs.",
+          flush=True)
+    return _stop_run(workdir, run_record, "FAILED",
+                     "The run failed at Teardown: the goldfish "
+                     f"stopped it by the {rule} rule on round "
+                     f"'{round_name}'. It stopped before Verify.", 1)
+
+
+def _verify_and_finish(workdir, run_record, declared_during_build, start_time):
+    """Verify stage (G6, G7) and the run's final result."""
+    if not cmd_verify(workdir, run_record, run_record["locked_hash"],
+                      declared_during_build):
         # G7 spec-stable (fix B): undeclared drift — e.g. a build that
         # rewrote the spec to "do nothing" — fails the run at Verify.
         # Fix E: a Build-window self-declaration fails here too.
-        run_record["stop"] = {"result": "FAILED",
-                              "sentence": "The run failed at Verify: the spec "
-                                          "moved mid-run with no legitimate "
-                                          "declaration. "
-                                          "It stopped at the end, not as a pass."}
         print("STOP: undeclared spec drift; run ends here as FAILED.",
               flush=True)
-        return finish(workdir, run_record, 1)
-    run_record["stop"] = {"result": "SUCCEEDED",
-                          "sentence": "The run succeeded: all seven gates passed "
-                                      "and the goldfish raised no standing "
-                                      "objection."}
+        return _stop_run(workdir, run_record, "FAILED",
+                         "The run failed at Verify: the spec "
+                         "moved mid-run with no legitimate "
+                         "declaration. "
+                         "It stopped at the end, not as a pass.", 1)
     print(f"[Verify] done in {time.time() - start_time:.1f}s — "
           f"Define through Verify, zero human input.", flush=True)
-    return finish(workdir, run_record, 0)
+    return _stop_run(workdir, run_record, "SUCCEEDED",
+                     "The run succeeded: all seven gates passed "
+                     "and the goldfish raised no standing "
+                     "objection.", 0)
+
+
+def _run_pipeline(args, workdir, run_record, start_time):
+    """Run every stage in order; return the exit code of where it ended."""
+    exit_code = _stop_if_grill_parked(args, workdir, run_record)
+    if exit_code is not None:
+        return exit_code
+    exit_code = _stop_unless_spec_defined(args, workdir, run_record)
+    if exit_code is not None:
+        return exit_code
+    run_id = dvc_goldfish.make_run_id()
+    run_record["run_id"] = run_id
+    print(f"run: {run_id}", flush=True)
+    exit_code = _stop_unless_plan_ready(args, workdir, run_record)
+    if exit_code is not None:
+        return exit_code
+    spec_at_define, declared_during_build = _build_and_watch_spec(
+        args, workdir, run_record)
+    exit_code = _stop_unless_build_passed(args, workdir, run_record)
+    if exit_code is not None:
+        return exit_code
+    exit_code = _stop_unless_review_passed(args, workdir, run_record,
+                                           spec_at_define)
+    if exit_code is not None:
+        return exit_code
+    return _verify_and_finish(workdir, run_record, declared_during_build,
+                              start_time)
 
 
 if __name__ == "__main__":
