@@ -152,15 +152,15 @@ def _split_into_loops(records):
     return loops
 
 
-def _stage_ran_early(loop, limit, before):
+def _stage_ran_early(loop, stage_limit, before):
     """A stage at or past `before` was recorded after the last FAIL."""
-    if limit is None:
+    if stage_limit is None:
         return None
     fails = [position for position, stage_entry in enumerate(loop)
              if stage_entry.get("result") == "FAIL"]
     tail = loop[fails[-1] + 1:] if fails else loop
     for stage_entry in tail:
-        if _stage_position(stage_entry) >= limit:
+        if _stage_position(stage_entry) >= stage_limit:
             return (f"{stage_entry['stage']} is recorded while checking the "
                     f"stages before {before}; the gate was not asked before "
                     "the stage ran")
@@ -195,12 +195,12 @@ def _step_back_without_fail(loop):
     return None
 
 
-def _fail_never_cleared(loop, limit):
+def _fail_never_cleared(loop, stage_limit):
     """A FAIL with no later PASS or BYPASS of the same gate and stage."""
     for position, stage_entry in enumerate(loop):
         if stage_entry.get("result") != "FAIL":
             continue
-        if limit is not None and _stage_position(stage_entry) >= limit:
+        if stage_limit is not None and _stage_position(stage_entry) >= stage_limit:
             continue
         gate = stage_entry.get("gate")
         if not any(later_entry.get("gate") == gate
@@ -226,12 +226,12 @@ def _stage_never_logged(loop, required, before):
             "unlogged bypass")
 
 
-def _check_loop(loop, required, limit=None, before=None):
+def _check_loop(loop, required, stage_limit=None, before=None):
     """Return (loop_is_clean, reason). The rule order is deliberate."""
-    reason = (_stage_ran_early(loop, limit, before)
+    reason = (_stage_ran_early(loop, stage_limit, before)
               or _build_without_teardown(loop)
               or _step_back_without_fail(loop)
-              or _fail_never_cleared(loop, limit)
+              or _fail_never_cleared(loop, stage_limit)
               or _stage_never_logged(loop, required, before))
     if reason:
         return False, reason
@@ -248,8 +248,8 @@ def check(workdir, before=None):
     """
     if before is not None and before not in STAGES:
         raise SystemExit(f"unknown stage {before!r}; one of {', '.join(STAGES)}")
-    limit = STAGES.index(before) if before else len(STAGES)
-    required = STAGES[:limit]
+    stage_limit = STAGES.index(before) if before else len(STAGES)
+    required = STAGES[:stage_limit]
 
     read = _read_stage_log(workdir)
     if read is None:
@@ -267,7 +267,7 @@ def check(workdir, before=None):
         log_is_clean, reason = _check_loop(loop, STAGES)
         if not log_is_clean:
             return False, f"loop {loop_number} of {loop_count}: {reason}"
-    log_is_clean, reason = _check_loop(loops[-1], required, limit if before else None, before)
+    log_is_clean, reason = _check_loop(loops[-1], required, stage_limit if before else None, before)
     if not log_is_clean:
         return False, (f"loop {loop_count} of {loop_count}: {reason}" if loop_count > 1 else reason)
 
