@@ -378,6 +378,80 @@ class TestReviewFailIsFinal(unittest.TestCase):
                     self.verdict(reply)
 
 
+class TestFailIsAlwaysRecorded(unittest.TestCase):
+    """A run that ends abnormally after a FAIL still blocks the next run."""
+
+    def reviewed_run(self, work, replies, stdout=None):
+        """Run with real-shaped replies; an exception in the list is raised.
+
+        Returns the exit code, or the KeyboardInterrupt that came out.
+        """
+        from unittest import mock
+        env = {"DVC_GOLDFISH_API_KEY": "fake", "DVC_TEST_MODE": "",
+               "DVC_GOLDFISH_STUB": ""}
+        replies = [r if isinstance(r, BaseException) else (r, "id", 1, 1)
+                   for r in replies]
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(gf, "_provider_call",
+                                  side_effect=replies) as provider, \
+                redirect_stdout(stdout or io.StringIO()):
+            try:
+                result = dvc_run.main(["--job", "probe", "--workdir", str(work),
+                                       "--build", PASS_BUILD])
+            except KeyboardInterrupt as exc:
+                result = exc
+        return result, provider.call_count
+
+    def assert_next_run_is_refused(self, work):
+        rows = dvc_report.load_history(work)
+        self.assertEqual([row["outcome"] for row in rows], ["FAILED"])
+        self.assertEqual(dvc_report.history_integrity(work), "ok")
+        report = (work / ".pipeline" / "run-report.md").read_text(
+            encoding="utf-8")
+        self.assertIn("Result: FAILED", report)
+        result, calls = self.reviewed_run(
+            work, ["ROUND consequence: PASS", "ROUND alternatives: PASS"])
+        self.assertEqual((result, calls), (3, 0))
+        return report
+
+    def test_ctrl_c_between_the_two_rounds(self):
+        with fresh_workdir() as work:
+            result, _ = self.reviewed_run(
+                work, ["ROUND consequence: FAIL - bad", KeyboardInterrupt()])
+            self.assertIsInstance(result, KeyboardInterrupt,
+                                  "Ctrl-C must still stop the program")
+            report = self.assert_next_run_is_refused(work)
+            self.assertIn("interrupted", report)
+
+    def test_garbled_character_in_the_objection(self):
+        with fresh_workdir() as work:
+            result, _ = self.reviewed_run(
+                work, ["ROUND consequence: FAIL - bad \udcff",
+                       "ROUND alternatives: PASS"])
+            self.assertEqual(result, 1)
+            report = self.assert_next_run_is_refused(work)
+            self.assertIn("FAIL", report)
+            self.assertIn("bad \\udcff", report)
+
+    def test_output_pipe_closes_during_the_review(self):
+        class ClosingPipe(io.StringIO):
+            def write(self, text):
+                if self.closing or "OBJECTION" in text:
+                    self.closing = True
+                    raise BrokenPipeError("pipe closed")
+                return super().write(text)
+            closing = False
+
+        with fresh_workdir() as work:
+            try:
+                self.reviewed_run(work, ["ROUND consequence: FAIL - bad",
+                                         "ROUND alternatives: PASS"],
+                                  stdout=ClosingPipe())
+            except BrokenPipeError:
+                pass  # nowhere left to print; the record is what matters
+            self.assert_next_run_is_refused(work)
+
+
 class TestRunHistory(unittest.TestCase):
     def test_rerun_over_fail_is_refused_and_cited(self):
         """A re-run over a FAILED run exits 3, names it, keeps the record."""
