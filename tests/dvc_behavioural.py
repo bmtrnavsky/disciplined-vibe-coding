@@ -276,6 +276,63 @@ class TestReviewFailIsFinal(unittest.TestCase):
                 self.assertEqual(verdict, "FAIL")
                 self.assertIn("cannot judge", note)
 
+    def test_fail_in_another_format_is_not_ignored(self):
+        """Replies a second model used to get a PASS out of a FAIL."""
+        extra_lines = (
+            "**ROUND consequence: FAIL - broken.**",
+            "**ROUND consequence:** FAIL", "- ROUND consequence: FAIL",
+            "* ROUND consequence: FAIL", "1. ROUND consequence: FAIL",
+            "> ROUND consequence: FAIL", "### ROUND consequence: FAIL",
+            "`ROUND consequence: FAIL`", "_ROUND consequence: FAIL_",
+            "| ROUND consequence: FAIL |", "**Round consequence: fail**",
+            "Final verdict: ROUND consequence: FAIL",
+            "Correction: ROUND consequence: FAIL",
+            "\u2192 ROUND consequence: FAIL", "\u274c ROUND consequence: FAIL",
+            "ROUND consequence: **FAIL**", "ROUND consequence: \u274c FAIL",
+            "ROUND consequence: FAILED", "ROUND consequence: FAILS",
+            "ROUND consequence: FAILURE", "ROUND consequence - FAIL",
+            "ROUND consequence \u2014 FAIL",
+            "ROUND consequence:\nFAIL \u2014 broken", "consequence: FAIL",
+            "VERDICT: FAIL", "On reflection this is a FAIL.",
+            "ROUND consequence: CANNOT JUDGE",
+            "ROUND consequence: UNKNOWN - cannot judge", "I am unable to judge.",
+            "I cannot  judge this.", "I can\u2019t judge this.",
+            "ROUND alternatives: FAIL", "ROUND consequences: FAIL",
+            "\u200bROUND consequence: FAIL", "\ufeffROUND consequence: FAIL",
+            "ROUND consequence\uff1a FAIL", "ROUND [consequence]: FAIL",
+            "ROUND 1 (consequence): FAIL", "PASS. ROUND consequence: FAIL")
+        replies = [f"ROUND consequence: PASS \u2014 ok.\n{line}"
+                   for line in extra_lines]
+        replies += [f"ROUND consequence: {rest}" for rest in (
+            "PASS/FAIL", "PASS? No - FAIL",
+            "PASS \u2014 actually, FAIL: data loss",
+            "PASS \u2014 I can\u2019t judge this")]
+        for reply in replies:
+            with self.subTest(reply=reply):
+                verdict, note = self.verdict(reply)
+                self.assertEqual(verdict, "FAIL")
+                self.assertTrue(note, "the report must say why")
+
+    def test_bold_fail_fails_the_whole_run(self):
+        """End to end with a real-shaped reply instead of the stub."""
+        from unittest import mock
+
+        def provider(cfg, model, system, user, test_mode=False):
+            name = [r for r in gf.ROUNDS if f"ROUND {r}:" in system][0]
+            text = f"ROUND {name}: PASS \u2014 ok."
+            if name == "consequence":
+                text += "\n\nWait.\n**ROUND consequence: FAIL** \u2014 data lost"
+            return text, "id", 1, 1
+
+        env = {"DVC_GOLDFISH_API_KEY": "fake", "DVC_TEST_MODE": "",
+               "DVC_GOLDFISH_STUB": ""}
+        with fresh_workdir() as work, mock.patch.dict(os.environ, env), \
+                mock.patch.object(gf, "_provider_call", provider):
+            code, out, text = run_job(work, PASS_BUILD, test_mode=False)
+        self.assertEqual(code, 1, out)
+        self.assertIn("Result: FAILED", text)
+        self.assertIn("data lost", text)
+
     def test_every_objection_is_kept(self):
         self.assertEqual(
             self.verdict("ROUND consequence: FAIL - one\n"
@@ -287,9 +344,15 @@ class TestReviewFailIsFinal(unittest.TestCase):
                          ("PASS", "- ok"))
         self.assertEqual(self.verdict("ROUND consequence: PASS\n"
                                       "ROUND consequence: PASS - ok")[0], "PASS")
-        # Another round's line says nothing about this round.
-        self.assertEqual(self.verdict("ROUND alternatives: FAIL - bad\n"
-                                      "ROUND consequence: PASS - ok")[0], "PASS")
+        # Lowercase "fail" in a reason is ordinary prose.
+        self.assertEqual(self.verdict("ROUND consequence: PASS - calls fail "
+                                      "fast; 0 failed")[0], "PASS")
+        # Two rounds asked at once keep their own verdicts.
+        both = gf.parse_verdicts("ROUND consequence: PASS - ok\n"
+                                 "ROUND alternatives: FAIL - bad",
+                                 list(gf.ROUNDS))
+        self.assertEqual(both, {"consequence": ("PASS", "- ok"),
+                                "alternatives": ("FAIL", "- bad")})
         for reply in ("", "  \n", "PASS", "ROUND alternatives: PASS"):
             with self.subTest(reply=reply):
                 with self.assertRaisesRegex(gf.DvcReviewError,
