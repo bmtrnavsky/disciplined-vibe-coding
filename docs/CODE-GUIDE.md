@@ -24,7 +24,7 @@ stops at the first check that fails.
 | Step | What happens | Stops with |
 |---|---|---|
 | Start | Refuse if the last run here FAILED or history was tampered with (`--fresh` overrides). | exit 3 |
-| Grill check | An unanswered grill round for this job means a person is needed. | exit 4 |
+| Grill check | An unanswered grill round for this job, or answered rounds with no grilled spec, means a person is needed. | exit 4 |
 | Define | Write the spec (or keep a grilled one) and lock its hash. | exit 1 |
 | Rung ceiling | A spec bigger than micro-spec is out of scope. | exit 5 |
 | **G1** spec locked | The spec records this job and still matches the lock. | exit 1 |
@@ -55,7 +55,7 @@ provider is unusable (`review-error`). It never passes by default.
 | teardown | Review that tries to find what is wrong. |
 | grill | An interview with a person that writes the spec. |
 | spec (to-spec) | `.pipeline/to-spec.md`: what is to be built. |
-| rung | Size of the job: one-liner, micro-spec, full-spec, project. G2 messages and the stage log call this "Economy". |
+| rung | Size of the job: one-liner, micro-spec, full-spec, project. G2 messages call this "Economy", as does the interactive stage log's Economy stage. |
 | lock | The spec's hash taken at Define. |
 | declaration | A recorded who and why for changing a locked spec. |
 | drift | The spec changed after it was locked. |
