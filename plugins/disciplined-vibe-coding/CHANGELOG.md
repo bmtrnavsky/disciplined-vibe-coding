@@ -16,6 +16,17 @@
   output pipe is now recorded as FAILED. It left no record before, so the
   next run was not refused and could ask the reviewer again. After Ctrl-C,
   start the next run with `--fresh`.
+- Fixed: the report no longer says the review never ran when it started but
+  did not finish. It lists the answers that came back.
+- Fixed: the reviewer packet is checked before it is sent. A packet changed on
+  disk used to be sent first and refused after.
+- Fixed: an empty reviewer reply fails its round and says so, instead of
+  crashing the run.
+- Changed: `spec_lock.py lock` and `dvc_goldfish.py packet` print `BLOCKED:`
+  and exit 2 when the spec is missing. They used to print a Python error and
+  exit 1.
+- Changed: spec drift messages no longer repeat themselves or call a declared
+  change undeclared.
 - Security: the goldfish reviewer call no longer follows redirects. On a 301,
   302 or 303, the `Authorization: Bearer` API key was sent on to whatever
   address the redirect named. Every redirect now fails the review. If you
