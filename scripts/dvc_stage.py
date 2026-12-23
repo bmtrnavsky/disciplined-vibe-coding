@@ -239,7 +239,7 @@ def _check_loop(loop, required, limit=None, before=None):
 
 
 def check(workdir, before=None):
-    """Return (ok, one-line reason). The caller prints and maps the exit code.
+    """Return (passed, one-line reason). The caller prints and maps the exit code.
 
     before=STAGE checks only the stages that must be done before that one,
     which is how a stage exit asks "may I advance?" (execute runs

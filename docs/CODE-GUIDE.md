@@ -65,7 +65,7 @@ provider is unusable (`review-error`). It never passes by default.
 | bypass | A logged, named decision to skip a gate. |
 | wayfinder | `.pipeline/wayfinder.md`: one line per gate result. |
 
-## Old and new names (proposed)
+## Old and new names
 
 Flags, saved JSON keys, printed text and project words do not change: `--why`
 stays (read as `args.why`), and so does the saved key `"why"`.
@@ -103,7 +103,7 @@ stays (read as `args.why`), and so does the saved key `"why"`.
 - `_read`, `_append`, `_path` → `_read_stage_log`, `_append_entry`, `_stage_log_path`
 - `_load` → `_load_approvals` · `_body_text` → `_is_plan_content` · `norm` → `collapse_spaces`
 - `_decl_key`, `_lock_decl_keys` → `_declaration_key`, `_declaration_keys`
-- `_short` (three files) → `_short_hash`
+- `_short` → `_short_hash` (goldfish now imports the report's)
 - `_sha` (goldfish, takes bytes) → `_sha256_hex`
 - `_sha` (tickets), `_sha_file` (report), both take a path → `_file_sha256`
 

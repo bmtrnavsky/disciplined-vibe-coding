@@ -100,7 +100,7 @@ def approve(workdir, plan_ref, tickets, by):
 
 
 def check(workdir, plan_ref, tickets):
-    """Return (ok, one-line reason). Fails closed: no record, no publish."""
+    """Return (passed, one-line reason). Fails closed: no record, no publish."""
     ticket_ids = _ticket_ids(tickets)
     if not ticket_ids:
         return False, "no ticket ids given; nothing to publish"
