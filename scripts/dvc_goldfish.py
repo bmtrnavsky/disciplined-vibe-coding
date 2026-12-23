@@ -582,7 +582,8 @@ def _provider_call(cfg: dict, model: str, system: str,
         ) from None
     try:
         body = json.loads(response_bytes.decode("utf-8"))
-        text = body["choices"][0]["message"]["content"]
+        # null when the model sent nothing; parse_verdicts fails the round.
+        text = body["choices"][0]["message"]["content"] or ""
         usage = body.get("usage") or {}
         response_id = str(body.get("id") or "")
     except (ValueError, KeyError, IndexError, TypeError):
@@ -652,8 +653,10 @@ def parse_verdicts(text: str, rounds: list[str]) -> dict[str, tuple[str, str]]:
     if missing:
         raise DvcReviewError(
             f"goldfish response names no verdict for round(s) "
-            f"{', '.join(missing)}; recorded as-is and the round does not "
-            f"pass:\n{text.strip()[:2000]}")
+            f"{', '.join(missing)}; "
+            + (f"recorded as-is and the round does not "
+               f"pass:\n{text.strip()[:2000]}" if text.strip()
+               else "the reviewer sent nothing back"))
     judged = {}
     for round_name in rounds:
         own_lines = [(verdict, note) for line_round, verdict, note in lines
