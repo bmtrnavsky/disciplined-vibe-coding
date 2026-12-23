@@ -10,7 +10,6 @@ Re-record only for an intended behaviour change:
 """
 
 import io
-import json
 import os
 import re
 import shutil

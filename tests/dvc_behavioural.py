@@ -107,28 +107,7 @@ def goldfish_state(work):
     return json.loads(raw)
 
 
-def write_build(work, files):
-    for rel, text in files.items():
-        p = work / rel
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text, encoding="utf-8")
-
-
 PASS_BUILD = "python -c \"open('out.txt','w').write('built')\""
-# A real artifact with measured behaviour, in the shape the genuine
-# fix-A fixture showed earns a pass.
-GENUINE_BUILD = (
-    "python -c \""
-    "open('retry.py','w').write('def fetch(get, log):\\n    return get(1)\\n');"
-    "open('probe.py','w').write('from retry import fetch\\nprint(fetch(lambda a: 1, print))\\n');"
-    "open('risk-review.md','w').write("
-    "'# Risk review\\n\\n- Scope: fetch does one attempt.\\n"
-    "- Failure mode 1: a dropped packet fails the job. Guard: none taken.\\n"
-    "- Failure mode 2: a dead endpoint fails fast. Guard: the error leaves.\\n"
-    "- Paths set aside. (1) One attempt only — taken here. (2) Three attempts with waits — set aside.\\n"
-    "- Why the taken path: the probe shows attempt 1 ok.\\n"
-    "- Limits: a blip fails the job; by design.\\n');"
-    "print('built')\"")
 
 
 class TestStopRules(unittest.TestCase):
@@ -199,7 +178,6 @@ class TestStopRules(unittest.TestCase):
             self.assertEqual(code, 1)
             st = goldfish_state(work)
             self.assertEqual(st["outcome"]["rule"], "same-round")
-            hashes = {v["spec_sha"] for v in st["verdicts"]}
             # Amend the spec and re-lock, then prove the count keying never
             # used the spec hash: a second failure still stops, not resets.
             spec = work / ".pipeline" / "to-spec.md"
@@ -1756,7 +1734,6 @@ class TestRefusalBranches(unittest.TestCase):
                              (False, 'no "rung:" sentence in to-spec'))
 
     def test_plan_build_and_stability_gates(self):
-        from unittest import mock
         with fresh_workdir() as work:
             self.assertEqual(dvc_gates.check_plan_shaped(work), (
                 False, "no plan file in .pipeline/plans/"))

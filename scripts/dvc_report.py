@@ -30,7 +30,6 @@ SPEC_REL = ".pipeline/to-spec.md"
 LOCK_REL = ".pipeline/spec.lock"
 PLANS_REL = ".pipeline/plans"
 GOLDFISH_REL = ".pipeline/goldfish.json"
-TEARDOWN_REL = ".pipeline/teardown.md"  # legacy scratch file (pre-fix-A runs only)
 PACKETS_REL = ".pipeline/packets"
 REVIEWS_REL = ".pipeline/reviews/goldfish"
 WAYFINDER_REL = ".pipeline/wayfinder.md"
