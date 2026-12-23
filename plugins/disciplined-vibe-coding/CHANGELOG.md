@@ -7,9 +7,11 @@
   and a later PASS won. It now ends as FAILED (`first-fail`, exit 1) after
   both rounds were asked. The retry loop and its two stop rules stay for
   callers that rework the files.
-- Fixed: a reply that says FAIL or "cannot judge" anywhere is never a pass.
-  The last verdict line used to win, and a FAIL in bold or any other format
-  was ignored. A PASS that quotes a capital FAIL now fails too.
+- Fixed: any FAIL or "cannot judge" line now beats a PASS. The last verdict
+  line used to win, and a FAIL in bold or any other format was ignored. A
+  reply passes only if it is nothing but PASS verdict lines, which is what
+  the packet template already asks for. A PASS with extra text, or with a
+  capital FAIL in its reason, now fails too.
 - Security: the goldfish reviewer call no longer follows redirects. On a 301,
   302 or 303, the `Authorization: Bearer` API key was sent on to whatever
   address the redirect named. Every redirect now fails the review. If you

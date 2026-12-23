@@ -35,7 +35,7 @@ is under `## Unreleased`).
 | Reviewer packet carries the Define spec, not the current file | `test_packet_carries_define_spec` |
 | Packet assembly rejects links escaping the workdir (symlink, hardlink, resolved path) | `test_symlink_to_outside_secret_is_rejected`, `test_hardlink_to_outside_is_rejected`, `test_escaping_resolved_path_is_rejected` |
 | Unattended run: the first review FAIL is final, both rounds still asked | `test_fail_is_not_asked_again`, `test_bold_fail_fails_the_whole_run` |
-| Any FAIL or "cannot judge" in a reply beats a PASS, in any order or format | `test_any_fail_line_wins`, `test_cannot_judge_wins_over_pass`, `test_fail_in_another_format_is_not_ignored` |
+| Any FAIL or "cannot judge" beats a PASS in any order; text outside the verdict line is never a pass | `test_any_fail_line_wins`, `test_cannot_judge_wins_over_pass`, `test_fail_in_another_format_is_not_ignored` |
 | With a caller that reworks files: same-round stop at 2, total cap, counts survive spec amendment | `test_same_round_stops_at_two`, `test_total_cap_stops_the_loop`, `test_failure_count_survives_spec_amendment` |
 | Re-run over FAIL refused unless `--fresh`; history lives outside the workdir, hash-chained, with a workdir mirror | `test_rerun_over_fail_is_refused_and_cited`, `test_erased_workdir_history_still_refuses`, `test_history_lives_outside_the_workdir` |
 | Minimal build env: reviewer key unreachable from builds | `test_build_env_hides_reviewer_key` |

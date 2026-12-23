@@ -125,14 +125,11 @@ ROUND_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Anything that says FAIL or "cannot judge", however it is written. A capital
-# FAIL counts anywhere; a lowercase one only right after a round's name,
-# because "fails fast" is ordinary prose in a PASS reason.
-FAIL_WORD_RE = re.compile(
-    r"(?<![A-Za-z0-9])FAIL(?:S|ED|URE)?(?![A-Za-z0-9]|_[A-Za-z0-9])"
-    rf"|(?i:\bround\W+(?:{'|'.join(ROUNDS)})\W+fail(?:s|ed|ure)?\b)")
+# A PASS line whose own reason says one of these is not a pass. Lowercase
+# "fail" is allowed: "fails fast" is ordinary prose in a reason.
+FAIL_WORD_RE = re.compile(r"(?<![A-Za-z0-9])FAIL")
 CANNOT_JUDGE_RE = re.compile(
-    r"\b(?:can\s?not|can['\u2019]t|unable\s+to)\s+judge", re.IGNORECASE)
+    r"\b(?:can\s?not|can['\u2019]t|unable\s+to)\s+(?:be\s+)?judge", re.IGNORECASE)
 
 # Workdir entries that never enter a packet: run plumbing, history, and
 # bytecode. Everything else the build produced is the artifact under review.
@@ -634,10 +631,11 @@ def _request_hash(model: str, brief: str, packet_dir: Path,
 def parse_verdicts(text: str, rounds: list[str]) -> dict[str, tuple[str, str]]:
     """Map each requested round to (verdict, objection). Fails closed.
 
-    A round passes only if it has a PASS line and nothing in the reply says
-    FAIL or "cannot judge", in any order or format. The one exception is a
-    proper verdict line for another requested round. The objection holds
-    every line that failed the round.
+    A round passes only if the reply is nothing but verdict lines for the
+    requested rounds, as the packet template demands, and every line for
+    this round is a PASS whose reason does not say FAIL or "cannot judge".
+    Looking for a FAIL in free text would always miss some wording, so any
+    other text fails the round. The objection holds each line that failed it.
 
     Raises DvcReviewError if a requested round has no verdict line;
     do_review_run records that as a FAIL for the round."""
@@ -664,6 +662,8 @@ def parse_verdicts(text: str, rounds: list[str]) -> dict[str, tuple[str, str]]:
         for verdict, note in own_lines:
             if CANNOT_JUDGE_RE.search(note):
                 objections.append(f"reviewer states it cannot judge: {note}")
+            elif verdict is None and note:
+                objections.append(f"text outside the verdict line: {note}")
             elif verdict == "FAIL" or FAIL_WORD_RE.search(note):
                 objections.append(note)
         if objections:

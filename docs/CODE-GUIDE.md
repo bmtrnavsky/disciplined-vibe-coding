@@ -39,8 +39,8 @@ stops at the first check that fails.
 G5 runs before G4: the reviewer has to see what was built.
 
 **Review stop rules.** Each pass asks two rounds, one model call each. The run
-passes only when neither objects. A reply that says FAIL or "cannot judge"
-anywhere is never a pass. In an unattended run nothing is reworked, so the first
+passes only when neither objects. A reply passes only if it is nothing but PASS
+verdict lines; other text, a capital FAIL or "cannot judge" makes it a FAIL. In an unattended run nothing is reworked, so the first
 FAIL ends it (`first-fail`), after both rounds were asked. An unusable packet or
 provider also ends it (`review-error`). Two more rules apply only to a caller
 that reworks the files between passes: one round fails twice in a row
