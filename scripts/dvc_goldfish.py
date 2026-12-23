@@ -130,12 +130,12 @@ class DvcReviewError(Exception):
     """Fail-closed review error: packet or provider unusable. Never a pass."""
 
 
-def _sha(data: bytes) -> str:
+def _sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _short(h):
-    return (h or "?")[:12]
+def _short_hash(full_hash):
+    return (full_hash or "?")[:12]
 
 
 def _stub_allowed(test_mode=False) -> bool:
@@ -173,7 +173,7 @@ def _is_disallowed_ip(ip) -> bool:
 
 
 def _validate_base_url(base_url: str, test_mode: bool = False,
-                       resolve: bool = False) -> str:
+                       should_resolve_dns: bool = False) -> str:
     """Validate DVC_GOLDFISH_BASE_URL before any key or packet leaves.
 
     Always requires https://. Refuses localhost and private/loopback/
@@ -191,9 +191,9 @@ def _validate_base_url(base_url: str, test_mode: bool = False,
             f"{BASE_ENV} has no hostname ({base_url!r}); failing closed")
     if test_mode:
         return base_url
-    low = host.rstrip(".").lower()
-    if (low == "localhost" or low.endswith(".localhost")
-            or low == "ip6-localhost"):
+    lowercase_host = host.rstrip(".").lower()
+    if (lowercase_host == "localhost" or lowercase_host.endswith(".localhost")
+            or lowercase_host == "ip6-localhost"):
         raise DvcReviewError(
             f"{BASE_ENV} refuses loopback host {host!r} outside --test-mode; "
             f"failing closed")
@@ -214,7 +214,7 @@ def _validate_base_url(base_url: str, test_mode: bool = False,
                 f"{BASE_ENV} refuses private/loopback host {host!r} "
                 f"outside --test-mode; failing closed")
         return base_url
-    if resolve:
+    if should_resolve_dns:
         try:
             infos = socket.getaddrinfo(
                 host, parsed.port or 443, type=socket.SOCK_STREAM)
@@ -247,7 +247,7 @@ def _config(test_mode: bool = False):
             f"{CAP_ENV} must be a positive integer, got {cap_raw!r}")
     base_url = _validate_base_url(
         os.environ.get(BASE_ENV, "") or DEFAULT_BASE_URL,
-        test_mode=test_mode, resolve=False)
+        test_mode=test_mode, should_resolve_dns=False)
     return {
         "base_url": base_url,
         "model": os.environ.get(MODEL_ENV, "") or DEFAULT_MODEL,
@@ -258,7 +258,7 @@ def _config(test_mode: bool = False):
 
 # ---------- packet ----------
 
-def _packet_files(workdir: Path, define_spec: bytes | None = None):
+def _packet_files(workdir: Path, spec_at_define: bytes | None = None):
     """Fixed file set. Never teardown scratch, never elephant responses,
     never run plumbing. Sees only the packet files.
 
@@ -269,8 +269,8 @@ def _packet_files(workdir: Path, define_spec: bytes | None = None):
     workdir = Path(workdir)
     root = workdir.resolve()
     files: list[tuple[str, bytes]] = []
-    if define_spec is not None:
-        files.append((".pipeline/to-spec.md", define_spec))
+    if spec_at_define is not None:
+        files.append((".pipeline/to-spec.md", spec_at_define))
     else:
         try:
             files.append((".pipeline/to-spec.md",
@@ -323,15 +323,15 @@ def _safe_read_bytes(root: Path, path: Path, rel: str) -> bytes:
     OSError so callers keep their missing-vs-hostile distinction.
     """
     try:
-        st = os.lstat(path)
+        file_stat = os.lstat(path)
     except OSError:
         raise
-    if stat.S_ISLNK(st.st_mode):
+    if stat.S_ISLNK(file_stat.st_mode):
         raise DvcReviewError(
             f"packet refuses link: {rel} is a symlink; failing closed")
-    if st.st_nlink > 1:
+    if file_stat.st_nlink > 1:
         raise DvcReviewError(
-            f"packet refuses link: {rel} has {st.st_nlink} hardlinks; "
+            f"packet refuses link: {rel} has {file_stat.st_nlink} hardlinks; "
             f"failing closed")
     try:
         real = path.resolve()
@@ -379,10 +379,10 @@ def _collect_outputs(workdir: Path):
         if top in SKIP_TOP or path.suffix == ".pyc":
             continue
         try:
-            st = os.lstat(path)
+            file_stat = os.lstat(path)
         except OSError:
             continue
-        if not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
+        if not (stat.S_ISREG(file_stat.st_mode) or stat.S_ISLNK(file_stat.st_mode)):
             continue  # dirs, fifos, sockets never enter the packet
         data = _safe_read_bytes(root, path, rel)  # raises on link/escape
         size = len(data)
@@ -391,7 +391,7 @@ def _collect_outputs(workdir: Path):
         except UnicodeDecodeError:
             inventory.append(
                 f"- {rel}: {size} bytes (binary, not inlined; "
-                f"sha256:{_sha(data)[:12]})")
+                f"sha256:{_sha256_hex(data)[:12]})")
             continue
         if size > MAX_FILE_BYTES:
             raise DvcReviewError(
@@ -406,7 +406,7 @@ def _collect_outputs(workdir: Path):
     return included, inventory
 
 
-def do_packet(workdir, define_spec: bytes | None = None,
+def do_packet(workdir, spec_at_define: bytes | None = None,
               test_mode: bool = False) -> dict:
     """Assemble the fixed file set under .pipeline/packets/<hash>/.
 
@@ -417,7 +417,7 @@ def do_packet(workdir, define_spec: bytes | None = None,
     """
     workdir = Path(workdir)
     cfg = _config(test_mode=test_mode)
-    files = _packet_files(workdir, define_spec)
+    files = _packet_files(workdir, spec_at_define)
     digest = hashlib.sha256(f"{FORMAT_PACKET}\n".encode())
     manifest_files = []
     total = 0
@@ -426,12 +426,12 @@ def do_packet(workdir, define_spec: bytes | None = None,
         tokens = _est_tokens(data)
         total += tokens
         manifest_files.append({"path": rel, "bytes": len(data),
-                               "tokens": tokens, "sha256": _sha(data)})
+                               "tokens": tokens, "sha256": _sha256_hex(data)})
     packet_hash = digest.hexdigest()[:16]
     if total > cfg["max_tokens"]:
         listing = "\n".join(
-            f"  {f['path']}: {f['bytes']} bytes (~{f['tokens']} tokens)"
-            for f in manifest_files)
+            f"  {file_entry['path']}: {file_entry['bytes']} bytes (~{file_entry['tokens']} tokens)"
+            for file_entry in manifest_files)
         raise DvcReviewError(
             f"packet exceeds goldfish cap ({total} > {cfg['max_tokens']} "
             f"tokens); failing closed:\n{listing}")
@@ -462,12 +462,12 @@ def do_packet(workdir, define_spec: bytes | None = None,
 
 def _verify_packet(packet_dir: Path, manifest: dict):
     """Refuse a swapped packet: every file must match its recorded hash."""
-    for f in manifest["files"]:
-        data = (packet_dir / f["path"]).read_bytes()
-        if _sha(data) != f["sha256"]:
+    for file_entry in manifest["files"]:
+        data = (packet_dir / file_entry["path"]).read_bytes()
+        if _sha256_hex(data) != file_entry["sha256"]:
             raise DvcReviewError(
-                f"packet file changed on disk: {f['path']} "
-                f"(expected {f['sha256'][:12]}, refusing swapped packet)")
+                f"packet file changed on disk: {file_entry['path']} "
+                f"(expected {file_entry['sha256'][:12]}, refusing swapped packet)")
 
 
 # ---------- brief + call ----------
@@ -484,10 +484,10 @@ def build_brief(rounds: list[str]) -> str:
     """Fill the template with ONLY the stage and round list. The elephant
     cannot add prose: this is the whole system prompt."""
     lines = []
-    for r in rounds:
-        lines.append(f"ROUND {r}: {ROUND_EXPECTED[r]}.")
-    tmpl = load_brief_template()
-    brief = tmpl.replace("{{STAGE}}", "teardown").replace(
+    for round_name in rounds:
+        lines.append(f"ROUND {round_name}: {ROUND_EXPECTED[round_name]}.")
+    template = load_brief_template()
+    brief = template.replace("{{STAGE}}", "teardown").replace(
         "{{ROUNDS}}", "\n".join(lines) + "\n")
     leftover = re.search(r"{{[A-Z_]+}}", brief)
     if leftover:
@@ -498,10 +498,10 @@ def build_brief(rounds: list[str]) -> str:
 
 def _stub_response(rounds, verdict: str) -> str:
     if verdict == "pass":
-        return "".join(f"ROUND {r}: PASS — stubbed pass.\n" for r in rounds)
+        return "".join(f"ROUND {round_name}: PASS — stubbed pass.\n" for round_name in rounds)
     return "".join(
-        f"ROUND {r}: FAIL — objection: the artifact says nothing about "
-        f"{ROUND_EXPECTED[r]}.\n" for r in rounds)
+        f"ROUND {round_name}: FAIL — objection: the artifact says nothing about "
+        f"{ROUND_EXPECTED[round_name]}.\n" for round_name in rounds)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -518,7 +518,7 @@ def _provider_opener(ctx):
 def _provider_call(cfg: dict, model: str, system: str,
                    user: str,
                    test_mode: bool = False) -> tuple[str, str, int, int]:
-    _validate_base_url(cfg["base_url"], test_mode=test_mode, resolve=True)
+    _validate_base_url(cfg["base_url"], test_mode=test_mode, should_resolve_dns=True)
     key = os.environ.get(cfg["key_env"], "")
     if not key:
         raise DvcReviewError(
@@ -536,7 +536,7 @@ def _provider_call(cfg: dict, model: str, system: str,
     ctx = _ssl.create_default_context()
     try:
         with _provider_opener(ctx).open(req, timeout=120) as resp:
-            raw = resp.read()
+            response_bytes = resp.read()
     except urllib.error.HTTPError as exc:
         # Only the number: the reason text and URL come from the server.
         exc.close()
@@ -556,35 +556,35 @@ def _provider_call(cfg: dict, model: str, system: str,
             f"goldfish provider call failed ({problem}); failing closed"
         ) from None
     try:
-        body = json.loads(raw.decode("utf-8"))
+        body = json.loads(response_bytes.decode("utf-8"))
         text = body["choices"][0]["message"]["content"]
         usage = body.get("usage") or {}
-        rid = str(body.get("id") or "")
+        response_id = str(body.get("id") or "")
     except (ValueError, KeyError, IndexError, TypeError):
         raise DvcReviewError(
             "goldfish provider returned an unparseable response; "
             "failing closed") from None
-    tin = int(usage.get("prompt_tokens") or _est_tokens(
+    input_tokens = int(usage.get("prompt_tokens") or _est_tokens(
         (system + user).encode()))
-    tout = int(usage.get("completion_tokens") or _est_tokens(text.encode()))
-    return text, rid, tin, tout
+    output_tokens = int(usage.get("completion_tokens") or _est_tokens(text.encode()))
+    return text, response_id, input_tokens, output_tokens
 
 
 def _inline_packet(packet_dir: Path, manifest: dict) -> str:
     """The user message: the packet inlined as delimited files. Nothing else
     is in the request — no chat, no memory, no builder notes."""
     parts = []
-    for f in manifest["files"]:
-        data = (packet_dir / f["path"]).read_bytes()
-        parts.append(f"===== FILE {f['path']} =====\n"
+    for file_entry in manifest["files"]:
+        data = (packet_dir / file_entry["path"]).read_bytes()
+        parts.append(f"===== FILE {file_entry['path']} =====\n"
                      + data.decode("utf-8", errors="replace"))
     return "\n".join(parts) + "\n"
 
 
 def _request_envelope(model: str, brief: str, manifest: dict) -> dict:
     return {"model": model, "system": brief,
-            "user_files": [{"path": f["path"], "sha256": f["sha256"],
-                            "bytes": f["bytes"]} for f in manifest["files"]],
+            "user_files": [{"path": file_entry["path"], "sha256": file_entry["sha256"],
+                            "bytes": file_entry["bytes"]} for file_entry in manifest["files"]],
             "tools": []}
 
 
@@ -593,8 +593,8 @@ def _request_hash(model: str, brief: str, packet_dir: Path,
     digest = hashlib.sha256(
         f"{FORMAT_CALL}\n{model}\n".encode() + brief.encode() + b"\n[]\n")
     _verify_packet(packet_dir, manifest)  # refuse a swapped packet first
-    for f in manifest["files"]:
-        digest.update((packet_dir / f["path"]).read_bytes())
+    for file_entry in manifest["files"]:
+        digest.update((packet_dir / file_entry["path"]).read_bytes())
     return digest.hexdigest()
 
 
@@ -603,27 +603,27 @@ def parse_verdicts(text: str, rounds: list[str]) -> dict[str, tuple[str, str]]:
     a round the reviewer cannot judge, fail closed."""
     found: dict[str, tuple[str, str]] = {}
     for line in text.splitlines():
-        m = ROUND_LINE_RE.match(line.strip())
-        if m and m.group(1).lower() in rounds:
-            found[m.group(1).lower()] = (m.group(2).upper(),
-                                         m.group(3).strip())
-    missing = [r for r in rounds if r not in found]
+        match = ROUND_LINE_RE.match(line.strip())
+        if match and match.group(1).lower() in rounds:
+            found[match.group(1).lower()] = (match.group(2).upper(),
+                                             match.group(3).strip())
+    missing = [round_name for round_name in rounds if round_name not in found]
     if missing:
         raise DvcReviewError(
             f"goldfish response names no verdict for round(s) "
             f"{', '.join(missing)}; recorded as-is and the round does not "
             f"pass:\n{text.strip()[:2000]}")
-    out = {}
-    for r, (verdict, note) in found.items():
+    judged = {}
+    for round_name, (verdict, note) in found.items():
         if "cannot judge" in note.lower() or "can't judge" in note.lower():
-            out[r] = ("FAIL", f"reviewer states it cannot judge: {note}")
+            judged[round_name] = ("FAIL", f"reviewer states it cannot judge: {note}")
         else:
-            out[r] = (verdict, note)
-    return out
+            judged[round_name] = (verdict, note)
+    return judged
 
 
 def do_review_run(workdir, rounds: list[str],
-                  define_spec: bytes | None = None,
+                  spec_at_define: bytes | None = None,
                   test_mode: bool = False, iteration: int = 0) -> dict:
     """One packet, one model call PER ROUND. Returns the iteration's merged
     verdicts, the recorded calls, and the loose envelope facts.
@@ -636,64 +636,64 @@ def do_review_run(workdir, rounds: list[str],
     """
     workdir = Path(workdir)
     cfg = _config(test_mode=test_mode)
-    pkt = do_packet(workdir, define_spec, test_mode=test_mode)
-    packet_dir = Path(pkt["dir"])
+    packet = do_packet(workdir, spec_at_define, test_mode=test_mode)
+    packet_dir = Path(packet["dir"])
     manifest = json.loads((packet_dir / "manifest.json").read_text(
         encoding="utf-8"))
-    tokens = _stub_tokens(test_mode, iteration)
+    stub_script = _stub_tokens(test_mode, iteration)
     calls = []
     results = {}
-    for i, rnd in enumerate(rounds):
-        brief = build_brief([rnd])
-        brief_hash = _sha(brief.encode())
+    for i, round_name in enumerate(rounds):
+        brief = build_brief([round_name])
+        brief_hash = _sha256_hex(brief.encode())
         stub = None
-        if tokens is not None:
-            tok = tokens[i] if i < len(tokens) else "P"
-            text = _stub_response([rnd], "pass" if tok.startswith("P")
+        if stub_script is not None:
+            stub_verdict = stub_script[i] if i < len(stub_script) else "P"
+            text = _stub_response([round_name], "pass" if stub_verdict.startswith("P")
                                   else "fail")
-            rid = ""
-            tin = _est_tokens(brief.encode())
-            tout = _est_tokens(text.encode())
-            stub = tok
+            response_id = ""
+            input_tokens = _est_tokens(brief.encode())
+            output_tokens = _est_tokens(text.encode())
+            stub = stub_verdict
         else:
             user_msg = _inline_packet(packet_dir, manifest)
             try:
-                text, rid, tin, tout = _provider_call(
+                text, response_id, input_tokens, output_tokens = _provider_call(
                     cfg, cfg["model"], brief, user_msg, test_mode=test_mode)
             except DvcReviewError as exc:
-                raise DvcReviewError(f"round '{rnd}': {exc}") from exc
+                raise DvcReviewError(f"round '{round_name}': {exc}") from exc
         request_hash = _request_hash(cfg["model"], brief, packet_dir, manifest)
         try:
-            verdicts = parse_verdicts(text, [rnd])
+            verdicts = parse_verdicts(text, [round_name])
         except DvcReviewError as exc:
-            verdicts = {rnd: ("FAIL", str(exc))}
+            verdicts = {round_name: ("FAIL", str(exc))}
         try:
-            seq = max([int(p.stem.split("-")[-1])
-                       for p in (workdir / REVIEWS_REL).glob("call-*.json")]
-                      + [0]) + 1
+            call_number = max([int(p.stem.split("-")[-1])
+                               for p in (workdir / REVIEWS_REL).glob("call-*.json")]
+                              + [0]) + 1
         except ValueError:
-            seq = 1
+            call_number = 1
         if stub is not None:
-            rid = f"stub-{seq:04d}"
-        rec = {"format": FORMAT_CALL, "round": rnd, "rounds": [rnd],
-               "packet_hash": pkt["packet_hash"], "packet_dir": pkt["dir"],
-               "brief_hash": brief_hash, "request_hash": request_hash,
-               "request": _request_envelope(cfg["model"], brief, manifest),
-               "response": text, "model": cfg["model"],
-               "provider_request_id": rid or f"stub-{seq:04d}",
-               "tokens_in": tin, "tokens_out": tout,
-               "stub": stub is not None,
-               "results": {r: {"verdict": v.lower(), "note": n}
-                           for r, (v, n) in verdicts.items()},
-               "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+            response_id = f"stub-{call_number:04d}"
+        call_record = {"format": FORMAT_CALL, "round": round_name, "rounds": [round_name],
+                       "packet_hash": packet["packet_hash"], "packet_dir": packet["dir"],
+                       "brief_hash": brief_hash, "request_hash": request_hash,
+                       "request": _request_envelope(cfg["model"], brief, manifest),
+                       "response": text, "model": cfg["model"],
+                       "provider_request_id": response_id or f"stub-{call_number:04d}",
+                       "tokens_in": input_tokens, "tokens_out": output_tokens,
+                       "stub": stub is not None,
+                       "results": {r: {"verdict": v.lower(), "note": n}
+                                   for r, (v, n) in verdicts.items()},
+                       "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         base = workdir / REVIEWS_REL
         base.mkdir(parents=True, exist_ok=True)
-        (base / f"call-{seq:04d}.json").write_text(
-            json.dumps(rec, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        calls.append(rec)
-        results.update(rec["results"])
+        (base / f"call-{call_number:04d}.json").write_text(
+            json.dumps(call_record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        calls.append(call_record)
+        results.update(call_record["results"])
     return {"format": FORMAT_CALL, "rounds": list(rounds),
-            "packet_hash": pkt["packet_hash"], "packet_dir": pkt["dir"],
+            "packet_hash": packet["packet_hash"], "packet_dir": packet["dir"],
             "results": results, "calls": calls,
             "stub": any(c["stub"] for c in calls)}
 
@@ -730,8 +730,8 @@ def save_state(workdir, state):
 
 def format_failure(state, rule, round_name):
     """Failure report: the round, verbatim objections, elephant's tries."""
-    fails = [v for v in state["verdicts"]
-             if v["round"] == round_name and v["verdict"] == "FAIL"]
+    fails = [verdict for verdict in state["verdicts"]
+             if verdict["round"] == round_name and verdict["verdict"] == "FAIL"]
     lines = [
         f"STOP: goldfish loop ends -- FAILURE ({rule}).",
         f"round that could not pass: {round_name}",
@@ -741,14 +741,14 @@ def format_failure(state, rule, round_name):
         f"of {SAME_ROUND_LIMIT})",
         "objections (verbatim):",
     ]
-    for v in fails:
-        for ob in v["objections"]:
-            lines.append(f"  - {ob}")
+    for verdict in fails:
+        for objection in verdict["objections"]:
+            lines.append(f"  - {objection}")
     lines.append("what the elephant tried in response:")
-    for i, v in enumerate(fails, 1):
+    for i, verdict in enumerate(fails, 1):
         lines.append(f"  - after '{round_name}' failure {i} of {len(fails)}: "
-                     f"{v['elephant_response']}")
-    hashes = ", ".join(_short(v["spec_sha"]) for v in fails)
+                     f"{verdict['elephant_response']}")
+    hashes = ", ".join(_short_hash(verdict["spec_sha"]) for verdict in fails)
     lines.append(f"spec hashes across these failures: {hashes} "
                  f"(count keyed by round within run {state['run_id']}; "
                  f"amendment does not reset it)")
@@ -760,10 +760,10 @@ def _spec_sha(workdir):
         data = (Path(workdir) / ".pipeline" / "to-spec.md").read_bytes()
     except OSError:
         return "?"
-    return _sha(data)
+    return _sha256_hex(data)
 
 
-def run_loop(workdir, elephant_respond, run_id, define_spec=None,
+def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
              test_mode=False):
     """Run rounds until no objection (PASS) or a stop rule fires (FAIL).
 
@@ -780,34 +780,34 @@ def run_loop(workdir, elephant_respond, run_id, define_spec=None,
     """
     workdir = Path(workdir)
     state = new_state(run_id)
-    seq = 0
+    review_number = 0
     iteration = 0
     while True:
         try:
             call = do_review_run(workdir, list(ROUNDS),
-                                 define_spec=define_spec,
+                                 spec_at_define=spec_at_define,
                                  test_mode=test_mode, iteration=iteration)
         except DvcReviewError as exc:
-            seq += 1
-            rnd = ROUNDS[0]
-            st = state["per_round"][rnd]
-            st["attempts"] += 1
-            st["fails_consec"] += 1
+            review_number += 1
+            round_name = ROUNDS[0]
+            round_tally = state["per_round"][round_name]
+            round_tally["attempts"] += 1
+            round_tally["fails_consec"] += 1
             state["total_failures"] += 1
             state["verdicts"].append({
-                "seq": seq, "round": rnd, "verdict": "FAIL",
+                "seq": review_number, "round": round_name, "verdict": "FAIL",
                 "spec_sha": _spec_sha(workdir),
                 "packet_hash": None,
                 "objections": [str(exc)],
                 "elephant_response": "no rework possible; review error",
-                "round_fails_consec": st["fails_consec"],
+                "round_fails_consec": round_tally["fails_consec"],
             })
             save_state(workdir, state)
             state["outcome"] = {"result": "FAIL", "rule": "review-error",
-                                "round": rnd, "run_id": run_id,
+                                "round": round_name, "run_id": run_id,
                                 "failures_total": state["total_failures"]}
             save_state(workdir, state)
-            print(format_failure(state, f"review error: {exc}", rnd),
+            print(format_failure(state, f"review error: {exc}", round_name),
                   flush=True)
             return state
         iteration += 1
@@ -818,15 +818,15 @@ def run_loop(workdir, elephant_respond, run_id, define_spec=None,
                   f"(packet {call['packet_hash'][:12]})", flush=True)
         failed_rounds = [r for r in ROUNDS
                          if call["results"][r]["verdict"] != "pass"]
-        for rnd in ROUNDS:
-            seq += 1
-            st = state["per_round"][rnd]
-            st["attempts"] += 1
-            res = call["results"][rnd]
-            if res["verdict"] == "pass":
-                st["fails_consec"] = 0
+        for round_name in ROUNDS:
+            review_number += 1
+            round_tally = state["per_round"][round_name]
+            round_tally["attempts"] += 1
+            round_result = call["results"][round_name]
+            if round_result["verdict"] == "pass":
+                round_tally["fails_consec"] = 0
                 state["verdicts"].append({
-                    "seq": seq, "round": rnd, "verdict": "PASS",
+                    "seq": review_number, "round": round_name, "verdict": "PASS",
                     "spec_sha": spec_sha,
                     "packet_hash": call["packet_hash"],
                     "objections": [],
@@ -834,25 +834,25 @@ def run_loop(workdir, elephant_respond, run_id, define_spec=None,
                 })
                 save_state(workdir, state)
                 stub_mark = " STUB" if call.get("stub") else ""
-                print(f"goldfish {rnd}: no objection{stub_mark} "
-                      f"(attempt {st['attempts']}, spec {_short(spec_sha)}, "
+                print(f"goldfish {round_name}: no objection{stub_mark} "
+                      f"(attempt {round_tally['attempts']}, spec {_short_hash(spec_sha)}, "
                       f"packet {call['packet_hash'][:12]})", flush=True)
                 continue
-            ob = (f"OBJECTION {rnd}: {res['note']}"
-                  if res["note"] else f"OBJECTION {rnd}: no reason given.")
+            objection = (f"OBJECTION {round_name}: {round_result['note']}"
+                         if round_result["note"] else f"OBJECTION {round_name}: no reason given.")
             if call.get("stub"):
-                ob += " [STUB — canned verdict, no model consulted]"
-            print(ob, flush=True)
-            st["fails_consec"] += 1
+                objection += " [STUB — canned verdict, no model consulted]"
+            print(objection, flush=True)
+            round_tally["fails_consec"] += 1
             state["total_failures"] += 1
-            response = elephant_respond(rnd, [ob])
+            response = elephant_respond(round_name, [objection])
             state["verdicts"].append({
-                "seq": seq, "round": rnd, "verdict": "FAIL",
+                "seq": review_number, "round": round_name, "verdict": "FAIL",
                 "spec_sha": spec_sha,
                 "packet_hash": call["packet_hash"],
-                "objections": [ob],
+                "objections": [objection],
                 "elephant_response": response,
-                "round_fails_consec": st["fails_consec"],
+                "round_fails_consec": round_tally["fails_consec"],
             })
             save_state(workdir, state)
         if not failed_rounds:
@@ -865,25 +865,25 @@ def run_loop(workdir, elephant_respond, run_id, define_spec=None,
                   f"{state['total_failures']} objection(s) answered, "
                   f"run {run_id}", flush=True)
             return state
-        first = failed_rounds[0]
-        st = state["per_round"][first]
-        if st["fails_consec"] >= SAME_ROUND_LIMIT:
+        first_failed_round = failed_rounds[0]
+        round_tally = state["per_round"][first_failed_round]
+        if round_tally["fails_consec"] >= SAME_ROUND_LIMIT:
             state["outcome"] = {"result": "FAIL", "rule": "same-round",
-                                "round": first, "run_id": run_id,
+                                "round": first_failed_round, "run_id": run_id,
                                 "failures_total": state["total_failures"]}
             save_state(workdir, state)
             print(format_failure(state, "same-round rule: "
-                                 f"'{first}' failed twice, no third attempt",
-                                 first), flush=True)
+                                 f"'{first_failed_round}' failed twice, no third attempt",
+                                 first_failed_round), flush=True)
             return state
         if state["total_failures"] >= TOTAL_FAILURE_CAP:
             state["outcome"] = {"result": "FAIL", "rule": "total-cap",
-                                "round": first, "run_id": run_id,
+                                "round": first_failed_round, "run_id": run_id,
                                 "failures_total": state["total_failures"]}
             save_state(workdir, state)
             print(format_failure(state, "total failure cap: "
                                  f"{state['total_failures']} failures "
-                                 f"(cap {TOTAL_FAILURE_CAP})", first),
+                                 f"(cap {TOTAL_FAILURE_CAP})", first_failed_round),
                   flush=True)
             return state
         print("elephant reworks the artifact; "
@@ -897,21 +897,21 @@ def make_run_id():
 
 def cmd_packet(args):
     """Assemble a packet for a workdir; print its path and hash."""
-    pkt = do_packet(args.workdir)
-    print(f"packet: {pkt['dir']}")
-    print(f"hash: {pkt['packet_hash']} "
-          f"({pkt['files']} files, ~{pkt['tokens']} tokens)")
+    packet = do_packet(args.workdir)
+    print(f"packet: {packet['dir']}")
+    print(f"hash: {packet['packet_hash']} "
+          f"({packet['files']} files, ~{packet['tokens']} tokens)")
     return 0
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Blind goldfish review (no approve)")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("packet", help="assemble the hash-locked review packet")
-    p.add_argument("--workdir", default=".")
-    ns = ap.parse_args(argv)
-    if ns.cmd == "packet":
-        return cmd_packet(ns)
+    parser = argparse.ArgumentParser(description="Blind goldfish review (no approve)")
+    subcommands = parser.add_subparsers(dest="cmd", required=True)
+    packet_parser = subcommands.add_parser("packet", help="assemble the hash-locked review packet")
+    packet_parser.add_argument("--workdir", default=".")
+    args = parser.parse_args(argv)
+    if args.cmd == "packet":
+        return cmd_packet(args)
     return 2
 
 

@@ -1795,7 +1795,7 @@ class TestRefusalBranches(unittest.TestCase):
                                side_effect=socket.gaierror("nope")):
             with self.assertRaisesRegex(gf.DvcReviewError,
                                         "could not be resolved"):
-                gf._validate_base_url("https://x.invalid/v1", resolve=True)
+                gf._validate_base_url("https://x.invalid/v1", should_resolve_dns=True)
         with mock.patch.dict(os.environ, {"DVC_TEST_MODE": "1",
                                           "DVC_GOLDFISH_STUB": " ; "}):
             self.assertIsNone(gf._stub_tokens(True))

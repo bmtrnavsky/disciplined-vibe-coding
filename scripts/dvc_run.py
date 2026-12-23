@@ -295,7 +295,7 @@ def cmd_teardown_review(workdir, run_id, define_spec, test_mode=False):
                 "spec untouched")
 
     state = dvc_goldfish.run_loop(workdir, elephant_respond, run_id,
-                                  define_spec=define_spec,
+                                  spec_at_define=define_spec,
                                   test_mode=test_mode)
     return state
 
