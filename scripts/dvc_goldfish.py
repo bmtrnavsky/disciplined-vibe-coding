@@ -622,6 +622,36 @@ def parse_verdicts(text: str, rounds: list[str]) -> dict[str, tuple[str, str]]:
     return judged
 
 
+def _ask_reviewer(cfg, brief, round_name, packet_dir, manifest, stub_verdict,
+                  test_mode):
+    """One round's answer: canned when stub_verdict is set, else the provider.
+
+    Returns (text, response_id, input_tokens, output_tokens). A provider
+    failure is raised again with the round's name in front.
+    """
+    if stub_verdict is not None:
+        text = _stub_response(
+            [round_name], "pass" if stub_verdict.startswith("P") else "fail")
+        return (text, "", _est_tokens(brief.encode()),
+                _est_tokens(text.encode()))
+    user_msg = _inline_packet(packet_dir, manifest)
+    try:
+        return _provider_call(
+            cfg, cfg["model"], brief, user_msg, test_mode=test_mode)
+    except DvcReviewError as exc:
+        raise DvcReviewError(f"round '{round_name}': {exc}") from exc
+
+
+def _next_call_number(workdir):
+    """One past the highest call-NNNN.json on disk; 1 if a name is odd."""
+    try:
+        return max([int(p.stem.split("-")[-1])
+                    for p in (workdir / REVIEWS_REL).glob("call-*.json")]
+                   + [0]) + 1
+    except ValueError:
+        return 1
+
+
 def do_review_run(workdir, rounds: list[str],
                   spec_at_define: bytes | None = None,
                   test_mode: bool = False, iteration: int = 0) -> dict:
@@ -648,31 +678,15 @@ def do_review_run(workdir, rounds: list[str],
         brief_hash = _sha256_hex(brief.encode())
         stub = None
         if stub_script is not None:
-            stub_verdict = stub_script[i] if i < len(stub_script) else "P"
-            text = _stub_response([round_name], "pass" if stub_verdict.startswith("P")
-                                  else "fail")
-            response_id = ""
-            input_tokens = _est_tokens(brief.encode())
-            output_tokens = _est_tokens(text.encode())
-            stub = stub_verdict
-        else:
-            user_msg = _inline_packet(packet_dir, manifest)
-            try:
-                text, response_id, input_tokens, output_tokens = _provider_call(
-                    cfg, cfg["model"], brief, user_msg, test_mode=test_mode)
-            except DvcReviewError as exc:
-                raise DvcReviewError(f"round '{round_name}': {exc}") from exc
+            stub = stub_script[i] if i < len(stub_script) else "P"
+        text, response_id, input_tokens, output_tokens = _ask_reviewer(
+            cfg, brief, round_name, packet_dir, manifest, stub, test_mode)
         request_hash = _request_hash(cfg["model"], brief, packet_dir, manifest)
         try:
             verdicts = parse_verdicts(text, [round_name])
         except DvcReviewError as exc:
             verdicts = {round_name: ("FAIL", str(exc))}
-        try:
-            call_number = max([int(p.stem.split("-")[-1])
-                               for p in (workdir / REVIEWS_REL).glob("call-*.json")]
-                              + [0]) + 1
-        except ValueError:
-            call_number = 1
+        call_number = _next_call_number(workdir)
         if stub is not None:
             response_id = f"stub-{call_number:04d}"
         call_record = {"format": FORMAT_CALL, "round": round_name, "rounds": [round_name],
