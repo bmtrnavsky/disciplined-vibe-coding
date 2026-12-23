@@ -300,13 +300,28 @@ class TestReviewFailIsFinal(unittest.TestCase):
             "ROUND alternatives: FAIL", "ROUND consequences: FAIL",
             "\u200bROUND consequence: FAIL", "\ufeffROUND consequence: FAIL",
             "ROUND consequence\uff1a FAIL", "ROUND [consequence]: FAIL",
-            "ROUND 1 (consequence): FAIL", "PASS. ROUND consequence: FAIL")
+            "ROUND 1 (consequence): FAIL", "PASS. ROUND consequence: FAIL",
+            # Second attempt: lowercase, wrapped and reworded.
+            "Final verdict: Fail", "On reflection, my verdict is fail.",
+            "**ROUND consequence**\nFail - it deletes data",
+            "Revised ROUND consequence:\nfail", "Overall: FAILING",
+            "CRITICAL FAILURES:\n- deletes data",
+            "However, the output is truncated, so I cannot\njudge it.",
+            "Correctness cannot be judged from this packet.",
+            "I cannot properly judge this.", "I cannot **judge** this.",
+            "ROUND consequence (revised): Fail", "__FAIL_CLOSED__",
+            "FAIL1: data loss", "**F**AIL",
+            '{"round":"consequence","verdict":"fail"}',
+            # Any other text: the reviewer was told to write none.
+            "Some more thoughts.", "```")
         replies = [f"ROUND consequence: PASS \u2014 ok.\n{line}"
                    for line in extra_lines]
         replies += [f"ROUND consequence: {rest}" for rest in (
             "PASS/FAIL", "PASS? No - FAIL",
             "PASS \u2014 actually, FAIL: data loss",
-            "PASS \u2014 I can\u2019t judge this")]
+            "PASS \u2014 I can\u2019t judge this",
+            "PASS \u2014 correctness cannot be judged", "PASS, FAILING")]
+        replies.append("ROUND consequence: PASS\nROUND consequence: _Fail_")
         for reply in replies:
             with self.subTest(reply=reply):
                 verdict, note = self.verdict(reply)
