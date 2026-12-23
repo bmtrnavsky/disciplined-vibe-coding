@@ -125,11 +125,11 @@ ROUND_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# A PASS line whose own reason says one of these is not a pass. Lowercase
-# "fail" is allowed: "fails fast" is ordinary prose in a reason.
-FAIL_WORD_RE = re.compile(r"(?<![A-Za-z0-9])FAIL")
+# A PASS line whose own reason says this, or a capital FAIL, is not a pass.
+# Lowercase "fail" is allowed: "fails fast" is ordinary prose in a reason.
 CANNOT_JUDGE_RE = re.compile(
-    r"\b(?:can\s?not|can['\u2019]t|unable\s+to)\s+(?:be\s+)?judge", re.IGNORECASE)
+    r"\b(?:can\s?not|can['\u2019]?t|could\s?n['\u2019]?t|could\s+not|unable\s+to)"
+    r"\s+(?:be\s+)?judge", re.IGNORECASE)
 
 # Workdir entries that never enter a packet: run plumbing, history, and
 # bytecode. Everything else the build produced is the artifact under review.
@@ -664,7 +664,7 @@ def parse_verdicts(text: str, rounds: list[str]) -> dict[str, tuple[str, str]]:
                 objections.append(f"reviewer states it cannot judge: {note}")
             elif verdict is None and note:
                 objections.append(f"text outside the verdict line: {note}")
-            elif verdict == "FAIL" or FAIL_WORD_RE.search(note):
+            elif verdict == "FAIL" or "FAIL" in note:
                 objections.append(note)
         if objections:
             judged[round_name] = ("FAIL", "; ".join(filter(None, objections)))
