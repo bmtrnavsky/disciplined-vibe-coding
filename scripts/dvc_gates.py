@@ -132,7 +132,7 @@ def read_rung(text):
 PLAN_SECTIONS = ("steps", "files touched", "verify", "rollback")
 
 
-def check_spec_locked(workdir, job):
+def check_spec_locked(workdir, job_description):
     """G1: the --job input is recorded in a spec the lock still covers.
 
     Grades Define's input, not just the file the runner wrote (C1): the
@@ -140,7 +140,7 @@ def check_spec_locked(workdir, job):
     still hash the spec on disk. A hollow or swapped spec fails here.
     """
     workdir = Path(workdir)
-    if not (job or "").strip():
+    if not (job_description or "").strip():
         return False, "no job input: --job was empty"
     spec = workdir / SPEC_REL
     if not spec.is_file():
@@ -151,8 +151,8 @@ def check_spec_locked(workdir, job):
         text = spec.read_text(encoding="utf-8")
     except OSError as exc:
         return False, f"spec unreadable ({exc})"
-    def norm(s):
-        return " ".join(s.split())
+    def collapse_spaces(value):
+        return " ".join(value.split())
 
     match = JOB_LINE_RE.search(text)
     if not match or not match.group(1).strip():
@@ -160,9 +160,9 @@ def check_spec_locked(workdir, job):
                        "recorded in it; a spec written from "
                        "templates/to-spec.md needs \"Job: <the exact --job "
                        'text>" under its title')
-    if norm(match.group(1)) != norm(job):
+    if collapse_spaces(match.group(1)) != collapse_spaces(job_description):
         return False, (f"spec Job line {match.group(1)!r} differs from "
-                       f"--job {norm(job)!r} (swapped spec, or the wrong "
+                       f"--job {collapse_spaces(job_description)!r} (swapped spec, or the wrong "
                        "--job)")
     try:
         from spec_lock import sha256_file, read_lock, lock_path_for
@@ -225,29 +225,29 @@ BULLET_RE = re.compile(r"^([-*]|\d+\.)\s+")
 def _sections(text):
     """[(heading text, body lines)] for each heading, lower-cased, no '#'."""
     sections = []
-    for ln in text.splitlines():
-        if ln.lstrip().startswith("#"):
-            sections.append([ln.lstrip("#").strip().lower(), []])
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            sections.append([line.lstrip("#").strip().lower(), []])
         elif sections:
-            sections[-1][1].append(ln)
+            sections[-1][1].append(line)
     return sections
 
 
-def _body_text(line):
+def _is_plan_content(line):
     """True for a section body line that carries plan content.
 
     Blank lines, the template's `Purpose:` prose, and its bare "-" and
     "1. ..." slots are shape, not content.
     """
-    s = line.strip()
-    if not s or s.lower().startswith("purpose:"):
+    stripped = line.strip()
+    if not stripped or stripped.lower().startswith("purpose:"):
         return False
-    return bool(BULLET_RE.sub("", s).strip(" .-"))
+    return bool(BULLET_RE.sub("", stripped).strip(" .-"))
 
 
 def _bullet(line):
     """True for a bullet or numbered line that names something."""
-    return bool(BULLET_RE.match(line.strip())) and _body_text(line)
+    return bool(BULLET_RE.match(line.strip())) and _is_plan_content(line)
 
 
 def _plan_shape(text):
@@ -266,11 +266,11 @@ def _plan_shape(text):
                 found[name] = body
     missing = [s for s in PLAN_SECTIONS if s not in found]
     empty = [s for s in PLAN_SECTIONS
-             if s in found and not any(_body_text(ln) for ln in found[s])]
+             if s in found and not any(_is_plan_content(line) for line in found[s])]
     if not missing and not empty:
         return True, "full plan shape (Steps/Files touched/Verify/Rollback)"
     micro = [body for head, body in sections if MICRO_HEAD_RE.match(head)]
-    if micro and any(_bullet(ln) for body in micro for ln in body):
+    if micro and any(_bullet(line) for body in micro for line in body):
         return True, "micro plan shape (# Plan ... micro)"
     micro_why = ("micro plan heading with no bullet steps" if micro
                  else "no micro plan heading")
@@ -297,10 +297,10 @@ def check_plan_shaped(workdir):
             text = plan.read_text(encoding="utf-8")
         except OSError:
             continue
-        ok, why = _plan_shape(text)
-        if ok:
-            return True, f"{plan.name}: {why}"
-        reasons.append(f"{plan.name}: {why}")
+        plan_is_shaped, reason = _plan_shape(text)
+        if plan_is_shaped:
+            return True, f"{plan.name}: {reason}"
+        reasons.append(f"{plan.name}: {reason}")
     return False, "; ".join(reasons) or "plan files unreadable"
 
 
@@ -320,7 +320,7 @@ def check_build(returncode, had_command, timeout_s=None):
     return False, f"build command exit {returncode}"
 
 
-def check_spec_stable(workdir, locked_hash, build_window=()):
+def check_spec_stable(workdir, locked_hash, declared_during_build=()):
     """G7: spec still matches Define, or a change was declared.
 
     Declared = the lock was re-hashed via `declare --by NAME --why REASON`
@@ -351,24 +351,25 @@ def check_spec_stable(workdir, locked_hash, build_window=()):
         return False, (f"spec drift: spec changed mid-run "
                        f"(lock {_short_hash(locked_hash)} != "
                        f"current {_short_hash(current)}) with no declaration")
-    decls = lock.get("declarations") or []
-    if lock.get("sha256") == current and decls:
+    declarations = lock.get("declarations") or []
+    if lock.get("sha256") == current and declarations:
         # Build-window declarations are the builder declaring its own
         # drift (fix E): any lock entry whose recorded hash pair was
         # added while the builder held the workdir fails the run. A
         # declaration from outside that window stays a pass.
-        bad = [d for d in decls
-               if _decl_key(d) in set(build_window)]
-        if bad:
-            last_bad = bad[-1]
-            by = last_bad.get("by") if last_bad.get("by") else "?"
-            why = last_bad.get("why") if last_bad.get("why") else "?"
+        builder_declarations = [declaration for declaration in declarations
+                                if _declaration_key(declaration) in set(declared_during_build)]
+        if builder_declarations:
+            last_builder_declaration = builder_declarations[-1]
+            by = last_builder_declaration.get("by") if last_builder_declaration.get("by") else "?"
+            reason = (last_builder_declaration.get("why")
+                      if last_builder_declaration.get("why") else "?")
             return False, (f"spec changed mid-run and was declared during "
-                           f"the Build window by {by}: {why} — the builder "
+                           f"the Build window by {by}: {reason} — the builder "
                            f"cannot declare its own drift")
-        last = decls[-1]
+        last_declaration = declarations[-1]
         return True, (f"spec changed mid-run but declared by "
-                      f"{last.get('by')}: {last.get('why')}")
+                      f"{last_declaration.get('by')}: {last_declaration.get('why')}")
     return False, (f"spec drift: spec changed mid-run "
                    f"(lock {_short_hash(locked_hash)} != current "
                    f"{_short_hash(current)}) with no declaration; "
@@ -376,11 +377,11 @@ def check_spec_stable(workdir, locked_hash, build_window=()):
                    f"--why REASON`")
 
 
-def _decl_key(d):
+def _declaration_key(declaration):
     """One declaration's identity: its recorded content hash pair."""
-    if not isinstance(d, dict):
+    if not isinstance(declaration, dict):
         return (None, None)
-    return (d.get("old"), d.get("new"))
+    return (declaration.get("old"), declaration.get("new"))
 
 
 def wayfinder_append(workdir, stage, result, reason):

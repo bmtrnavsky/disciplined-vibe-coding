@@ -1776,7 +1776,7 @@ class TestRefusalBranches(unittest.TestCase):
             ok, why = dvc_gates.check_spec_stable(work, "a" * 64)
             self.assertFalse(ok)
             self.assertTrue(why.endswith(") with no declaration"), why)
-            self.assertEqual(dvc_gates._decl_key("junk"), (None, None))
+            self.assertEqual(dvc_gates._declaration_key("junk"), (None, None))
 
     def test_goldfish_config_and_url(self):
         from unittest import mock
