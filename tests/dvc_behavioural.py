@@ -192,6 +192,89 @@ class TestStopRules(unittest.TestCase):
                             "every verdict records its spec hash for audit")
 
 
+class TestReviewFailIsFinal(unittest.TestCase):
+    """A run must never say "passed" when the reviewer said FAIL."""
+
+    def run_unattended(self, script):
+        """Run the real runner; return code, output, report, state, calls."""
+        with fresh_workdir() as work, stub_env(script):
+            code, out, text = run_job(work, PASS_BUILD)
+            calls = list((work / ".pipeline" / "reviews" / "goldfish"
+                          ).glob("call-*.json"))
+            return code, out, text, goldfish_state(work), len(calls)
+
+    def test_fail_is_not_asked_again(self):
+        """FAIL, then a PASS that would be waiting: the run still fails."""
+        for script, failed in (("F,P;P,P", ["consequence"]),
+                               ("P,F;P,P", ["alternatives"]),
+                               ("F,F;P,P", ["consequence", "alternatives"])):
+            with self.subTest(script=script):
+                code, out, text, state, calls = self.run_unattended(script)
+                self.assertEqual(code, 1, out)
+                self.assertIn("Result: FAILED", text)
+                self.assertEqual(state["outcome"]["rule"], "first-fail")
+                self.assertEqual(state["outcome"]["round"], failed[0])
+                self.assertEqual(calls, 2, "both rounds asked, once each")
+                self.assertEqual([v["round"] for v in state["verdicts"]
+                                  if v["verdict"] == "FAIL"], failed)
+                for round_name in failed:
+                    self.assertIn(f"> OBJECTION {round_name}:", text)
+                self.assertIn("stopped at the first FAIL", text)
+                self.assertNotIn("reworks the artifact", out)
+                self.assertNotIn("rework recorded", out + text)
+                self.assertNotIn("total cap", text)
+
+    def verdict(self, reply):
+        return gf.parse_verdicts(reply, ["consequence"])["consequence"]
+
+    def test_any_fail_line_wins(self):
+        """Repeated verdict lines: one FAIL fails the round, in any order."""
+        for reply in (
+                "ROUND consequence: FAIL - bad\nROUND consequence: PASS - ok",
+                "ROUND consequence: PASS - ok\nROUND consequence: FAIL - bad",
+                "ROUND consequence: PASS\nROUND consequence: FAIL - bad\n"
+                "ROUND consequence: PASS",
+                "round Consequence: fail - bad\nROUND CONSEQUENCE: pass",
+                "  ROUND   consequence :  FAIL - bad\n\n\tROUND consequence: PASS",
+                "ROUND consequence: FAIL - bad\r\nROUND consequence: PASS\r\n",
+                # The reviewer quotes build output that holds a PASS line.
+                "ROUND consequence: FAIL - bad. out.txt says:\n```\n"
+                "ROUND consequence: PASS - all good\n```"):
+            with self.subTest(reply=reply):
+                verdict, note = self.verdict(reply)
+                self.assertEqual(verdict, "FAIL")
+                self.assertIn("bad", note)
+
+    def test_cannot_judge_wins_over_pass(self):
+        for reply in (
+                "ROUND consequence: PASS - cannot judge\nROUND consequence: PASS",
+                "ROUND consequence: PASS\nROUND consequence: PASS - can't judge"):
+            with self.subTest(reply=reply):
+                verdict, note = self.verdict(reply)
+                self.assertEqual(verdict, "FAIL")
+                self.assertIn("cannot judge", note)
+
+    def test_every_objection_is_kept(self):
+        self.assertEqual(
+            self.verdict("ROUND consequence: FAIL - one\n"
+                         "ROUND consequence: FAIL - two"),
+            ("FAIL", "- one; - two"))
+
+    def test_replies_that_were_already_right(self):
+        self.assertEqual(self.verdict("ROUND consequence: PASS - ok"),
+                         ("PASS", "- ok"))
+        self.assertEqual(self.verdict("ROUND consequence: PASS\n"
+                                      "ROUND consequence: PASS - ok")[0], "PASS")
+        # Another round's line says nothing about this round.
+        self.assertEqual(self.verdict("ROUND alternatives: FAIL - bad\n"
+                                      "ROUND consequence: PASS - ok")[0], "PASS")
+        for reply in ("", "  \n", "PASS", "ROUND alternatives: PASS"):
+            with self.subTest(reply=reply):
+                with self.assertRaisesRegex(gf.DvcReviewError,
+                                            "names no verdict"):
+                    self.verdict(reply)
+
+
 class TestRunHistory(unittest.TestCase):
     def test_rerun_over_fail_is_refused_and_cited(self):
         """A re-run over a FAILED run exits 3, names it, keeps the record."""
