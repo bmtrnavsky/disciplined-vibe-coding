@@ -206,7 +206,7 @@ class TestStopRules(unittest.TestCase):
             spec.write_text(spec.read_text(encoding="utf-8") + "\nExtra.\n",
                             encoding="utf-8")
             spec_lock.cmd_declare(str(work), ".pipeline/to-spec.md",
-                                  by="probe", why="mid-run amendment probe")
+                                  by="probe", reason="mid-run amendment probe")
             st2 = goldfish_state(work)
             self.assertEqual(st2["outcome"]["rule"], "same-round")
             self.assertNotIn(None, (st2["verdicts"][0]["spec_sha"],))
@@ -309,7 +309,7 @@ class TestFixESelfDeclare(unittest.TestCase):
             spec.write_text("# To-spec\n\nrung: probe, amended.\n",
                             encoding="utf-8")
             spec_lock.cmd_declare(str(work), ".pipeline/to-spec.md",
-                                  by="human", why="legitimate amendment")
+                                  by="human", reason="legitimate amendment")
             ok, why = dvc_gates.check_spec_stable(work, locked, ())
             self.assertTrue(ok, f"outside-Build declare must pass: {why}")
 

@@ -336,7 +336,7 @@ def check_spec_stable(workdir, locked_hash, build_window=()):
     """
     workdir = Path(workdir)
     try:
-        from spec_lock import sha256_file, read_lock, lock_path_for, _short
+        from spec_lock import sha256_file, read_lock, lock_path_for, _short_hash
     except ImportError:  # pragma: no cover - repo layout broken
         return False, "spec lock module unavailable"
     try:
@@ -344,13 +344,13 @@ def check_spec_stable(workdir, locked_hash, build_window=()):
     except OSError as exc:
         return False, f"spec unreadable ({exc})"
     if current == locked_hash:
-        return True, f"spec unchanged since Define (sha256:{_short(current)})"
+        return True, f"spec unchanged since Define (sha256:{_short_hash(current)})"
     try:
         lock = read_lock(lock_path_for(workdir))
     except (OSError, ValueError):
         return False, (f"spec drift: spec changed mid-run "
-                       f"(lock {_short(locked_hash)} != "
-                       f"current {_short(current)}) with no declaration")
+                       f"(lock {_short_hash(locked_hash)} != "
+                       f"current {_short_hash(current)}) with no declaration")
     decls = lock.get("declarations") or []
     if lock.get("sha256") == current and decls:
         # Build-window declarations are the builder declaring its own
@@ -370,8 +370,8 @@ def check_spec_stable(workdir, locked_hash, build_window=()):
         return True, (f"spec changed mid-run but declared by "
                       f"{last.get('by')}: {last.get('why')}")
     return False, (f"spec drift: spec changed mid-run "
-                   f"(lock {_short(locked_hash)} != current "
-                   f"{_short(current)}) with no declaration; "
+                   f"(lock {_short_hash(locked_hash)} != current "
+                   f"{_short_hash(current)}) with no declaration; "
                    f"declare it via `spec_lock.py declare --by NAME "
                    f"--why REASON`")
 
