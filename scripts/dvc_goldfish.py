@@ -763,6 +763,111 @@ def _spec_sha(workdir):
     return _sha256_hex(data)
 
 
+def _end_as_failed(workdir, state, rule, round_name, explanation):
+    """Save a FAIL outcome under `rule`, print the failure report."""
+    state["outcome"] = {"result": "FAIL", "rule": rule,
+                        "round": round_name, "run_id": state["run_id"],
+                        "failures_total": state["total_failures"]}
+    save_state(workdir, state)
+    print(format_failure(state, explanation, round_name), flush=True)
+    return state
+
+
+def _end_on_review_error(workdir, state, error, review_number):
+    """Fail closed: an unusable packet or provider fails the first round."""
+    round_name = ROUNDS[0]
+    round_tally = state["per_round"][round_name]
+    round_tally["attempts"] += 1
+    round_tally["fails_consec"] += 1
+    state["total_failures"] += 1
+    state["verdicts"].append({
+        "seq": review_number, "round": round_name, "verdict": "FAIL",
+        "spec_sha": _spec_sha(workdir),
+        "packet_hash": None,
+        "objections": [str(error)],
+        "elephant_response": "no rework possible; review error",
+        "round_fails_consec": round_tally["fails_consec"],
+    })
+    save_state(workdir, state)
+    return _end_as_failed(workdir, state, "review-error", round_name,
+                          f"review error: {error}")
+
+
+def _record_pass(workdir, state, call, round_name, review_number, spec_sha):
+    """A pass resets the round's consecutive-failure count."""
+    round_tally = state["per_round"][round_name]
+    round_tally["fails_consec"] = 0
+    state["verdicts"].append({
+        "seq": review_number, "round": round_name, "verdict": "PASS",
+        "spec_sha": spec_sha,
+        "packet_hash": call["packet_hash"],
+        "objections": [],
+        "elephant_response": None,
+    })
+    save_state(workdir, state)
+    stub_mark = " STUB" if call.get("stub") else ""
+    print(f"goldfish {round_name}: no objection{stub_mark} "
+          f"(attempt {round_tally['attempts']}, spec {_short_hash(spec_sha)}, "
+          f"packet {call['packet_hash'][:12]})", flush=True)
+
+
+def _record_objection(workdir, state, call, round_name, review_number,
+                      spec_sha, elephant_respond):
+    """Count the failure, hand the objection to the elephant, save both."""
+    round_tally = state["per_round"][round_name]
+    note = call["results"][round_name]["note"]
+    objection = (f"OBJECTION {round_name}: {note}"
+                 if note else f"OBJECTION {round_name}: no reason given.")
+    if call.get("stub"):
+        objection += " [STUB — canned verdict, no model consulted]"
+    print(objection, flush=True)
+    round_tally["fails_consec"] += 1
+    state["total_failures"] += 1
+    response = elephant_respond(round_name, [objection])
+    state["verdicts"].append({
+        "seq": review_number, "round": round_name, "verdict": "FAIL",
+        "spec_sha": spec_sha,
+        "packet_hash": call["packet_hash"],
+        "objections": [objection],
+        "elephant_response": response,
+        "round_fails_consec": round_tally["fails_consec"],
+    })
+    save_state(workdir, state)
+
+
+def _end_as_passed(workdir, state):
+    """Save the PASS outcome: every round of one iteration had no objection."""
+    state["outcome"] = {"result": "PASS", "run_id": state["run_id"],
+                        "rounds": list(ROUNDS),
+                        "failures_total": state["total_failures"]}
+    save_state(workdir, state)
+    stub_mark = " STUB — no model consulted" if state["stub"] else ""
+    print(f"goldfish loop: PASS{stub_mark} -- {len(ROUNDS)} rounds, "
+          f"{state['total_failures']} objection(s) answered, "
+          f"run {state['run_id']}", flush=True)
+    return state
+
+
+def _apply_stop_rules(workdir, state, first_failed_round):
+    """Return the final state if a stop rule fired, else None.
+
+    The same-round rule is checked before the total cap.
+    """
+    round_tally = state["per_round"][first_failed_round]
+    if round_tally["fails_consec"] >= SAME_ROUND_LIMIT:
+        return _end_as_failed(
+            workdir, state, "same-round", first_failed_round,
+            "same-round rule: "
+            f"'{first_failed_round}' failed twice, no third attempt")
+    if state["total_failures"] >= TOTAL_FAILURE_CAP:
+        return _end_as_failed(
+            workdir, state, "total-cap", first_failed_round,
+            "total failure cap: "
+            f"{state['total_failures']} failures "
+            f"(cap {TOTAL_FAILURE_CAP})")
+    return None
+
+
 def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
              test_mode=False):
     """Run rounds until no objection (PASS) or a stop rule fires (FAIL).
@@ -788,28 +893,8 @@ def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
                                  spec_at_define=spec_at_define,
                                  test_mode=test_mode, iteration=iteration)
         except DvcReviewError as exc:
-            review_number += 1
-            round_name = ROUNDS[0]
-            round_tally = state["per_round"][round_name]
-            round_tally["attempts"] += 1
-            round_tally["fails_consec"] += 1
-            state["total_failures"] += 1
-            state["verdicts"].append({
-                "seq": review_number, "round": round_name, "verdict": "FAIL",
-                "spec_sha": _spec_sha(workdir),
-                "packet_hash": None,
-                "objections": [str(exc)],
-                "elephant_response": "no rework possible; review error",
-                "round_fails_consec": round_tally["fails_consec"],
-            })
-            save_state(workdir, state)
-            state["outcome"] = {"result": "FAIL", "rule": "review-error",
-                                "round": round_name, "run_id": run_id,
-                                "failures_total": state["total_failures"]}
-            save_state(workdir, state)
-            print(format_failure(state, f"review error: {exc}", round_name),
-                  flush=True)
-            return state
+            return _end_on_review_error(workdir, state, exc,
+                                        review_number + 1)
         iteration += 1
         spec_sha = _spec_sha(workdir)
         if call.get("stub"):
@@ -820,71 +905,16 @@ def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
                          if call["results"][r]["verdict"] != "pass"]
         for round_name in ROUNDS:
             review_number += 1
-            round_tally = state["per_round"][round_name]
-            round_tally["attempts"] += 1
-            round_result = call["results"][round_name]
-            if round_result["verdict"] == "pass":
-                round_tally["fails_consec"] = 0
-                state["verdicts"].append({
-                    "seq": review_number, "round": round_name, "verdict": "PASS",
-                    "spec_sha": spec_sha,
-                    "packet_hash": call["packet_hash"],
-                    "objections": [],
-                    "elephant_response": None,
-                })
-                save_state(workdir, state)
-                stub_mark = " STUB" if call.get("stub") else ""
-                print(f"goldfish {round_name}: no objection{stub_mark} "
-                      f"(attempt {round_tally['attempts']}, spec {_short_hash(spec_sha)}, "
-                      f"packet {call['packet_hash'][:12]})", flush=True)
-                continue
-            objection = (f"OBJECTION {round_name}: {round_result['note']}"
-                         if round_result["note"] else f"OBJECTION {round_name}: no reason given.")
-            if call.get("stub"):
-                objection += " [STUB — canned verdict, no model consulted]"
-            print(objection, flush=True)
-            round_tally["fails_consec"] += 1
-            state["total_failures"] += 1
-            response = elephant_respond(round_name, [objection])
-            state["verdicts"].append({
-                "seq": review_number, "round": round_name, "verdict": "FAIL",
-                "spec_sha": spec_sha,
-                "packet_hash": call["packet_hash"],
-                "objections": [objection],
-                "elephant_response": response,
-                "round_fails_consec": round_tally["fails_consec"],
-            })
-            save_state(workdir, state)
+            state["per_round"][round_name]["attempts"] += 1
+            if call["results"][round_name]["verdict"] == "pass":
+                _record_pass(workdir, state, call, round_name, review_number,
+                             spec_sha)
+            else:
+                _record_objection(workdir, state, call, round_name,
+                                  review_number, spec_sha, elephant_respond)
         if not failed_rounds:
-            state["outcome"] = {"result": "PASS", "run_id": run_id,
-                                "rounds": list(ROUNDS),
-                                "failures_total": state["total_failures"]}
-            save_state(workdir, state)
-            stub_mark = " STUB — no model consulted" if state["stub"] else ""
-            print(f"goldfish loop: PASS{stub_mark} -- {len(ROUNDS)} rounds, "
-                  f"{state['total_failures']} objection(s) answered, "
-                  f"run {run_id}", flush=True)
-            return state
-        first_failed_round = failed_rounds[0]
-        round_tally = state["per_round"][first_failed_round]
-        if round_tally["fails_consec"] >= SAME_ROUND_LIMIT:
-            state["outcome"] = {"result": "FAIL", "rule": "same-round",
-                                "round": first_failed_round, "run_id": run_id,
-                                "failures_total": state["total_failures"]}
-            save_state(workdir, state)
-            print(format_failure(state, "same-round rule: "
-                                 f"'{first_failed_round}' failed twice, no third attempt",
-                                 first_failed_round), flush=True)
-            return state
-        if state["total_failures"] >= TOTAL_FAILURE_CAP:
-            state["outcome"] = {"result": "FAIL", "rule": "total-cap",
-                                "round": first_failed_round, "run_id": run_id,
-                                "failures_total": state["total_failures"]}
-            save_state(workdir, state)
-            print(format_failure(state, "total failure cap: "
-                                 f"{state['total_failures']} failures "
-                                 f"(cap {TOTAL_FAILURE_CAP})", first_failed_round),
-                  flush=True)
+            return _end_as_passed(workdir, state)
+        if _apply_stop_rules(workdir, state, failed_rounds[0]) is not None:
             return state
         print("elephant reworks the artifact; "
               "re-reviewing from the top", flush=True)
