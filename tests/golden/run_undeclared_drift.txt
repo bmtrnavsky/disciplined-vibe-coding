@@ -26,9 +26,9 @@ ADVISORY A3 intake interview: needs a human; the autonomous run records assumpti
 ADVISORY A4 overseer pre-step: advisory and fail-open by design; nudges, never blocks.
 ADVISORY A5 MONEY strong-review: needs a user plus a strong model; neither is in the run.
 ADVISORY A6 commit secret-scan: dvc_run performs no Commit stage; enforced where commits happen.
-GATE FAIL: G7 verify/spec-stable — spec drift: spec changed mid-run (lock <hex> != current <hex>) with no declaration; declare it via `spec_lock.py declare --by NAME --why REASON`. Stopping before run end.
-spec drift: spec drift: spec changed mid-run (lock <hex> != current <hex>) with no declaration; declare it via `spec_lock.py declare --by NAME --why REASON`
-STOP: undeclared spec drift; run ends here as FAILED.
+GATE FAIL: G7 verify/spec-stable — spec changed mid-run (lock <hex> != current <hex>) with no declaration; declare it via `spec_lock.py declare --by NAME --why REASON`. Stopping before run end.
+spec drift: spec changed mid-run (lock <hex> != current <hex>) with no declaration; declare it via `spec_lock.py declare --by NAME --why REASON`
+STOP: the spec changed with no legitimate declaration; run ends here as FAILED.
 report: <tmp>/work/.pipeline/run-report.md
 
 --- stderr
@@ -256,7 +256,7 @@ Nothing needed changing -- there were no objections.
 - G5 build/proof-green: PASS -- build command exit 0
 - G4 teardown/goldfish-pass: PASS -- goldfish loop PASS STUB — no model consulted, no standing objection
 - G6 verify/done-claim-mapped: PASS -- Define, Economy, Plan, Build and Teardown all recorded PASS; this Verify maps to them
-- G7 verify/spec-stable: FAIL -- spec drift: spec changed mid-run (lock <hex> != current <hex>) with no declaration; declare it via `spec_lock.py declare --by NAME --why REASON`
+- G7 verify/spec-stable: FAIL -- spec changed mid-run (lock <hex> != current <hex>) with no declaration; declare it via `spec_lock.py declare --by NAME --why REASON`
 
 Advisory (no machine check can evaluate these; they never block):
 
@@ -326,7 +326,7 @@ x
 - G5: PASS — build command exit 0
 - G4: PASS — goldfish loop PASS STUB — no model consulted, no standing objection
 - G6: PASS — Define, Economy, Plan, Build and Teardown all recorded PASS; this Verify maps to them
-- G7: FAIL — spec drift: spec changed mid-run (lock <hex> != current <hex>) with no declaration; declare it via `spec_lock.py declare --by NAME --why REASON`
+- G7: FAIL — spec changed mid-run (lock <hex> != current <hex>) with no declaration; declare it via `spec_lock.py declare --by NAME --why REASON`
 
 === work: build-log.txt
 $ "<python>" -c "open('.pipeline/to-spec.md','ab').write(b'x')"

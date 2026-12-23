@@ -721,7 +721,8 @@ def _verify_and_finish(workdir, run_record, declared_during_build, start_time):
         # G7 spec-stable: undeclared drift — e.g. a build that
         # rewrote the spec to "do nothing" — fails the run at Verify.
         # A Build-window self-declaration fails here too.
-        print("STOP: undeclared spec drift; run ends here as FAILED.",
+        print("STOP: the spec changed with no legitimate declaration; "
+              "run ends here as FAILED.",
               flush=True)
         return _stop_run(workdir, run_record, "FAILED",
                          "The run failed at Verify: the spec "

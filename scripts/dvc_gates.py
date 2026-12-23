@@ -348,7 +348,7 @@ def check_spec_stable(workdir, locked_hash, declared_during_build=()):
     try:
         lock = read_lock(lock_path_for(workdir))
     except (OSError, ValueError):
-        return False, (f"spec drift: spec changed mid-run "
+        return False, (f"spec changed mid-run "
                        f"(lock {_short_hash(locked_hash)} != "
                        f"current {_short_hash(current)}) with no declaration")
     declarations = lock.get("declarations") or []
@@ -370,7 +370,7 @@ def check_spec_stable(workdir, locked_hash, declared_during_build=()):
         last_declaration = declarations[-1]
         return True, (f"spec changed mid-run but declared by "
                       f"{last_declaration.get('by')}: {last_declaration.get('why')}")
-    return False, (f"spec drift: spec changed mid-run "
+    return False, (f"spec changed mid-run "
                    f"(lock {_short_hash(locked_hash)} != current "
                    f"{_short_hash(current)}) with no declaration; "
                    f"declare it via `spec_lock.py declare --by NAME "
