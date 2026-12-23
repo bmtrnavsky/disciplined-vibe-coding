@@ -295,19 +295,14 @@ def cmd_teardown_review(workdir, run_id, spec_at_define, test_mode=False):
     # round (SDDA-shaped). It runs AFTER Build, because a reviewer
     # that never sees what was built cannot review the build. That makes
     # it the post-build DRIFT review, not the doctrine's pre-build
-    # teardown (see the module docstring). Nothing here reworks the build
-    # between reviews, and the loop never touches the spec.
+    # teardown (see the module docstring). Nothing here can rework the
+    # build, so there is no elephant_respond: the first FAIL ends the run.
     # The packet uses the spec as locked at Define, never the
     # current file: a build that hollowed the spec gets judged against
     # the real one.
     print_stage_heading("Teardown")
 
-    def elephant_respond(round_name, objections):  # noqa: ARG001
-        """Return a fixed note. No rework is done; the next review reads the disk."""
-        return ("rework recorded as new build output on disk; "
-                "spec untouched")
-
-    state = dvc_goldfish.run_loop(workdir, elephant_respond, run_id,
+    state = dvc_goldfish.run_loop(workdir, None, run_id,
                                   spec_at_define=spec_at_define,
                                   test_mode=test_mode)
     return state

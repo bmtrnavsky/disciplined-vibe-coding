@@ -281,6 +281,10 @@ def _section_rounds(state):
                      "objection(s) answered."
                      + (" STUB — no model was consulted."
                         if state.get("stub") else ""))
+    elif outcome.get("rule") == "first-fail":
+        lines.append("- Ending: stopped at the first FAIL -- nothing is "
+                     "reworked in this run, so the reviewer was not asked "
+                     "again.")
     elif outcome.get("rule") == "same-round":
         lines.append(f"- Ending: stopped by the same-round rule -- "
                      f"'{outcome.get('round')}' failed "
