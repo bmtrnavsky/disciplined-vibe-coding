@@ -12,17 +12,17 @@ Contract (Brad's stop rules):
   files, ``tools`` empty. A round's reviewer never sees another round's
   verdict, so rounds cannot collude on a pass. It cannot amend anything,
   cannot run anything, and cannot approve: there is no approve verdict.
-  An empty objection list IS the pass. Only the absence of objection ends
-  the loop.
-- Objections return to the elephant as new work (rework the artifact,
-  never the spec); review then restarts from the top round, because
-  rework can break earlier passes and no human is around to judge the
-  blast radius.
+  A PASS verdict on every round is the only way the loop passes.
+- Objections go to the caller's `elephant_respond`, then review restarts
+  from the top round, because rework can break earlier passes. The
+  unattended runner (dvc_run.py) only records a response: it does not
+  rework anything, so the next review sees the files as they are then.
 
 Stop rules:
 
 1. Same-round rule (Brad's number: 2) -- two CONSECUTIVE failures on one
-   round stop the run. Consecutive, not cumulative: a pass resets the
+   round stop the run. Only the first round that failed in the latest pass
+   is tested; a later round that failed twice can end as total-cap. Consecutive, not cumulative: a pass resets the
    round, because fail-then-fix-then-break-again is regression, not
    guessing. (A cumulative reading would make rule 2 dead math: with 2
    rounds any 3rd failure must repeat a round, so a total cap could never
@@ -36,7 +36,8 @@ the objections verbatim, and what the elephant tried. No partial success,
 no spec loosening, no advance past Teardown.
 
 Count keying: failure counts live in
-``.pipeline/goldfish.json`` keyed (run_id -> round). The spec hash is
+``.pipeline/goldfish.json``, per round, for the one run named in it
+(each run starts the file afresh). The spec hash is
 recorded on every verdict for audit but NEVER used as a key, so a mid-run
 amendment + re-lock cannot reset the count.
 
@@ -618,7 +619,10 @@ def _request_hash(model: str, brief: str, packet_dir: Path,
 
 def parse_verdicts(text: str, rounds: list[str]) -> dict[str, tuple[str, str]]:
     """Map each requested round to (verdict, objection). Missing rounds, or
-    a round the reviewer cannot judge, fail closed."""
+    a round the reviewer cannot judge, fail closed.
+
+    Raises DvcReviewError if a requested round has no verdict line;
+    do_review_run records that as a FAIL for the round."""
     found: dict[str, tuple[str, str]] = {}
     for line in text.splitlines():
         match = ROUND_LINE_RE.match(line.strip())
@@ -910,8 +914,8 @@ def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
     Each iteration assembles a fresh packet from the workdir and makes one
     model call per round, so rounds never see each other's verdicts.
     ``elephant_respond``(round,
-    objections) reworks the artifact on disk (never the spec) and returns
-    a response text. Returns the state dict (outcome.result is PASS/FAIL).
+    objections) returns a response text. It may rework the files (never the
+    spec); this function does not require it to. Returns the state dict (outcome.result is PASS/FAIL).
     spec_at_define (bytes) freezes the spec entry at the Define version —
     the reviewer judges that, never the current file.
     test_mode (bool) comes from the explicit --test-mode CLI flag: only
@@ -951,6 +955,8 @@ def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
             return _end_as_passed(workdir, state)
         if _apply_stop_rules(workdir, state, failed_rounds[0]) is not None:
             return state
+        # The message says "reworks", but only elephant_respond could do that,
+        # and the unattended runner's version only records a response.
         print("elephant reworks the artifact; "
               "re-reviewing from the top", flush=True)
         # loop: fresh packet, fresh call; consecutive counts persist.

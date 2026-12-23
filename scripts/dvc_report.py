@@ -33,7 +33,7 @@ GOLDFISH_REL = ".pipeline/goldfish.json"
 PACKETS_REL = ".pipeline/packets"
 REVIEWS_REL = ".pipeline/reviews/goldfish"
 WAYFINDER_REL = ".pipeline/wayfinder.md"
-RUNS_REL = ".pipeline/runs.json"  # legacy workdir mirror (convenience copy)
+RUNS_REL = ".pipeline/runs.json"  # copy of the run history inside the workdir
 HISTORY_ENV = "DVC_HISTORY_DIR"  # tests point the outside store at a tmp dir
 
 
@@ -392,9 +392,8 @@ def load_history(workdir):
     """Every recorded run for this workdir, oldest first. Never raises.
 
     Authoritative store is the outside file: emptying the
-    workdir mirror cannot erase a FAIL. The workdir file is read only
-    when no outside store exists yet (pre-fix runs), so old FAILs still
-    refuse after the upgrade.
+    workdir mirror cannot erase a FAIL. The workdir file is read
+    when the outside file is missing or unreadable.
     """
     rows = _read_rows(history_path_for(workdir))
     if rows is not None:

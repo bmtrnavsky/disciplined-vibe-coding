@@ -1,12 +1,12 @@
 """DVC autonomous run entry point — Define through Verify, zero human input.
 
-One command takes a job description and drives the skeleton pipeline to
+One command takes a job description and drives the pipeline to
 completion without stopping: no password prompt, no approval step, no
 `input()` anywhere. The run ends by itself — it finishes (exit 0) or a
 failed build command stops it (exit 1). It never waits for a human.
 
 Order is Define → Plan → Build → Teardown(review) → Verify:
-the goldfish reviews the build output, not a plan. A reviewer that never
+the goldfish reviews the spec, plan and build output. A reviewer that never
 sees what was built cannot review the build. This pass is the post-build
 DRIFT review: the doctrine's pre-build teardown gate lives in
 interactive sessions (`scripts/dvc_stage.py check`), which this runner
@@ -60,9 +60,9 @@ Exit codes: 0 SUCCEEDED, 1 FAILED, 2 NOT BUILT, 3 REFUSED (the workdir
 holds a FAILED run; `--fresh` overrides), 4 NEEDS INPUT (a parked grill),
 5 OUT OF SCOPE (the spec's rung is above the runner's ceiling).
 
-Report: every exit — success, FAILED, or NOT BUILT — writes
-`.pipeline/run-report.md` via `dvc_report.py` and prints
-`report: <path>` as the last line, so Brad can find what happened
+Report: exits 0, 1, 2, 4 and 5 write `.pipeline/run-report.md` via
+`dvc_report.py` and print `report: <path>` as the last line (a refusal,
+exit 3, and a command-line usage error write none), so Brad can find what happened
 without having watched. A stopped run says FAILED or NOT BUILT in
 plain words, never "completed with notes".
 
@@ -292,18 +292,18 @@ def cmd_teardown_review(workdir, run_id, spec_at_define, test_mode=False):
     """
     # Goldfish: the reviewer assembles a hash-locked packet of
     # spec + plan + BUILD OUTPUT and reviews it with one model call per
-    # iteration (SDDA-shaped). It runs AFTER Build, because a reviewer
+    # round (SDDA-shaped). It runs AFTER Build, because a reviewer
     # that never sees what was built cannot review the build. That makes
     # it the post-build DRIFT review, not the doctrine's pre-build
-    # teardown (see the module docstring). Rework = new build output
-    # on disk; the loop never touches the spec.
+    # teardown (see the module docstring). Nothing here reworks the build
+    # between reviews, and the loop never touches the spec.
     # The packet uses the spec as locked at Define, never the
     # current file: a build that hollowed the spec gets judged against
     # the real one.
     print_stage_heading("Teardown")
 
     def elephant_respond(round_name, objections):  # noqa: ARG001
-        """Record only: the rework is whatever is on disk at the next review."""
+        """Return a fixed note. No rework is done; the next review reads the disk."""
         return ("rework recorded as new build output on disk; "
                 "spec untouched")
 
@@ -391,7 +391,7 @@ def cmd_build(workdir, build_cmd):
     print_stage_heading("Build")
     timeout = _build_timeout()
     if not build_cmd:
-        # NOT BUILT: the "skeleton" run built nothing, so it
+        # NOT BUILT: nothing was built, so the run
         # stops here. Returning a sentinel the gate refuses keeps the
         # "no builder in that path" case from ever reading as a pass.
         print("build: no --build command; NOT BUILT, stopping before "

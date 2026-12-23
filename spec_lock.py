@@ -6,7 +6,7 @@ Usage (run with the workdir as cwd):
     python spec_lock.py declare --by NAME --why TXT re-hash spec, append declaration
 
 Declared drift is visibility: `declare` re-hashes with who/when/why and
-the run passes (gate G7). Undeclared drift fails the run at Verify
+gate G7 passes it, unless it was declared while Build was running. Undeclared drift fails the run at Verify
 (gate G7 spec-stable in scripts/dvc_gates.py) — a build that rewrites
 the spec is caught there, never waved through. This module only
 records; the run enforces.
@@ -72,7 +72,7 @@ def cmd_lock(workdir, spec_rel):
     except ValueError as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)
         return 2
-    digest = sha256_file(spec_path)  # raises -> exit 2
+    digest = sha256_file(spec_path)  # a missing spec raises; not caught here
     lock = {
         "spec": spec_rel,
         "sha256": digest,
