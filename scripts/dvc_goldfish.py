@@ -766,12 +766,12 @@ def save_state(workdir, state):
     path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
 
 
-def format_failure(state, rule, round_name):
+def format_failure(state, explanation, round_name):
     """Failure report: the round, verbatim objections, elephant's tries."""
     fails = [verdict for verdict in state["verdicts"]
              if verdict["round"] == round_name and verdict["verdict"] == "FAIL"]
     lines = [
-        f"STOP: goldfish loop ends -- FAILURE ({rule}).",
+        f"STOP: goldfish loop ends -- FAILURE ({explanation}).",
         f"round that could not pass: {round_name}",
         f"run: {state['run_id']} "
         f"(failures total {state['total_failures']}, "
