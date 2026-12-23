@@ -1918,14 +1918,14 @@ class TestRefusalBranches(unittest.TestCase):
             self.assertEqual([r["run_id"] for r in rows], ["old", "new"])
             self.assertEqual(rows[1]["prev"], rows[0]["hash"])
             self.assertEqual(dvc_report.history_integrity(work), "ok")
-            self.assertEqual(dvc_report._section8_history([]), [
+            self.assertEqual(dvc_report._section_history([]), [
                 "## 8. Run history in this workdir", "",
                 "This is the first recorded run here."])
             record = dvc_report.new_record("j")
             record["locked_hash"] = "a" * 64
             self.put(work, ".pipeline/to-spec.md", "no rung\n")
             self.assertIn("  Rung: no rung sentence in the spec",
-                          dvc_report._section1(work, record))
+                          dvc_report._section_built(work, record))
             for bad in (work.parent / "x", work / ".." / "x"):
                 with self.assertRaisesRegex(OSError, "refusing write"):
                     dvc_report.safe_write_text(work, bad, "x")

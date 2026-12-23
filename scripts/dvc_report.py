@@ -69,11 +69,11 @@ def history_integrity(workdir):
     """
     path = history_path_for(workdir)
     try:
-        raw = path.read_text(encoding="utf-8")
+        history_text = path.read_text(encoding="utf-8")
     except OSError:
         return "legacy" if (Path(workdir) / RUNS_REL).is_file() else "empty"
     try:
-        rows = json.loads(raw)
+        rows = json.loads(history_text)
     except ValueError:
         return "tampered"
     if not isinstance(rows, list):
@@ -81,12 +81,12 @@ def history_integrity(workdir):
     if not rows:
         return "empty"
     prev = "genesis"
-    for e in rows:
-        if not isinstance(e, dict) or e.get("prev") != prev:
+    for entry in rows:
+        if not isinstance(entry, dict) or entry.get("prev") != prev:
             return "tampered"
-        if _entry_hash(e) != e.get("hash"):
+        if _entry_hash(entry) != entry.get("hash"):
             return "tampered"
-        prev = e["hash"]
+        prev = entry["hash"]
     return "ok"
 
 
@@ -109,10 +109,10 @@ def _one_line(text):
     return " ".join(str(text).split())
 
 
-def new_record(job):
+def new_record(job_description):
     """Blank run record; dvc_run fills it in as stages complete."""
     return {
-        "job": job,
+        "job": job_description,
         "run_id": None,
         "t0": time.time(),
         "elapsed_s": None,
@@ -126,11 +126,11 @@ def new_record(job):
     }
 
 
-def _short(h):
-    return (h or "?")[:12]
+def _short_hash(full_hash):
+    return (full_hash or "?")[:12]
 
 
-def _sha_file(path):
+def _file_sha256(path):
     digest = hashlib.sha256()
     with open(path, "rb") as fh:
         for chunk in iter(lambda: fh.read(65536), b""):
@@ -139,15 +139,15 @@ def _sha_file(path):
 
 
 def _rung_line(spec_text):
-    for ln in spec_text.splitlines():
-        if ln.strip().lower().startswith("rung:"):
-            return ln.strip()
+    for line in spec_text.splitlines():
+        if line.strip().lower().startswith("rung:"):
+            return line.strip()
     return ""
 
 
-def _section1(workdir, rec):
+def _section_built(workdir, run_record):
     lines = ["## 1. What was built", ""]
-    lines.append(f"- Job: {_one_line(rec['job'])}")
+    lines.append(f"- Job: {_one_line(run_record['job'])}")
     spec = workdir / SPEC_REL
     try:
         spec_text = spec.read_text(encoding="utf-8")
@@ -157,7 +157,7 @@ def _section1(workdir, rec):
     if spec_text:
         rung = _rung_line(spec_text)
         lines.append("- Spec: " + SPEC_REL +
-                     f" (locked sha256:{_short(rec['locked_hash'])})")
+                     f" (locked sha256:{_short_hash(run_record['locked_hash'])})")
         lines.append(f"  Rung: {rung}" if rung else
                      "  Rung: no rung sentence in the spec")
     plans = sorted((workdir / PLANS_REL).glob("*.md"))
@@ -166,20 +166,20 @@ def _section1(workdir, rec):
                      f" in {PLANS_REL}/")
     else:
         lines.append("- Plan: none written (the run stopped before Plan)")
-    if rec["build_rc"] is None:
+    if run_record["build_rc"] is None:
         lines.append("- Build: never ran")
-    elif rec["build_rc"] == "not-built":
+    elif run_record["build_rc"] == "not-built":
         lines.append("- Build: NOT BUILT -- no --build command given; "
                      "nothing executed, the goldfish never ran")
-    elif rec["build_rc"] == "timeout":
-        lines.append(f"- Build: `{_one_line(rec['build_cmd'])}` TIMED OUT and was "
+    elif run_record["build_rc"] == "timeout":
+        lines.append(f"- Build: `{_one_line(run_record['build_cmd'])}` TIMED OUT and was "
                      f"killed (DVC_BUILD_TIMEOUT)")
-    elif not rec["build_cmd"]:
+    elif not run_record["build_cmd"]:
         lines.append("- Build: no --build command (skeleton); "
                      "nothing executed")
     else:
-        lines.append(f"- Build: `{_one_line(rec['build_cmd'])}` "
-                     f"exited {rec['build_rc']}")
+        lines.append(f"- Build: `{_one_line(run_record['build_cmd'])}` "
+                     f"exited {run_record['build_rc']}")
     made = [p for p in (SPEC_REL, LOCK_REL, GOLDFISH_REL,
                         WAYFINDER_REL)
             if (workdir / p).is_file()]
@@ -199,7 +199,7 @@ def _fail_verdicts(state):
             if v.get("verdict") == "FAIL"]
 
 
-def _section2(state):
+def _section_objections(state):
     lines = ["## 2. What the goldfish objected to", ""]
     if state is None:
         lines.append("Teardown never ran, so the goldfish reviewed nothing.")
@@ -214,22 +214,22 @@ def _section2(state):
                      f"{len(state.get('rounds', []))} round(s) "
                      "and raised no objection.")
         return lines
-    for rnd in state.get("rounds", []):
-        vs = [v for v in fails if v.get("round") == rnd]
-        if not vs:
+    for round_name in state.get("rounds", []):
+        round_failures = [verdict for verdict in fails if verdict.get("round") == round_name]
+        if not round_failures:
             continue
-        n = sum(len(v.get("objections", [])) for v in vs)
-        lines.append(f"### Round '{rnd}' -- {n} objection(s)")
+        objection_count = sum(len(verdict.get("objections", [])) for verdict in round_failures)
+        lines.append(f"### Round '{round_name}' -- {objection_count} objection(s)")
         lines.append("")
-        for v in vs:
-            for ob in v.get("objections", []):
-                lines.append(f"- Review #{v.get('seq')}, quoted verbatim:")
-                lines.append(f"  > {ob}")
+        for verdict in round_failures:
+            for objection in verdict.get("objections", []):
+                lines.append(f"- Review #{verdict.get('seq')}, quoted verbatim:")
+                lines.append(f"  > {objection}")
         lines.append("")
     return lines
 
 
-def _section3(state):
+def _section_responses(state):
     lines = ["## 3. What changed in response", ""]
     if state is None:
         lines.append("Teardown never ran, so nothing changed.")
@@ -239,20 +239,20 @@ def _section3(state):
         lines.append("Nothing needed changing -- there were no objections.")
         return lines
     seen = {}
-    for v in fails:
-        seen.setdefault(v.get("round"), []).append(v)
-    for rnd, vs in seen.items():
-        for i, v in enumerate(vs, 1):
-            lines.append(f"- After '{rnd}' failure {i} of {len(vs)} "
-                         f"(review #{v.get('seq')}): "
-                         f"{v.get('elephant_response')
+    for verdict in fails:
+        seen.setdefault(verdict.get("round"), []).append(verdict)
+    for round_name, round_failures in seen.items():
+        for i, verdict in enumerate(round_failures, 1):
+            lines.append(f"- After '{round_name}' failure {i} of {len(round_failures)} "
+                         f"(review #{verdict.get('seq')}): "
+                         f"{verdict.get('elephant_response')
                               or 'no response recorded'}")
     lines.append("- The spec itself was never touched to force a pass "
                  "(the loop forbids it).")
     return lines
 
 
-def _section4(state):
+def _section_rounds(state):
     lines = ["## 4. How many rounds it took", ""]
     if state is None:
         lines.append("No rounds ran -- the run stopped before Teardown.")
@@ -261,123 +261,123 @@ def _section4(state):
     verdicts = state.get("verdicts", [])
     passes = sum(1 for v in verdicts if v.get("verdict") == "PASS")
     fails = sum(1 for v in verdicts if v.get("verdict") == "FAIL")
-    per = ", ".join(
+    reviews_per_round = ", ".join(
         f"'{r}': {state.get('per_round', {}).get(r, {}).get('attempts', '?')}"
         " review(s)" for r in rounds)
     lines.append(f"- Rounds: {', '.join(rounds)} ({len(rounds)} rounds).")
     lines.append(f"- Reviews: {len(verdicts)} total "
-                 f"({passes} pass(es), {fails} failure(s); {per}).")
-    out = state.get("outcome") or {}
-    if out.get("result") == "PASS":
+                 f"({passes} pass(es), {fails} failure(s); {reviews_per_round}).")
+    outcome = state.get("outcome") or {}
+    if outcome.get("result") == "PASS":
         lines.append(f"- Ending: success -- all rounds passed after "
-                     f"{out.get('failures_total', fails)} "
+                     f"{outcome.get('failures_total', fails)} "
                      "objection(s) answered."
                      + (" STUB — no model was consulted."
                         if state.get("stub") else ""))
-    elif out.get("rule") == "same-round":
+    elif outcome.get("rule") == "same-round":
         lines.append(f"- Ending: stopped by the same-round rule -- "
-                     f"'{out.get('round')}' failed "
+                     f"'{outcome.get('round')}' failed "
                      f"{state.get('same_round_limit', 2)} times in a row, "
                      "no third attempt.")
-    elif out.get("rule") == "review-error":
+    elif outcome.get("rule") == "review-error":
         lines.append("- Ending: stopped by a review error -- the packet or "
                      "provider was unusable, so the round could not pass "
                      "(fail closed, never a silent pass).")
     else:
         lines.append("- Ending: stopped by the total cap -- "
-                     f"{out.get('failures_total', fails)} failures "
+                     f"{outcome.get('failures_total', fails)} failures "
                      f"(cap {state.get('total_failure_cap', '?')}).")
     return lines
 
 
-def _section5(rec):
+def _section_gates(run_record):
     lines = ["## 5. Gates", ""]
-    ran = {g["id"] for g in rec["gates"]}
-    for g in rec["gates"]:
-        lines.append(f"- {g['id']} {g['name']}: "
-                     f"{g['outcome']} -- {g['reason']}")
-    for gid in GATE_ORDER:
-        if gid not in ran:
-            lines.append(f"- {gid}: never ran -- the run stopped before it")
+    ran = {gate["id"] for gate in run_record["gates"]}
+    for gate in run_record["gates"]:
+        lines.append(f"- {gate['id']} {gate['name']}: "
+                     f"{gate['outcome']} -- {gate['reason']}")
+    for gate_id in GATE_ORDER:
+        if gate_id not in ran:
+            lines.append(f"- {gate_id}: never ran -- the run stopped before it")
     lines.append("")
     lines.append("Advisory (no machine check can evaluate these; "
                  "they never block):")
     lines.append("")
-    for aid, name, why in rec["advisories"]:
-        lines.append(f"- {aid} {name}: ADVISORY -- {why}")
+    for advisory_id, name, reason in run_record["advisories"]:
+        lines.append(f"- {advisory_id} {name}: ADVISORY -- {reason}")
     return lines
 
 
-def _section6(workdir, rec):
+def _section_spec_drift(workdir, run_record):
     lines = ["## 6. Did the spec move", ""]
     try:
-        current = _sha_file(workdir / SPEC_REL)
+        current = _file_sha256(workdir / SPEC_REL)
     except OSError as exc:
         lines.append(f"- The spec is unreadable now ({exc}); "
-                     f"lock was sha256:{_short(rec['locked_hash'])}.")
+                     f"lock was sha256:{_short_hash(run_record['locked_hash'])}.")
         return lines
-    lines.append(f"- Lock at Define: sha256:{_short(rec['locked_hash'])}; "
-                 f"now: sha256:{_short(current)}.")
+    lines.append(f"- Lock at Define: sha256:{_short_hash(run_record['locked_hash'])}; "
+                 f"now: sha256:{_short_hash(current)}.")
     try:
-        raw = (workdir / LOCK_REL).read_text(encoding="utf-8")
-        decls = json.loads(raw).get("declarations", [])
+        lock_text = (workdir / LOCK_REL).read_text(encoding="utf-8")
+        declarations = json.loads(lock_text).get("declarations", [])
     except (OSError, ValueError):
-        decls = None
-    if decls is None:
+        declarations = None
+    if declarations is None:
         lines.append("- The lock is missing or unreadable; "
                      "no declarations could be read.")
         return lines
-    if current != rec["locked_hash"]:
+    if current != run_record["locked_hash"]:
         lines.append("- The spec moved mid-run.")
     else:
         lines.append("- The spec did not move during the run.")
-    if not decls:
+    if not declarations:
         lines.append("- Declarations: none recorded in the lock.")
-        if current != rec["locked_hash"]:
+        if current != run_record["locked_hash"]:
             lines.append("- It moved without a declaration -- "
                          "no by/why was recorded.")
     else:
-        lines.append(f"- Declarations: {len(decls)} recorded:")
-        for d in decls:
+        lines.append(f"- Declarations: {len(declarations)} recorded:")
+        for declaration in declarations:
             when = time.strftime("%Y-%m-%d %H:%M",
-                                 time.localtime(d.get("at", 0)))
-            lines.append(f"  - {when} by {d.get('by')}: {d.get('why')} "
-                         f"(sha256:{_short(d.get('old'))} -> "
-                         f"sha256:{_short(d.get('new'))})")
+                                 time.localtime(declaration.get("at", 0)))
+            lines.append(f"  - {when} by {declaration.get('by')}: {declaration.get('why')} "
+                         f"(sha256:{_short_hash(declaration.get('old'))} -> "
+                         f"sha256:{_short_hash(declaration.get('new'))})")
     return lines
 
 
-def render(workdir, rec):
+def render(workdir, run_record):
     """Full report text for a finished or stopped run."""
     workdir = Path(workdir)
-    res = rec["stop"]["result"]
-    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(rec["t0"]))
-    el = rec.get("elapsed_s") or 0.0
-    head = [f"# Run report -- {_one_line(rec['job'])}", "",
-            f"Result: {res}",
-            rec["stop"]["sentence"]]
-    if isinstance(rec.get("goldfish_state"), dict) and \
-            rec["goldfish_state"].get("stub"):
+    run_result = run_record["stop"]["result"]
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(run_record["t0"]))
+    elapsed_seconds = run_record.get("elapsed_s") or 0.0
+    head = [f"# Run report -- {_one_line(run_record['job'])}", "",
+            f"Result: {run_result}",
+            run_record["stop"]["sentence"]]
+    if isinstance(run_record.get("goldfish_state"), dict) and \
+            run_record["goldfish_state"].get("stub"):
         head.append("STUB — Teardown review used canned verdicts; "
                     "no model was consulted.")
     head += ["",
-             f"Run: {rec['run_id'] or 'never started'} - {when} - "
-             f"took {el:.1f}s - workdir {workdir}",
+             f"Run: {run_record['run_id'] or 'never started'} - {when} - "
+             f"took {elapsed_seconds:.1f}s - workdir {workdir}",
              ""]
     parts = [head,
-             _section1(workdir, rec), [""],
-             _section2(rec["goldfish_state"]), [""],
-             _section3(rec["goldfish_state"]), [""],
-             _section4(rec["goldfish_state"]), [""],
-             _section5(rec), [""],
-             _section6(workdir, rec), [""],
-             ["## 7. Why it stopped", "", rec["stop"]["sentence"], ""],
+             _section_built(workdir, run_record), [""],
+             _section_objections(run_record["goldfish_state"]), [""],
+             _section_responses(run_record["goldfish_state"]), [""],
+             _section_rounds(run_record["goldfish_state"]), [""],
+             _section_gates(run_record), [""],
+             _section_spec_drift(workdir, run_record), [""],
+             ["## 7. Why it stopped", "", run_record["stop"]["sentence"], ""],
              [""],
-             _section8_history(rec.get("history") or [], workdir), [""]]
-    out = []
-    for p in parts:
-        out.extend(p)
-    return "\n".join(out).rstrip() + "\n"
+             _section_history(run_record.get("history") or [], workdir), [""]]
+    report_lines = []
+    for part in parts:
+        report_lines.extend(part)
+    return "\n".join(report_lines).rstrip() + "\n"
 
 
 def load_history(workdir):
@@ -402,55 +402,55 @@ def _safe_target(workdir, target):
     refuses hardlinks on the target file, and checks resolved containment
     within Path(workdir).resolve(). Raises OSError on any violation.
     """
-    workdir_p = Path(workdir)
-    root = workdir_p.resolve()
-    target_p = Path(target)
+    workdir_path = Path(workdir)
+    root = workdir_path.resolve()
+    target_path = Path(target)
     try:
-        rel = target_p.relative_to(workdir_p)
+        rel = target_path.relative_to(workdir_path)
     except ValueError:
         try:
-            rel = target_p.relative_to(root)
+            rel = target_path.relative_to(root)
         except ValueError:
             raise OSError(
-                f"refusing write outside workdir: {target_p}") from None
+                f"refusing write outside workdir: {target_path}") from None
     if any(part == ".." for part in rel.parts):
-        raise OSError(f"refusing write with '..' component: {target_p}")
-    cur = root
+        raise OSError(f"refusing write with '..' component: {target_path}")
+    current_path = root
     for part in rel.parts:
-        cur = cur / part
+        current_path = current_path / part
         try:
-            st = os.lstat(cur)
+            file_stat = os.lstat(current_path)
         except FileNotFoundError:
             continue
-        if stat.S_ISLNK(st.st_mode):
-            raise OSError(f"refusing write through symlink: {cur}")
-        if (cur == root / rel and not stat.S_ISDIR(st.st_mode)
-                and st.st_nlink > 1):
+        if stat.S_ISLNK(file_stat.st_mode):
+            raise OSError(f"refusing write through symlink: {current_path}")
+        if (current_path == root / rel and not stat.S_ISDIR(file_stat.st_mode)
+                and file_stat.st_nlink > 1):
             raise OSError(
-                f"refusing write through hardlink ({st.st_nlink} links): "
-                f"{cur}")
-        resolved_cur = cur.resolve()
-        if resolved_cur != root and root not in resolved_cur.parents:
+                f"refusing write through hardlink ({file_stat.st_nlink} links): "
+                f"{current_path}")
+        resolved_current_path = current_path.resolve()
+        if resolved_current_path != root and root not in resolved_current_path.parents:
             raise OSError(
-                f"refusing write resolving outside workdir: {cur}")
-    resolved = cur.resolve()
+                f"refusing write resolving outside workdir: {current_path}")
+    resolved = current_path.resolve()
     if resolved == root or root not in resolved.parents:
-        raise OSError(f"refusing write resolving outside workdir: {target_p}")
-    return cur
+        raise OSError(f"refusing write resolving outside workdir: {target_path}")
+    return current_path
 
 
 def safe_write_bytes(workdir, target, data: bytes) -> Path:
     """Write bytes inside workdir without following symlinks or escaping."""
-    cur = _safe_target(workdir, target)
-    cur.parent.mkdir(parents=True, exist_ok=True)
-    cur = _safe_target(workdir, cur)
+    current_path = _safe_target(workdir, target)
+    current_path.parent.mkdir(parents=True, exist_ok=True)
+    current_path = _safe_target(workdir, current_path)
     flags = (os.O_WRONLY | os.O_CREAT | os.O_TRUNC
              | getattr(os, "O_NOFOLLOW", 0)
              | getattr(os, "O_BINARY", 0))
-    fd = os.open(os.fspath(cur), flags, 0o644)
+    fd = os.open(os.fspath(current_path), flags, 0o644)
     with os.fdopen(fd, "wb") as fh:
         fh.write(data)
-    return cur
+    return current_path
 
 
 def safe_write_text(workdir, target, text: str, encoding="utf-8") -> Path:
@@ -489,7 +489,7 @@ def refusal_text(prior):
             "Re-run with --fresh to start a new run that cites this one.")
 
 
-def _section8_history(entries, workdir=None):
+def _section_history(entries, workdir=None):
     lines = ["## 8. Run history in this workdir", ""]
     if workdir is not None:
         lines.append(f"- History file: {history_path_for(workdir)} "
@@ -500,11 +500,11 @@ def _section8_history(entries, workdir=None):
         lines.append("This is the first recorded run here.")
         return lines
     lines.append(f"- Runs recorded: {len(entries)} (oldest first).")
-    for e in entries:
-        lines.append(f"- {e.get('run_id')}: {e.get('outcome')} -- "
-                     f"{_one_line(e.get('job'))} "
-                     f"({e.get('rounds', '?')} rounds, rule {e.get('rule')}, "
-                     f"{e.get('when', '?')})")
+    for entry in entries:
+        lines.append(f"- {entry.get('run_id')}: {entry.get('outcome')} -- "
+                     f"{_one_line(entry.get('job'))} "
+                     f"({entry.get('rounds', '?')} rounds, rule {entry.get('rule')}, "
+                     f"{entry.get('when', '?')})")
     return lines
 
 
@@ -524,54 +524,54 @@ def append_history(workdir, entry):
     # verify are left untouched — history_integrity reports them tampered.
     chained = []
     prev = "genesis"
-    for e in rows:
-        e = dict(e)
-        if "hash" not in e and "prev" not in e:
-            e["prev"] = prev
-            e["hash"] = _entry_hash(e)
-        chained.append(e)
-        prev = e.get("hash") or prev
+    for row in rows:
+        row = dict(row)
+        if "hash" not in row and "prev" not in row:
+            row["prev"] = prev
+            row["hash"] = _entry_hash(row)
+        chained.append(row)
+        prev = row.get("hash") or prev
     rows = chained
     entry = dict(entry)
     entry["prev"] = prev
     entry["hash"] = _entry_hash(entry)
     rows = rows + [entry]
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    temp_path = path.with_name(path.name + ".tmp")
+    temp_path.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
+    os.replace(temp_path, path)
     mirror = Path(workdir) / RUNS_REL
     safe_write_text(workdir, mirror, json.dumps(rows, indent=2) + "\n")
     return rows
 
 
-def history_entry(rec):
+def history_entry(run_record):
     """One readable line of history from a finished run record."""
-    state = rec.get("goldfish_state") or {}
-    out = (state.get("outcome") or {}) if isinstance(state, dict) else {}
+    state = run_record.get("goldfish_state") or {}
+    outcome = (state.get("outcome") or {}) if isinstance(state, dict) else {}
     if isinstance(state, dict) and state.get("rounds"):
         rounds = len(state["rounds"])
     else:
         rounds = 0
     return {
-        "run_id": rec.get("run_id") or "never started",
-        "job": rec.get("job"),
-        "outcome": rec["stop"]["result"],
-        "rule": out.get("rule", "-"),
+        "run_id": run_record.get("run_id") or "never started",
+        "job": run_record.get("job"),
+        "outcome": run_record["stop"]["result"],
+        "rule": outcome.get("rule", "-"),
         "rounds": rounds,
-        "when": time.strftime("%Y-%m-%d %H:%M", time.localtime(rec["t0"])),
+        "when": time.strftime("%Y-%m-%d %H:%M", time.localtime(run_record["t0"])),
     }
 
 
-def write_report(workdir, rec):
+def write_report(workdir, run_record):
     """Render the report, write it under the workdir, return its path."""
     workdir = Path(workdir)
-    rec["elapsed_s"] = time.time() - rec["t0"]
+    run_record["elapsed_s"] = time.time() - run_record["t0"]
     # The report carries the history including this run, so a re-run can
     # never overwrite the past — it cites it. Refusals never reach here.
-    entries = load_history(workdir) + [history_entry(rec)]
-    rec["history"] = entries
+    entries = load_history(workdir) + [history_entry(run_record)]
+    run_record["history"] = entries
     path = workdir / REPORT_REL
-    safe_write_text(workdir, path, render(workdir, rec))
-    append_history(workdir, history_entry(rec))
+    safe_write_text(workdir, path, render(workdir, run_record))
+    append_history(workdir, history_entry(run_record))
     return path
