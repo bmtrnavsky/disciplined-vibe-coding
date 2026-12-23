@@ -103,23 +103,23 @@ ROUND_STATUS_RE = re.compile(r"^status:[ \t]*([A-Za-z-]+)[ \t]*$",
                              re.MULTILINE | re.IGNORECASE)
 
 
-def _slug(job):
-    keep = "".join(c.lower() if c.isalnum() else "-" for c in job)[:30]
+def _slug(job_description):
+    keep = "".join(c.lower() if c.isalnum() else "-" for c in job_description)[:30]
     return "-".join(filter(None, keep.split("-"))) or "job"
 
 
-def stage(name):
+def print_stage_heading(name):
     print(f"[{name}]", flush=True)
 
 
-def finish(workdir, rec, code):
+def finish(workdir, run_record, exit_code):
     """Write the run report and print its path; the run's last line."""
-    path = dvc_report.write_report(workdir, rec)
+    path = dvc_report.write_report(workdir, run_record)
     print(f"report: {path}", flush=True)
-    return code
+    return exit_code
 
 
-def _round_files(workdir, job=None):
+def _round_files(workdir, job_description=None):
     """Round files the grill left for this job, sorted by name.
 
     A run reads only its own rounds (`<slug>-round-*.md`); job=None
@@ -129,7 +129,8 @@ def _round_files(workdir, job=None):
     grill = workdir / GRILL_REL
     if not grill.is_dir():
         return []
-    pattern = f"{_slug(job)}-round-*.md" if job is not None else "*-round-*.md"
+    pattern = (f"{_slug(job_description)}-round-*.md"
+               if job_description is not None else "*-round-*.md")
     return sorted(grill.glob(pattern), key=lambda p: p.name)
 
 
@@ -164,7 +165,7 @@ def _spec_is_grilled(spec):
     return bool(GRILL_MARK_RE.search(text))
 
 
-def grill_parked(workdir, job):
+def grill_parked(workdir, job_description):
     """None, or one line naming why a parked round stops this run.
 
     The runner has no LLM in Define, so it cannot interview. It does
@@ -173,19 +174,19 @@ def grill_parked(workdir, job):
     is unfinished. Rounds filed under another job's slug are noted and
     ignored.
     """
-    rounds = _round_files(workdir, job)
+    rounds = _round_files(workdir, job_description)
     if not rounds:
         others = _round_files(workdir)
         if others:
             print("note: grill rounds for other jobs ignored: "
-                  + ", ".join(p.name for p in others), flush=True)
+                  + ", ".join(round_path.name for round_path in others), flush=True)
         return None
-    open_rounds = [p for p in rounds if not _round_is_answered(p)]
+    open_rounds = [round_path for round_path in rounds if not _round_is_answered(round_path)]
     if open_rounds:
         names = []
-        for p in open_rounds:
-            rel = p.relative_to(workdir).as_posix()
-            count = len(_round_statuses(p))
+        for round_path in open_rounds:
+            rel = round_path.relative_to(workdir).as_posix()
+            count = len(_round_statuses(round_path))
             names.append(f"{rel}: {count} status lines, expected one"
                          if count > 1 else rel)
         return (f"grill round(s) still open: {', '.join(names)}; answer them "
@@ -198,19 +199,19 @@ def grill_parked(workdir, job):
     return None
 
 
-def cmd_define(workdir, job, overwrite_grilled=False):
-    stage("Define")
+def cmd_define(workdir, job_description, should_overwrite_grilled=False):
+    print_stage_heading("Define")
     spec_rel = DEFAULT_SPEC
     spec = workdir / spec_rel
     spec.parent.mkdir(parents=True, exist_ok=True)
-    grilled = _spec_is_grilled(spec)
-    if grilled and not overwrite_grilled:
+    spec_is_grilled = _spec_is_grilled(spec)
+    if spec_is_grilled and not should_overwrite_grilled:
         # The grilled spec is loaded and locked, not replaced: the gates then
         # grade it as the run's spec (a job it does not record still fails G1).
         print("spec: grilled spec loaded, not overwritten (grilled-by line "
               "found); pass --overwrite-grilled-spec to replace it", flush=True)
     else:
-        if grilled:
+        if spec_is_grilled:
             # The flag is the only way in, and the bypass is logged (an
             # unlogged bypass is a pipeline defect).
             dvc_stage.log(workdir, "Define", "G1", "BYPASS",
@@ -219,24 +220,24 @@ def cmd_define(workdir, job, overwrite_grilled=False):
             print("spec: BYPASS — operator flag replaced a grilled spec; "
                   "logged in .pipeline/stages.jsonl", flush=True)
         spec.write_text(
-            f"# To-spec (micro)\n\nJob: {' '.join(job.split())}\n\n"
+            f"# To-spec (micro)\n\nJob: {' '.join(job_description.split())}\n\n"
             "rung: micro-spec, reversible single-file change inside the workdir.\n"
             "Assumptions: defaults taken, no questions asked (autonomous run).\n"
             f"generated-by: dvc_run.py {int(time.time())}\n",
             encoding="utf-8",
         )
-    rc = spec_lock.cmd_lock(str(workdir), spec_rel)
-    if rc != 0:
+    lock_exit_code = spec_lock.cmd_lock(str(workdir), spec_rel)
+    if lock_exit_code != 0:
         print("Define FAILED: could not hash spec; stopping.", flush=True)
         return None
     return spec_lock.sha256_file(spec)
 
 
-def cmd_plan(workdir, job):
-    stage("Plan")
+def cmd_plan(workdir, job_description):
+    print_stage_heading("Plan")
     plans = workdir / ".pipeline" / "plans"
     plans.mkdir(parents=True, exist_ok=True)
-    plan = plans / f"01-{_slug(job)}.md"
+    plan = plans / f"01-{_slug(job_description)}.md"
     plan.write_text(
         "# Plan (micro: 3 bullets)\n\n"
         "- Build exactly the to-spec, nothing more.\n"
@@ -247,7 +248,7 @@ def cmd_plan(workdir, job):
     print(f"plan: {plan.relative_to(workdir).as_posix()}", flush=True)
 
 
-def _lock_decl_keys(workdir):
+def _declaration_keys(workdir):
     """Declaration identities recorded before the Build window.
 
     G7 treats any declaration NOT in this pre-Build set as added during
@@ -259,11 +260,11 @@ def _lock_decl_keys(workdir):
         lock = spec_lock.read_lock(spec_lock.lock_path_for(workdir))
     except Exception:
         return ()
-    decls = lock.get("declarations") or []
+    declarations = lock.get("declarations") or []
     keys = []
-    for d in decls:
-        if isinstance(d, dict):
-            keys.append((d.get("old"), d.get("new")))
+    for declaration in declarations:
+        if isinstance(declaration, dict):
+            keys.append((declaration.get("old"), declaration.get("new")))
         else:
             keys.append((None, None))
     return tuple(keys)
@@ -277,7 +278,7 @@ def _define_spec_bytes(workdir):
         return None
 
 
-def cmd_teardown_review(workdir, run_id, define_spec, test_mode=False):
+def cmd_teardown_review(workdir, run_id, spec_at_define, test_mode=False):
     # Goldfish (fix A): the reviewer assembles a hash-locked packet of
     # spec + plan + BUILD OUTPUT and reviews it with one model call per
     # iteration (SDDA-shaped). It runs AFTER Build, because a reviewer
@@ -288,31 +289,31 @@ def cmd_teardown_review(workdir, run_id, define_spec, test_mode=False):
     # The packet uses the spec as locked at Define (fix E), never the
     # current file: a build that hollowed the spec gets judged against
     # the real one.
-    stage("Teardown")
+    print_stage_heading("Teardown")
 
     def elephant_respond(round_name, objections):  # noqa: ARG001
         return ("rework recorded as new build output on disk; "
                 "spec untouched")
 
     state = dvc_goldfish.run_loop(workdir, elephant_respond, run_id,
-                                  spec_at_define=define_spec,
+                                  spec_at_define=spec_at_define,
                                   test_mode=test_mode)
     return state
 
 
-def gate_or_stop(workdir, rec, gate_id, name, ok, reason, next_stage,
-                 record=True):
+def gate_or_stop(workdir, run_record, gate_id, name, gate_passed, reason, next_stage,
+                 should_record=True):
     """Evaluate one gate: pass records PASS, fail records FAIL and stops.
 
     record=False prints the line without touching the report record --
     for Verify's own mapping line, which main() already recorded.
     """
-    if record:
-        rec["gates"].append({"id": gate_id, "name": name,
-                            "outcome": "PASS" if ok else "FAIL",
-                            "reason": reason})
-    dvc_gates.wayfinder_append(workdir, gate_id, "PASS" if ok else "FAIL", reason)
-    if ok:
+    if should_record:
+        run_record["gates"].append({"id": gate_id, "name": name,
+                                   "outcome": "PASS" if gate_passed else "FAIL",
+                                   "reason": reason})
+    dvc_gates.wayfinder_append(workdir, gate_id, "PASS" if gate_passed else "FAIL", reason)
+    if gate_passed:
         print(f"GATE PASS: {gate_id} {name} — {reason}.", flush=True)
         return True
     print(dvc_gates.fail_report(gate_id, name, reason, next_stage), flush=True)
@@ -320,8 +321,8 @@ def gate_or_stop(workdir, rec, gate_id, name, ok, reason, next_stage,
 
 
 def advisory_lines():
-    return [f"ADVISORY {aid} {name}: {why}."
-            for aid, name, why in dvc_gates.ADVISORIES]
+    return [f"ADVISORY {advisory_id} {name}: {reason}."
+            for advisory_id, name, reason in dvc_gates.ADVISORIES]
 
 
 def _build_timeout():
@@ -368,7 +369,7 @@ def _minimal_build_env():
 
 
 def cmd_build(workdir, build_cmd):
-    stage("Build")
+    print_stage_heading("Build")
     timeout = _build_timeout()
     if not build_cmd:
         # NOT BUILT (fix B): the "skeleton" run built nothing, so it
@@ -394,42 +395,42 @@ def cmd_build(workdir, build_cmd):
         # stdin closed (fix B): a build asking for input gets EOF, never
         # an overnight hang. The timeout kills a stuck command instead of
         # waiting for morning.
-        out, err = proc.communicate(timeout=timeout)
-        rc = proc.returncode
+        stdout_text, stderr_text = proc.communicate(timeout=timeout)
+        build_result = proc.returncode
     except subprocess.TimeoutExpired:
         _kill_tree(proc)
         try:
-            out, err = proc.communicate(timeout=30)
+            stdout_text, stderr_text = proc.communicate(timeout=30)
         except subprocess.TimeoutExpired:
-            out, err = "", ""
+            stdout_text, stderr_text = "", ""
         dvc_report.safe_write_text(
             workdir, workdir / "build-log.txt",
             f"$ {build_cmd}\nexit: timeout after {timeout}s\n"
-            f"--- stdout ---\n{out or ''}"
-            f"--- stderr ---\n{err or ''}")
+            f"--- stdout ---\n{stdout_text or ''}"
+            f"--- stderr ---\n{stderr_text or ''}")
         print(f"build: TIMED OUT after {timeout}s; killed — failing the "
               f"run (DVC_BUILD_TIMEOUT={timeout})", flush=True)
         return "timeout"
-    print(out, end="", flush=True)
-    print(err, end="", file=sys.stderr, flush=True)
-    print(f"build: exit {rc}", flush=True)
+    print(stdout_text, end="", flush=True)
+    print(stderr_text, end="", file=sys.stderr, flush=True)
+    print(f"build: exit {build_result}", flush=True)
     # Execution evidence the reviewer can see: the packet carries the
     # build output, so the command and its captured output are recorded
     # as a workdir file (a reviewer that never sees what was built, or
     # that it ran at all, cannot review the build).
     dvc_report.safe_write_text(
         workdir, workdir / "build-log.txt",
-        f"$ {build_cmd}\nexit: {rc}\n"
-        f"--- stdout ---\n{out}"
-        f"--- stderr ---\n{err}",
+        f"$ {build_cmd}\nexit: {build_result}\n"
+        f"--- stdout ---\n{stdout_text}"
+        f"--- stderr ---\n{stderr_text}",
     )
-    return rc
+    return build_result
 
 
 GATE_IDS_BEFORE_VERIFY = ("G1", "G2", "G3", "G4", "G5")
 
 
-def cmd_verify(workdir, rec, locked_hash, build_decls=()):
+def cmd_verify(workdir, run_record, locked_hash, declared_during_build=()):
     # G6 done-claim-mapped (m1): derived from the in-run gate RECORD, not
     # from control flow. Every earlier gate id must be recorded PASS; a
     # record with one missing or FAIL makes G6 record FAIL and Verify
@@ -442,10 +443,10 @@ def cmd_verify(workdir, rec, locked_hash, build_decls=()):
     # build_decls holds the Build-window delta (the keys added while the
     # builder held the workdir; m3), so G7 can tell a legitimate mid-run
     # amendment from the builder declaring itself.
-    stage("Verify")
-    recorded = {g["id"]: g["outcome"] for g in rec["gates"]}
+    print_stage_heading("Verify")
+    recorded = {g["id"]: g["outcome"] for g in run_record["gates"]}
     gates_passed = all(recorded.get(g) == "PASS" for g in GATE_IDS_BEFORE_VERIFY)
-    gate_or_stop(workdir, rec, "G6", "verify/done-claim-mapped",
+    gate_or_stop(workdir, run_record, "G6", "verify/done-claim-mapped",
                  gates_passed,
                  "Define, Economy, Plan, Build and Teardown all recorded PASS; "
                  "this Verify maps to them"
@@ -458,212 +459,213 @@ def cmd_verify(workdir, rec, locked_hash, build_decls=()):
         return False
     for line in advisory_lines():
         print(line, flush=True)
-    ok, why = dvc_gates.check_spec_stable(workdir, locked_hash, build_decls)
-    gate_or_stop(workdir, rec, "G7", "verify/spec-stable", ok, why,
+    spec_is_stable, reason = dvc_gates.check_spec_stable(workdir, locked_hash,
+                                                         declared_during_build)
+    gate_or_stop(workdir, run_record, "G7", "verify/spec-stable", spec_is_stable, reason,
                  "run end")
-    if ok:
-        print(f"spec stable: {why}", flush=True)
+    if spec_is_stable:
+        print(f"spec stable: {reason}", flush=True)
         return True
-    print(f"spec drift: {why}", flush=True)
+    print(f"spec drift: {reason}", flush=True)
     return False
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="DVC autonomous run (no input)")
-    ap.add_argument("--job", required=True, help="one-line job description")
-    ap.add_argument("--workdir", default=".", help="build workdir")
-    ap.add_argument("--build", default="", help="optional build command")
-    ap.add_argument("--fresh", action="store_true",
-                    help="start a new run even over a FAILED one; "
-                         "the new run cites it in the history")
-    ap.add_argument("--overwrite-grilled-spec", action="store_true",
-                    help="replace a grilled .pipeline/to-spec.md with the "
-                         "runner's micro template; the bypass is logged")
-    ap.add_argument("--test-mode", action="store_true",
-                    help="allow the canned-verdict reviewer stub "
-                         "(needs DVC_TEST_MODE=1 too); every stubbed "
-                         "verdict is marked STUB. Never for real runs.")
-    ns = ap.parse_args(argv)
+    parser = argparse.ArgumentParser(description="DVC autonomous run (no input)")
+    parser.add_argument("--job", required=True, help="one-line job description")
+    parser.add_argument("--workdir", default=".", help="build workdir")
+    parser.add_argument("--build", default="", help="optional build command")
+    parser.add_argument("--fresh", action="store_true",
+                        help="start a new run even over a FAILED one; "
+                             "the new run cites it in the history")
+    parser.add_argument("--overwrite-grilled-spec", action="store_true",
+                        help="replace a grilled .pipeline/to-spec.md with the "
+                             "runner's micro template; the bypass is logged")
+    parser.add_argument("--test-mode", action="store_true",
+                        help="allow the canned-verdict reviewer stub "
+                             "(needs DVC_TEST_MODE=1 too); every stubbed "
+                             "verdict is marked STUB. Never for real runs.")
+    args = parser.parse_args(argv)
 
-    workdir = Path(ns.workdir)
-    t0 = time.time()
+    workdir = Path(args.workdir)
+    start_time = time.time()
     # Refuse to start over a FAILED run (fix C): retrying with tweaked
     # text until green must not erase the failure from the record.
-    if not ns.fresh:
+    if not args.fresh:
         prior = dvc_report.last_failed_run(workdir)
         if prior is not None:
             print(dvc_report.refusal_text(prior), flush=True)
             print(f"prior report: {workdir / dvc_report.REPORT_REL}",
                   flush=True)
             return 3
-    rec = dvc_report.new_record(ns.job)
-    rec["advisories"] = dvc_gates.ADVISORIES
-    rec["build_cmd"] = ns.build
-    print(f"dvc_run: job={ns.job!r} workdir={workdir}", flush=True)
+    run_record = dvc_report.new_record(args.job)
+    run_record["advisories"] = dvc_gates.ADVISORIES
+    run_record["build_cmd"] = args.build
+    print(f"dvc_run: job={args.job!r} workdir={workdir}", flush=True)
     try:
-        return _run(ns, workdir, rec, t0)
+        return _run_pipeline(args, workdir, run_record, start_time)
     except Exception as exc:
         # A crash must not leave the previous run's report on disk as
         # the newest: write FAILED now, naming the crash.
-        rec["stop"] = {
+        run_record["stop"] = {
             "result": "FAILED",
             "sentence": (f"The run crashed before it could finish ({exc}); "
                          "nothing after this point ran.")}
         print(f"CRASH: {exc}; writing a FAILED report.", flush=True)
-        return finish(workdir, rec, 1)
+        return finish(workdir, run_record, 1)
 
 
-def _run(ns, workdir, rec, t0):
+def _run_pipeline(args, workdir, run_record, start_time):
     # Parked grill (N3): a round file holds questions, not a spec, and the
     # runner cannot interview. Stop before Define writes anything at all.
-    parked = grill_parked(workdir, ns.job)
+    parked = grill_parked(workdir, args.job)
     if parked:
-        stage("Define")
+        print_stage_heading("Define")
         print(f"STOP: NEEDS INPUT — {parked}", flush=True)
-        if ns.overwrite_grilled_spec:
+        if args.overwrite_grilled_spec:
             print("--overwrite-grilled-spec does not override an open grill "
                   "round", flush=True)
-        rec["stop"] = {
+        run_record["stop"] = {
             "result": "NEEDS INPUT",
             "sentence": (f"The run did not start: {parked}. No spec was "
                          "written and nothing was built.")}
-        return finish(workdir, rec, 4)
-    locked_hash = cmd_define(workdir, ns.job, ns.overwrite_grilled_spec)
+        return finish(workdir, run_record, 4)
+    locked_hash = cmd_define(workdir, args.job, args.overwrite_grilled_spec)
     if locked_hash is None:
-        rec["stop"] = {"result": "FAILED",
-                       "sentence": "The run failed at Define: the spec "
-                                   "could not be hashed, so nothing else ran."}
-        return finish(workdir, rec, 1)
-    rec["locked_hash"] = locked_hash
+        run_record["stop"] = {"result": "FAILED",
+                              "sentence": "The run failed at Define: the spec "
+                                          "could not be hashed, so nothing else ran."}
+        return finish(workdir, run_record, 1)
+    run_record["locked_hash"] = locked_hash
     # N8: the runner cannot honor a spec above micro-spec (one micro plan,
     # a post-build review only). Stop before any gate, plan or build; the
     # spec on disk is kept as written; this is a result, not a gate.
-    ok, why = dvc_gates.check_runner_rung(workdir)
-    if not ok:
-        print(f"STOP: OUT OF SCOPE — {why}", flush=True)
-        rec["stop"] = {
+    rung_is_supported, reason = dvc_gates.check_runner_rung(workdir)
+    if not rung_is_supported:
+        print(f"STOP: OUT OF SCOPE — {reason}", flush=True)
+        run_record["stop"] = {
             "result": "OUT OF SCOPE",
-            "sentence": (f"The run did not plan or build: {why}. "
+            "sentence": (f"The run did not plan or build: {reason}. "
                          "The spec on disk was kept as written.")}
-        return finish(workdir, rec, 5)
+        return finish(workdir, run_record, 5)
     run_id = dvc_goldfish.make_run_id()
-    rec["run_id"] = run_id
+    run_record["run_id"] = run_id
     print(f"run: {run_id}", flush=True)
-    ok, why = dvc_gates.check_spec_locked(workdir, ns.job)
-    if not gate_or_stop(workdir, rec, "G1", "define/spec-locked",
-                        ok, why, "Plan"):
-        rec["stop"] = {"result": "FAILED",
-                       "sentence": "The run failed at gate G1 "
-                                   f"(define/spec-locked): {why}. "
-                                   "It stopped before Plan."}
-        return finish(workdir, rec, 1)
-    ok, why = dvc_gates.check_rung_declared(workdir)
-    if not gate_or_stop(workdir, rec, "G2", "economy/rung-declared",
-                        ok, why, "Plan"):
-        rec["stop"] = {"result": "FAILED",
-                       "sentence": "The run failed at gate G2 "
-                                   f"(economy/rung-declared): {why}. "
-                                   "It stopped before Plan."}
-        return finish(workdir, rec, 1)
-    cmd_plan(workdir, ns.job)
-    ok, why = dvc_gates.check_plan_shaped(workdir)
-    if not gate_or_stop(workdir, rec, "G3", "plan/shaped",
-                        ok, why, "Teardown"):
-        rec["stop"] = {"result": "FAILED",
-                       "sentence": "The run failed at gate G3 "
-                                   f"(plan/shaped): {why}. "
-                                   "It stopped before Teardown."}
-        return finish(workdir, rec, 1)
+    gate_passed, reason = dvc_gates.check_spec_locked(workdir, args.job)
+    if not gate_or_stop(workdir, run_record, "G1", "define/spec-locked",
+                        gate_passed, reason, "Plan"):
+        run_record["stop"] = {"result": "FAILED",
+                              "sentence": "The run failed at gate G1 "
+                                          f"(define/spec-locked): {reason}. "
+                                          "It stopped before Plan."}
+        return finish(workdir, run_record, 1)
+    gate_passed, reason = dvc_gates.check_rung_declared(workdir)
+    if not gate_or_stop(workdir, run_record, "G2", "economy/rung-declared",
+                        gate_passed, reason, "Plan"):
+        run_record["stop"] = {"result": "FAILED",
+                              "sentence": "The run failed at gate G2 "
+                                          f"(economy/rung-declared): {reason}. "
+                                          "It stopped before Plan."}
+        return finish(workdir, run_record, 1)
+    cmd_plan(workdir, args.job)
+    gate_passed, reason = dvc_gates.check_plan_shaped(workdir)
+    if not gate_or_stop(workdir, run_record, "G3", "plan/shaped",
+                        gate_passed, reason, "Teardown"):
+        run_record["stop"] = {"result": "FAILED",
+                              "sentence": "The run failed at gate G3 "
+                                          f"(plan/shaped): {reason}. "
+                                          "It stopped before Teardown."}
+        return finish(workdir, run_record, 1)
     # Fix E: snapshot before Build. The declaration keys recorded here
     # are the only ones G7 counts as legitimate; anything added while
     # the builder holds the workdir is the builder declaring itself.
     # The Define spec bytes travel to the reviewer for the same reason:
     # the packet judges the locked spec, never the hollowed file.
-    pre_decls = _lock_decl_keys(workdir)
-    define_spec = _define_spec_bytes(workdir)
-    rc = cmd_build(workdir, ns.build)
-    rec["build_rc"] = rc
+    declarations_before_build = _declaration_keys(workdir)
+    spec_at_define = _define_spec_bytes(workdir)
+    build_result = cmd_build(workdir, args.build)
+    run_record["build_rc"] = build_result
     # The Build window delta: declarations the builder added while it
     # held the workdir. G7 fails on any of these; a declaration from
     # outside this window stays a pass.
-    build_window = tuple(k for k in _lock_decl_keys(workdir)
-                         if k not in set(pre_decls))
-    if rc == "not-built":
+    declared_during_build = tuple(k for k in _declaration_keys(workdir)
+                                  if k not in set(declarations_before_build))
+    if build_result == "not-built":
         # NOT BUILT (fix B): no builder in this path, so nothing may
         # pass. Exit 2 (not 1) so it never reads as a build failure
         # either — it is the absence of a build. The goldfish never runs.
-        gate_or_stop(workdir, rec, "G5", "build/proof-green", False,
+        gate_or_stop(workdir, run_record, "G5", "build/proof-green", False,
                      "NOT BUILT: no --build command; nothing executed",
                      "Teardown(review)")
-        rec["stop"] = {
+        run_record["stop"] = {
             "result": "NOT BUILT",
             "sentence": ("The run built nothing: no --build command was "
                          "given, so no builder ran. It stopped at Build "
                          "before the goldfish review.")}
         print("STOP: NOT BUILT — no --build command; run ends here.",
               flush=True)
-        return finish(workdir, rec, 2)
-    if rc == "timeout":
-        gate_or_stop(workdir, rec, "G5", "build/proof-green", False,
+        return finish(workdir, run_record, 2)
+    if build_result == "timeout":
+        gate_or_stop(workdir, run_record, "G5", "build/proof-green", False,
                      f"build timed out after {_build_timeout()}s; killed "
                      "so an unattended run cannot hang",
                      "Teardown(review)")
-        rec["stop"] = {
+        run_record["stop"] = {
             "result": "FAILED",
             "sentence": (f"The run failed at Build: the build command "
                          f"timed out after {_build_timeout()}s and was "
                          f"killed. It stopped before the goldfish review.")}
         print("STOP: build timed out; run ends here.", flush=True)
-        return finish(workdir, rec, 1)
-    ok, why = dvc_gates.check_build(rc, bool(ns.build), _build_timeout())
-    if not gate_or_stop(workdir, rec, "G5", "build/proof-green",
-                        ok, why, "Teardown(review)"):
-        rec["stop"] = {"result": "FAILED",
-                       "sentence": "The run failed at Build: the build "
-                                   f"command exited {rc}. "
-                                   "It stopped before the goldfish review."}
+        return finish(workdir, run_record, 1)
+    gate_passed, reason = dvc_gates.check_build(build_result, bool(args.build), _build_timeout())
+    if not gate_or_stop(workdir, run_record, "G5", "build/proof-green",
+                        gate_passed, reason, "Teardown(review)"):
+        run_record["stop"] = {"result": "FAILED",
+                              "sentence": "The run failed at Build: the build "
+                                          f"command exited {build_result}. "
+                                          "It stopped before the goldfish review."}
         print("STOP: build command failed; run ends here.", flush=True)
-        return finish(workdir, rec, 1)
-    state = cmd_teardown_review(workdir, run_id, define_spec,
-                                test_mode=ns.test_mode)
-    rec["goldfish_state"] = state
+        return finish(workdir, run_record, 1)
+    state = cmd_teardown_review(workdir, run_id, spec_at_define,
+                                test_mode=args.test_mode)
+    run_record["goldfish_state"] = state
     stub_mark = " STUB — no model consulted" if state.get("stub") else ""
     if state["outcome"]["result"] != "PASS":
-        gate_or_stop(workdir, rec, "G4", "teardown/goldfish-pass", False,
+        gate_or_stop(workdir, run_record, "G4", "teardown/goldfish-pass", False,
                      f"goldfish loop ended in FAILURE{stub_mark} "
                      "(see objections above)",
                      "Verify")
         rule = state["outcome"].get("rule", "?")
-        rnd = state["outcome"].get("round", "?")
-        rec["stop"] = {"result": "FAILED",
-                       "sentence": "The run failed at Teardown: the goldfish "
-                                   f"stopped it by the {rule} rule on round "
-                                   f"'{rnd}'. It stopped before Verify."}
+        round_name = state["outcome"].get("round", "?")
+        run_record["stop"] = {"result": "FAILED",
+                              "sentence": "The run failed at Teardown: the goldfish "
+                                          f"stopped it by the {rule} rule on round "
+                                          f"'{round_name}'. It stopped before Verify."}
         print("STOP: goldfish loop ended in FAILURE; Verify never runs.",
               flush=True)
-        return finish(workdir, rec, 1)
-    gate_or_stop(workdir, rec, "G4", "teardown/goldfish-pass", True,
+        return finish(workdir, run_record, 1)
+    gate_or_stop(workdir, run_record, "G4", "teardown/goldfish-pass", True,
                  f"goldfish loop PASS{stub_mark}, no standing objection",
                  "Verify")
-    if not cmd_verify(workdir, rec, locked_hash, build_window):
+    if not cmd_verify(workdir, run_record, locked_hash, declared_during_build):
         # G7 spec-stable (fix B): undeclared drift — e.g. a build that
         # rewrote the spec to "do nothing" — fails the run at Verify.
         # Fix E: a Build-window self-declaration fails here too.
-        rec["stop"] = {"result": "FAILED",
-                       "sentence": "The run failed at Verify: the spec "
-                                   "moved mid-run with no legitimate "
-                                   "declaration. "
-                                   "It stopped at the end, not as a pass."}
+        run_record["stop"] = {"result": "FAILED",
+                              "sentence": "The run failed at Verify: the spec "
+                                          "moved mid-run with no legitimate "
+                                          "declaration. "
+                                          "It stopped at the end, not as a pass."}
         print("STOP: undeclared spec drift; run ends here as FAILED.",
               flush=True)
-        return finish(workdir, rec, 1)
-    rec["stop"] = {"result": "SUCCEEDED",
-                   "sentence": "The run succeeded: all seven gates passed "
-                               "and the goldfish raised no standing "
-                               "objection."}
-    print(f"[Verify] done in {time.time() - t0:.1f}s — "
+        return finish(workdir, run_record, 1)
+    run_record["stop"] = {"result": "SUCCEEDED",
+                          "sentence": "The run succeeded: all seven gates passed "
+                                      "and the goldfish raised no standing "
+                                      "objection."}
+    print(f"[Verify] done in {time.time() - start_time:.1f}s — "
           f"Define through Verify, zero human input.", flush=True)
-    return finish(workdir, rec, 0)
+    return finish(workdir, run_record, 0)
 
 
 if __name__ == "__main__":

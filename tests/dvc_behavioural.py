@@ -1938,10 +1938,10 @@ class TestRefusalBranches(unittest.TestCase):
                 self.assertEqual(dvc_run._round_statuses(path), [])
                 self.assertFalse(dvc_run._spec_is_grilled(path))
                 self.assertIsNone(dvc_run._define_spec_bytes(work))
-            self.assertEqual(dvc_run._lock_decl_keys(work), ())
+            self.assertEqual(dvc_run._declaration_keys(work), ())
             self.put(work, ".pipeline/spec.lock", json.dumps(
                 {"spec": "s", "sha256": "0", "declarations": ["junk"]}))
-            self.assertEqual(dvc_run._lock_decl_keys(work), ((None, None),))
+            self.assertEqual(dvc_run._declaration_keys(work), ((None, None),))
             with mock.patch.dict(os.environ, {"DVC_BUILD_TIMEOUT": "abc"}):
                 self.assertEqual(dvc_run._build_timeout(),
                                  dvc_gates.BUILD_TIMEOUT_S)
