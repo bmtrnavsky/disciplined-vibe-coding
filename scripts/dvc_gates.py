@@ -1,4 +1,4 @@
-"""Automatic gates for the autonomous DVC run (card 3/4).
+"""Automatic gates for the autonomous DVC run.
 
 Every gate the pipeline claims is listed here exactly once: either with
 an automatic check the run evaluates itself (a failed gate stops the run
@@ -20,8 +20,8 @@ Gate table (id, what it means, status, check):
       Files touched / Verify / Rollback headings) or the ladder's micro
       shape ("# Plan ... micro"). A ticket file or junk fails here.
   G4 teardown/goldfish-pass  blind review raised no standing objection
-      AUTO: dvc_goldfish.run_loop outcome is PASS (card 2 stop rules).
-      This is the POST-BUILD DRIFT REVIEW (M1), not the doctrine's
+      AUTO: dvc_goldfish.run_loop outcome is PASS (the goldfish stop rules).
+      This is the POST-BUILD DRIFT REVIEW, not the doctrine's
       pre-build teardown (SKILL.md section 3.5a): the packet carries the
       build output, so it can only run after Build. The pre-build gate
       is interactive (`scripts/dvc_stage.py check --before Build`).
@@ -36,10 +36,10 @@ Gate table (id, what it means, status, check):
       change was declared via `spec_lock.py declare`
       AUTO: current spec hash equals the Define lock, or the lock was
       re-hashed with a declaration naming who and why. Undeclared drift
-      fails the run at Verify. (Fix B: a build that rewrites the spec to
-      "do nothing" no longer reads as SUCCEEDED. Fix E: a declaration
-      added during the Build window fails too — the builder cannot
-      declare its own drift.)
+      fails the run at Verify. (So a build that rewrites the spec to
+      "do nothing" cannot read as SUCCEEDED. A declaration added during
+      the Build window fails too — the builder cannot declare its own
+      drift.)
 
 Runner scope (not a gate): `check_runner_rung` compares the declared rung
 to the runner's ceiling, one-liner and micro-spec. A spec above it stops
@@ -128,19 +128,19 @@ def read_rung(text):
 
 
 # The plan shapes writing-plan.md and the economy ladder allow. A ticket
-# list, a spec, or junk matches neither (C3).
+# list, a spec, or junk matches neither.
 PLAN_SECTIONS = ("steps", "files touched", "verify", "rollback")
 
 
-def check_spec_locked(workdir, job):
+def check_spec_locked(workdir, job_description):
     """G1: the --job input is recorded in a spec the lock still covers.
 
-    Grades Define's input, not just the file the runner wrote (C1): the
+    Grades Define's input, not just the file the runner wrote: the
     spec must carry the very job the operator passed, and the lock must
     still hash the spec on disk. A hollow or swapped spec fails here.
     """
     workdir = Path(workdir)
-    if not (job or "").strip():
+    if not (job_description or "").strip():
         return False, "no job input: --job was empty"
     spec = workdir / SPEC_REL
     if not spec.is_file():
@@ -151,8 +151,8 @@ def check_spec_locked(workdir, job):
         text = spec.read_text(encoding="utf-8")
     except OSError as exc:
         return False, f"spec unreadable ({exc})"
-    def norm(s):
-        return " ".join(s.split())
+    def collapse_spaces(value):
+        return " ".join(value.split())
 
     match = JOB_LINE_RE.search(text)
     if not match or not match.group(1).strip():
@@ -160,9 +160,9 @@ def check_spec_locked(workdir, job):
                        "recorded in it; a spec written from "
                        "templates/to-spec.md needs \"Job: <the exact --job "
                        'text>" under its title')
-    if norm(match.group(1)) != norm(job):
+    if collapse_spaces(match.group(1)) != collapse_spaces(job_description):
         return False, (f"spec Job line {match.group(1)!r} differs from "
-                       f"--job {norm(job)!r} (swapped spec, or the wrong "
+                       f"--job {collapse_spaces(job_description)!r} (swapped spec, or the wrong "
                        "--job)")
     try:
         from spec_lock import sha256_file, read_lock, lock_path_for
@@ -177,7 +177,7 @@ def check_rung_declared(workdir):
     """G2: the declared rung names a real rung on the ladder.
 
     In dvc_run the runner writes this sentence itself, so the check grades
-    the declaration's form, never a human's choice (C2). A junk value
+    the declaration's form, never a human's choice. A junk value
     ("rung: probe") fails; an absent line fails.
     """
     try:
@@ -198,7 +198,7 @@ def check_runner_rung(workdir):
 
     The runner writes a micro plan and runs only a post-build review, so
     a full-spec or project spec would get micro ceremony. Above the
-    ceiling, `_run` stops with OUT OF SCOPE (exit 5) before any gate,
+    ceiling, `_run_pipeline` stops with OUT OF SCOPE (exit 5) before any gate,
     plan or build. Junk and unreadable specs pass here: G2 names them.
     """
     try:
@@ -223,35 +223,35 @@ BULLET_RE = re.compile(r"^([-*]|\d+\.)\s+")
 
 
 def _sections(text):
-    """[(heading text, body lines)] for each heading, lower-cased, no '#'."""
+    """[(heading, body lines)] per heading; headings lower-cased, no '#'."""
     sections = []
-    for ln in text.splitlines():
-        if ln.lstrip().startswith("#"):
-            sections.append([ln.lstrip("#").strip().lower(), []])
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            sections.append([line.lstrip("#").strip().lower(), []])
         elif sections:
-            sections[-1][1].append(ln)
+            sections[-1][1].append(line)
     return sections
 
 
-def _body_text(line):
+def _is_plan_content(line):
     """True for a section body line that carries plan content.
 
     Blank lines, the template's `Purpose:` prose, and its bare "-" and
     "1. ..." slots are shape, not content.
     """
-    s = line.strip()
-    if not s or s.lower().startswith("purpose:"):
+    stripped = line.strip()
+    if not stripped or stripped.lower().startswith("purpose:"):
         return False
-    return bool(BULLET_RE.sub("", s).strip(" .-"))
+    return bool(BULLET_RE.sub("", stripped).strip(" .-"))
 
 
 def _bullet(line):
     """True for a bullet or numbered line that names something."""
-    return bool(BULLET_RE.match(line.strip())) and _body_text(line)
+    return bool(BULLET_RE.match(line.strip())) and _is_plan_content(line)
 
 
 def _plan_shape(text):
-    """(ok, why) for the two shapes the docs allow. See PLAN_SECTIONS.
+    """(passed, reason) for the two shapes the docs allow. See PLAN_SECTIONS.
 
     Headings match whole, so "Planning microservices" and "Stepsister" are
     not plans; every full-shape section also needs a body line that is not
@@ -266,11 +266,11 @@ def _plan_shape(text):
                 found[name] = body
     missing = [s for s in PLAN_SECTIONS if s not in found]
     empty = [s for s in PLAN_SECTIONS
-             if s in found and not any(_body_text(ln) for ln in found[s])]
+             if s in found and not any(_is_plan_content(line) for line in found[s])]
     if not missing and not empty:
         return True, "full plan shape (Steps/Files touched/Verify/Rollback)"
     micro = [body for head, body in sections if MICRO_HEAD_RE.match(head)]
-    if micro and any(_bullet(ln) for body in micro for ln in body):
+    if micro and any(_bullet(line) for body in micro for line in body):
         return True, "micro plan shape (# Plan ... micro)"
     micro_why = ("micro plan heading with no bullet steps" if micro
                  else "no micro plan heading")
@@ -284,7 +284,7 @@ def check_plan_shaped(workdir):
     """G3: a plan file in the fixed shape, not a list of non-empty lines.
 
     A ticket list, a copied spec, or junk written into .pipeline/plans/
-    does not satisfy "a plan exists" (C3). In dvc_run the runner writes
+    does not satisfy "a plan exists". In dvc_run the runner writes
     the plan, so this is a self-check on its artifact shape; a builder's
     plan meets the same bar.
     """
@@ -297,10 +297,10 @@ def check_plan_shaped(workdir):
             text = plan.read_text(encoding="utf-8")
         except OSError:
             continue
-        ok, why = _plan_shape(text)
-        if ok:
-            return True, f"{plan.name}: {why}"
-        reasons.append(f"{plan.name}: {why}")
+        plan_is_shaped, reason = _plan_shape(text)
+        if plan_is_shaped:
+            return True, f"{plan.name}: {reason}"
+        reasons.append(f"{plan.name}: {reason}")
     return False, "; ".join(reasons) or "plan files unreadable"
 
 
@@ -308,7 +308,7 @@ def check_build(returncode, had_command, timeout_s=None):
     """G5: build proof green. No build command is NOT BUILT (not a pass).
 
     timeout_s is the effective DVC_BUILD_TIMEOUT, so the message names the
-    limit that actually applied (m2), not the shipped default.
+    limit that actually applied, not the shipped default.
     """
     if not had_command:
         return False, "NOT BUILT: no --build command; nothing executed"
@@ -320,23 +320,23 @@ def check_build(returncode, had_command, timeout_s=None):
     return False, f"build command exit {returncode}"
 
 
-def check_spec_stable(workdir, locked_hash, build_window=()):
+def check_spec_stable(workdir, locked_hash, declared_during_build=()):
     """G7: spec still matches Define, or a change was declared.
 
     Declared = the lock was re-hashed via `declare --by NAME --why REASON`
     (the lock carries who/when/why). Anything else that moves the spec
     mid-run — including a build that rewrites it — fails here.
 
-    A declaration added during the Build window fails too (fix E): in
+    A declaration added during the Build window fails too: in
     an autonomous run nobody can legitimately declare during Build, so
     a builder that rewrites the spec and self-declares is caught here,
-    never waved through as SUCCEEDED. build_window holds the keys of
+    never waved through as SUCCEEDED. declared_during_build holds the keys of
     the declarations added while the builder held the workdir; only
     those fail — a declaration from outside Build stays a pass.
     """
     workdir = Path(workdir)
     try:
-        from spec_lock import sha256_file, read_lock, lock_path_for, _short
+        from spec_lock import sha256_file, read_lock, lock_path_for, _short_hash
     except ImportError:  # pragma: no cover - repo layout broken
         return False, "spec lock module unavailable"
     try:
@@ -344,43 +344,44 @@ def check_spec_stable(workdir, locked_hash, build_window=()):
     except OSError as exc:
         return False, f"spec unreadable ({exc})"
     if current == locked_hash:
-        return True, f"spec unchanged since Define (sha256:{_short(current)})"
+        return True, f"spec unchanged since Define (sha256:{_short_hash(current)})"
     try:
         lock = read_lock(lock_path_for(workdir))
     except (OSError, ValueError):
         return False, (f"spec drift: spec changed mid-run "
-                       f"(lock {_short(locked_hash)} != "
-                       f"current {_short(current)}) with no declaration")
-    decls = lock.get("declarations") or []
-    if lock.get("sha256") == current and decls:
+                       f"(lock {_short_hash(locked_hash)} != "
+                       f"current {_short_hash(current)}) with no declaration")
+    declarations = lock.get("declarations") or []
+    if lock.get("sha256") == current and declarations:
         # Build-window declarations are the builder declaring its own
-        # drift (fix E): any lock entry whose recorded hash pair was
+        # drift: any lock entry whose recorded hash pair was
         # added while the builder held the workdir fails the run. A
         # declaration from outside that window stays a pass.
-        bad = [d for d in decls
-               if _decl_key(d) in set(build_window)]
-        if bad:
-            last_bad = bad[-1]
-            by = last_bad.get("by") if last_bad.get("by") else "?"
-            why = last_bad.get("why") if last_bad.get("why") else "?"
+        builder_declarations = [declaration for declaration in declarations
+                                if _declaration_key(declaration) in set(declared_during_build)]
+        if builder_declarations:
+            last_builder_declaration = builder_declarations[-1]
+            by = last_builder_declaration.get("by") if last_builder_declaration.get("by") else "?"
+            reason = (last_builder_declaration.get("why")
+                      if last_builder_declaration.get("why") else "?")
             return False, (f"spec changed mid-run and was declared during "
-                           f"the Build window by {by}: {why} — the builder "
+                           f"the Build window by {by}: {reason} — the builder "
                            f"cannot declare its own drift")
-        last = decls[-1]
+        last_declaration = declarations[-1]
         return True, (f"spec changed mid-run but declared by "
-                      f"{last.get('by')}: {last.get('why')}")
+                      f"{last_declaration.get('by')}: {last_declaration.get('why')}")
     return False, (f"spec drift: spec changed mid-run "
-                   f"(lock {_short(locked_hash)} != current "
-                   f"{_short(current)}) with no declaration; "
+                   f"(lock {_short_hash(locked_hash)} != current "
+                   f"{_short_hash(current)}) with no declaration; "
                    f"declare it via `spec_lock.py declare --by NAME "
                    f"--why REASON`")
 
 
-def _decl_key(d):
+def _declaration_key(declaration):
     """One declaration's identity: its recorded content hash pair."""
-    if not isinstance(d, dict):
+    if not isinstance(declaration, dict):
         return (None, None)
-    return (d.get("old"), d.get("new"))
+    return (declaration.get("old"), declaration.get("new"))
 
 
 def wayfinder_append(workdir, stage, result, reason):

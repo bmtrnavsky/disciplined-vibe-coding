@@ -1,0 +1,132 @@
+$ check, no plan
+--- stdout
+
+--- stderr
+
+--- SystemExit 'cannot pick the plan (0 under .pipeline/plans/); pass --plan'
+$ check, no approval
+--- stdout
+PUBLISH GATE FAILED: no approval recorded for this plan and ticket set; a headless run cannot record one — draft and stop
+
+--- stderr
+
+--- returned 1
+$ check, no ids
+--- stdout
+PUBLISH GATE FAILED: no ticket ids given; nothing to publish
+
+--- stderr
+
+--- returned 1
+$ approve headless
+--- stdout
+
+--- stderr
+headless: no --interactive flag, so no approval is recorded. Draft under .pipeline/tickets/ and stop.
+
+--- returned 2
+$ approve unnamed
+--- stdout
+
+--- stderr
+approve needs --by NAME: an approval without a name is unlogged.
+
+--- returned 2
+$ approve no ids
+--- stdout
+
+--- stderr
+
+--- SystemExit 'no ticket ids given; nothing to approve'
+$ approve plan missing
+--- stdout
+
+--- stderr
+
+--- SystemExit 'plan not found: <tmp>/work/nope.md'
+$ approve plan outside
+--- stdout
+
+--- stderr
+
+--- SystemExit 'plan path escapes workdir: ../nope.md'
+$ check plan missing
+--- stdout
+PUBLISH GATE FAILED: plan not found: <tmp>/work/nope.md
+
+--- stderr
+
+--- returned 1
+$ approve
+--- stdout
+approval recorded: 2 ticket(s) by Brad (plan digest <hex>)
+
+--- stderr
+
+--- returned 0
+$ check, no teardown
+--- stdout
+PUBLISH GATE FAILED: teardown gate: no stage log: teardown was never recorded
+
+--- stderr
+
+--- returned 1
+$ teardown
+--- stdout
+
+--- stderr
+
+--- returned {'format': 'dvc-stage-v1', 'ts': '<date>', 'stage': 'Teardown', 'gate': 'G4', 'result': 'PASS', 'reason': '', 'plan': '01.md', 'plan_digest': '<hex>'}
+$ check ok
+--- stdout
+publish gate: OK: publish approved by Brad at <date> (plan digest <hex>); teardown PASS on this plan (digest <hex>)
+
+--- stderr
+
+--- returned 0
+$ check fewer tickets
+--- stdout
+PUBLISH GATE FAILED: approval covers tickets not in this cut: T2
+
+--- stderr
+
+--- returned 1
+$ check more tickets
+--- stdout
+PUBLISH GATE FAILED: tickets not approved: T3
+
+--- stderr
+
+--- returned 1
+$ check changed plan
+--- stdout
+PUBLISH GATE FAILED: plan body changed since Brad approved it (<date>); the Status line and card ids do not count; re-approve
+
+--- stderr
+
+--- returned 1
+$ check two plans
+--- stdout
+
+--- stderr
+
+--- SystemExit 'cannot pick the plan (2 under .pipeline/plans/); pass --plan'
+$ check junk approvals
+--- stdout
+
+--- stderr
+
+--- SystemExit '.pipeline/ticket-approval.json unreadable (Expecting value: line 1 column 1 (char 0)); refusing'
+=== work: .pipeline/plans/01.md
+# Plan
+
+- b
+
+=== work: .pipeline/plans/02.md
+# Plan
+
+=== work: .pipeline/stages.jsonl
+{"format": "dvc-stage-v1", "gate": "G4", "plan": "01.md", "plan_digest": "<hex>", "reason": "", "result": "PASS", "stage": "Teardown", "ts": "<date>"}
+
+=== work: .pipeline/ticket-approval.json
+junk

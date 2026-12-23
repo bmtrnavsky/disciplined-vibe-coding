@@ -1,4 +1,4 @@
-"""Blind goldfish review loop for the autonomous DVC run (card 2/4, fix A).
+"""Blind goldfish review loop for the autonomous DVC run.
 
 Contract (Brad's stop rules):
 
@@ -12,17 +12,18 @@ Contract (Brad's stop rules):
   files, ``tools`` empty. A round's reviewer never sees another round's
   verdict, so rounds cannot collude on a pass. It cannot amend anything,
   cannot run anything, and cannot approve: there is no approve verdict.
-  An empty objection list IS the pass. Only the absence of objection ends
-  the loop.
-- Objections return to the elephant as new work (rework the artifact,
-  never the spec); review then restarts from the top round, because
-  rework can break earlier passes and no human is around to judge the
-  blast radius.
+  A PASS verdict on every round is the only way the loop passes.
+- Objections go to the caller's `elephant_respond`, then review restarts
+  from the top round, because rework can break earlier passes. The
+  unattended runner (dvc_run.py) only records a response: it does not
+  rework anything, so the next review sees the files as they are then.
 
 Stop rules:
 
 1. Same-round rule (Brad's number: 2) -- two CONSECUTIVE failures on one
-   round stop the run. Consecutive, not cumulative: a pass resets the
+   round stop the run. Only the first round that failed in the latest pass
+   is tested; a later round that failed twice can end as total-cap.
+   Consecutive, not cumulative: a pass resets the
    round, because fail-then-fix-then-break-again is regression, not
    guessing. (A cumulative reading would make rule 2 dead math: with 2
    rounds any 3rd failure must repeat a round, so a total cap could never
@@ -35,8 +36,9 @@ On either stop the run reports FAILURE: the round that could not pass,
 the objections verbatim, and what the elephant tried. No partial success,
 no spec loosening, no advance past Teardown.
 
-Count keying (the p_g3 bypass): failure counts live in
-``.pipeline/goldfish.json`` keyed (run_id -> round). The spec hash is
+Count keying: failure counts live in
+``.pipeline/goldfish.json``, per round, for the one run named in it
+(each run starts the file afresh). The spec hash is
 recorded on every verdict for audit but NEVER used as a key, so a mid-run
 amendment + re-lock cannot reset the count.
 
@@ -75,6 +77,7 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 import dvc_report  # noqa: E402
+from dvc_report import _short_hash  # noqa: E402
 
 ROUNDS = ("consequence", "alternatives")
 
@@ -130,22 +133,19 @@ class DvcReviewError(Exception):
     """Fail-closed review error: packet or provider unusable. Never a pass."""
 
 
-def _sha(data: bytes) -> str:
+def _sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _short(h):
-    return (h or "?")[:12]
-
-
 def _stub_allowed(test_mode=False) -> bool:
-    # Fix G MED-2: the stub needs the explicit CLI flag, not just an
+    """True only with both --test-mode and DVC_TEST_MODE=1."""
+    # The stub needs the explicit CLI flag, not just an
     # inherited env var — a cron/CI/agent shell carrying DVC_TEST_MODE=1
     # must never silently rubber-stamp the review gate.
     return bool(test_mode) and os.environ.get(TEST_ENV) == "1"
 
 
-def _stub_tokens(test_mode=False, iteration=0):
+def _stub_script(test_mode=False, iteration=0):
     """Verdict script for tests; None in production (stub ignored there).
 
     ``F,P`` repeats on every iteration. A semicolon starts the next
@@ -164,16 +164,18 @@ def _stub_tokens(test_mode=False, iteration=0):
 
 
 def _est_tokens(data: bytes) -> int:
+    """Rough token count: four bytes per token, at least one."""
     return max(1, len(data) // 4)
 
 
 def _is_disallowed_ip(ip) -> bool:
+    """True for any address that is not a normal public one."""
     return (ip.is_private or ip.is_loopback or ip.is_link_local
             or ip.is_unspecified or ip.is_multicast or ip.is_reserved)
 
 
 def _validate_base_url(base_url: str, test_mode: bool = False,
-                       resolve: bool = False) -> str:
+                       should_resolve_dns: bool = False) -> str:
     """Validate DVC_GOLDFISH_BASE_URL before any key or packet leaves.
 
     Always requires https://. Refuses localhost and private/loopback/
@@ -191,9 +193,9 @@ def _validate_base_url(base_url: str, test_mode: bool = False,
             f"{BASE_ENV} has no hostname ({base_url!r}); failing closed")
     if test_mode:
         return base_url
-    low = host.rstrip(".").lower()
-    if (low == "localhost" or low.endswith(".localhost")
-            or low == "ip6-localhost"):
+    lowercase_host = host.rstrip(".").lower()
+    if (lowercase_host == "localhost" or lowercase_host.endswith(".localhost")
+            or lowercase_host == "ip6-localhost"):
         raise DvcReviewError(
             f"{BASE_ENV} refuses loopback host {host!r} outside --test-mode; "
             f"failing closed")
@@ -214,7 +216,7 @@ def _validate_base_url(base_url: str, test_mode: bool = False,
                 f"{BASE_ENV} refuses private/loopback host {host!r} "
                 f"outside --test-mode; failing closed")
         return base_url
-    if resolve:
+    if should_resolve_dns:
         try:
             infos = socket.getaddrinfo(
                 host, parsed.port or 443, type=socket.SOCK_STREAM)
@@ -236,6 +238,10 @@ def _validate_base_url(base_url: str, test_mode: bool = False,
 
 
 def _config(test_mode: bool = False):
+    """Provider settings from the environment.
+
+    Refuses (DvcReviewError) a bad token cap or base URL.
+    """
     cap_raw = os.environ.get(CAP_ENV, "")
     try:
         cap = int(cap_raw) if cap_raw else DEFAULT_MAX_TOKENS
@@ -247,7 +253,7 @@ def _config(test_mode: bool = False):
             f"{CAP_ENV} must be a positive integer, got {cap_raw!r}")
     base_url = _validate_base_url(
         os.environ.get(BASE_ENV, "") or DEFAULT_BASE_URL,
-        test_mode=test_mode, resolve=False)
+        test_mode=test_mode, should_resolve_dns=False)
     return {
         "base_url": base_url,
         "model": os.environ.get(MODEL_ENV, "") or DEFAULT_MODEL,
@@ -258,19 +264,19 @@ def _config(test_mode: bool = False):
 
 # ---------- packet ----------
 
-def _packet_files(workdir: Path, define_spec: bytes | None = None):
+def _packet_files(workdir: Path, spec_at_define: bytes | None = None):
     """Fixed file set. Never teardown scratch, never elephant responses,
     never run plumbing. Sees only the packet files.
 
-    The spec entry is the spec as locked at Define when define_spec is
-    given (fix E) — never the current file, so a build that hollowed
+    The spec entry is the spec as locked at Define when spec_at_define is
+    given — never the current file, so a build that hollowed
     the spec cannot shrink what the reviewer judges.
     """
     workdir = Path(workdir)
     root = workdir.resolve()
     files: list[tuple[str, bytes]] = []
-    if define_spec is not None:
-        files.append((".pipeline/to-spec.md", define_spec))
+    if spec_at_define is not None:
+        files.append((".pipeline/to-spec.md", spec_at_define))
     else:
         try:
             files.append((".pipeline/to-spec.md",
@@ -312,7 +318,7 @@ def _packet_files(workdir: Path, define_spec: bytes | None = None):
 
 
 def _safe_read_bytes(root: Path, path: Path, rel: str) -> bytes:
-    """Read one workdir file without trusting workdir contents (fix F).
+    """Read one workdir file without trusting workdir contents.
 
     The build owns the workdir before packet assembly, so every candidate
     is checked before it is read: a symlink is refused outright, a
@@ -323,15 +329,15 @@ def _safe_read_bytes(root: Path, path: Path, rel: str) -> bytes:
     OSError so callers keep their missing-vs-hostile distinction.
     """
     try:
-        st = os.lstat(path)
+        file_stat = os.lstat(path)
     except OSError:
         raise
-    if stat.S_ISLNK(st.st_mode):
+    if stat.S_ISLNK(file_stat.st_mode):
         raise DvcReviewError(
             f"packet refuses link: {rel} is a symlink; failing closed")
-    if st.st_nlink > 1:
+    if file_stat.st_nlink > 1:
         raise DvcReviewError(
-            f"packet refuses link: {rel} has {st.st_nlink} hardlinks; "
+            f"packet refuses link: {rel} has {file_stat.st_nlink} hardlinks; "
             f"failing closed")
     try:
         real = path.resolve()
@@ -365,7 +371,7 @@ def _collect_outputs(workdir: Path):
 
     Every candidate goes through _safe_read_bytes: a build-planted link
     to an outside file is refused at assembly and never reaches the
-    model provider (fix F HIGH-1).
+    model provider.
     """
     included = []
     inventory = []
@@ -379,10 +385,10 @@ def _collect_outputs(workdir: Path):
         if top in SKIP_TOP or path.suffix == ".pyc":
             continue
         try:
-            st = os.lstat(path)
+            file_stat = os.lstat(path)
         except OSError:
             continue
-        if not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
+        if not (stat.S_ISREG(file_stat.st_mode) or stat.S_ISLNK(file_stat.st_mode)):
             continue  # dirs, fifos, sockets never enter the packet
         data = _safe_read_bytes(root, path, rel)  # raises on link/escape
         size = len(data)
@@ -391,7 +397,7 @@ def _collect_outputs(workdir: Path):
         except UnicodeDecodeError:
             inventory.append(
                 f"- {rel}: {size} bytes (binary, not inlined; "
-                f"sha256:{_sha(data)[:12]})")
+                f"sha256:{_sha256_hex(data)[:12]})")
             continue
         if size > MAX_FILE_BYTES:
             raise DvcReviewError(
@@ -406,18 +412,18 @@ def _collect_outputs(workdir: Path):
     return included, inventory
 
 
-def do_packet(workdir, define_spec: bytes | None = None,
+def do_packet(workdir, spec_at_define: bytes | None = None,
               test_mode: bool = False) -> dict:
     """Assemble the fixed file set under .pipeline/packets/<hash>/.
 
     The directory name is the packet's own content hash, so the builder
     cannot swap what the reviewer sees without changing the path. Pass
-    define_spec (the spec bytes as locked at Define) and the packet
-    carries that — never the current file (fix E).
+    spec_at_define (the spec bytes as locked at Define) and the packet
+    carries that — never the current file.
     """
     workdir = Path(workdir)
     cfg = _config(test_mode=test_mode)
-    files = _packet_files(workdir, define_spec)
+    files = _packet_files(workdir, spec_at_define)
     digest = hashlib.sha256(f"{FORMAT_PACKET}\n".encode())
     manifest_files = []
     total = 0
@@ -426,12 +432,12 @@ def do_packet(workdir, define_spec: bytes | None = None,
         tokens = _est_tokens(data)
         total += tokens
         manifest_files.append({"path": rel, "bytes": len(data),
-                               "tokens": tokens, "sha256": _sha(data)})
+                               "tokens": tokens, "sha256": _sha256_hex(data)})
     packet_hash = digest.hexdigest()[:16]
     if total > cfg["max_tokens"]:
         listing = "\n".join(
-            f"  {f['path']}: {f['bytes']} bytes (~{f['tokens']} tokens)"
-            for f in manifest_files)
+            f"  {file_entry['path']}: {file_entry['bytes']} bytes (~{file_entry['tokens']} tokens)"
+            for file_entry in manifest_files)
         raise DvcReviewError(
             f"packet exceeds goldfish cap ({total} > {cfg['max_tokens']} "
             f"tokens); failing closed:\n{listing}")
@@ -462,17 +468,18 @@ def do_packet(workdir, define_spec: bytes | None = None,
 
 def _verify_packet(packet_dir: Path, manifest: dict):
     """Refuse a swapped packet: every file must match its recorded hash."""
-    for f in manifest["files"]:
-        data = (packet_dir / f["path"]).read_bytes()
-        if _sha(data) != f["sha256"]:
+    for file_entry in manifest["files"]:
+        data = (packet_dir / file_entry["path"]).read_bytes()
+        if _sha256_hex(data) != file_entry["sha256"]:
             raise DvcReviewError(
-                f"packet file changed on disk: {f['path']} "
-                f"(expected {f['sha256'][:12]}, refusing swapped packet)")
+                f"packet file changed on disk: {file_entry['path']} "
+                f"(expected {file_entry['sha256'][:12]}, refusing swapped packet)")
 
 
 # ---------- brief + call ----------
 
 def load_brief_template() -> str:
+    """The review prompt template. Refuses when the file is missing."""
     path = REPO_ROOT / "templates" / "goldfish-packet.md"
     if not path.is_file():
         raise DvcReviewError(
@@ -484,10 +491,10 @@ def build_brief(rounds: list[str]) -> str:
     """Fill the template with ONLY the stage and round list. The elephant
     cannot add prose: this is the whole system prompt."""
     lines = []
-    for r in rounds:
-        lines.append(f"ROUND {r}: {ROUND_EXPECTED[r]}.")
-    tmpl = load_brief_template()
-    brief = tmpl.replace("{{STAGE}}", "teardown").replace(
+    for round_name in rounds:
+        lines.append(f"ROUND {round_name}: {ROUND_EXPECTED[round_name]}.")
+    template = load_brief_template()
+    brief = template.replace("{{STAGE}}", "teardown").replace(
         "{{ROUNDS}}", "\n".join(lines) + "\n")
     leftover = re.search(r"{{[A-Z_]+}}", brief)
     if leftover:
@@ -497,11 +504,12 @@ def build_brief(rounds: list[str]) -> str:
 
 
 def _stub_response(rounds, verdict: str) -> str:
+    """A canned reviewer reply, pass or fail, for every round given."""
     if verdict == "pass":
-        return "".join(f"ROUND {r}: PASS — stubbed pass.\n" for r in rounds)
+        return "".join(f"ROUND {round_name}: PASS — stubbed pass.\n" for round_name in rounds)
     return "".join(
-        f"ROUND {r}: FAIL — objection: the artifact says nothing about "
-        f"{ROUND_EXPECTED[r]}.\n" for r in rounds)
+        f"ROUND {round_name}: FAIL — objection: the artifact says nothing about "
+        f"{ROUND_EXPECTED[round_name]}.\n" for round_name in rounds)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -511,6 +519,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _provider_opener(ctx):
+    """An HTTPS opener that refuses every redirect."""
     return urllib.request.build_opener(
         urllib.request.HTTPSHandler(context=ctx), _NoRedirect())
 
@@ -518,7 +527,13 @@ def _provider_opener(ctx):
 def _provider_call(cfg: dict, model: str, system: str,
                    user: str,
                    test_mode: bool = False) -> tuple[str, str, int, int]:
-    _validate_base_url(cfg["base_url"], test_mode=test_mode, resolve=True)
+    """Send one round to the provider.
+
+    Returns (text, response_id, input_tokens, output_tokens). Refuses
+    (DvcReviewError) a bad URL, a missing key, a failed or redirected call,
+    or a reply it cannot parse. The key never appears in the error.
+    """
+    _validate_base_url(cfg["base_url"], test_mode=test_mode, should_resolve_dns=True)
     key = os.environ.get(cfg["key_env"], "")
     if not key:
         raise DvcReviewError(
@@ -536,7 +551,7 @@ def _provider_call(cfg: dict, model: str, system: str,
     ctx = _ssl.create_default_context()
     try:
         with _provider_opener(ctx).open(req, timeout=120) as resp:
-            raw = resp.read()
+            response_bytes = resp.read()
     except urllib.error.HTTPError as exc:
         # Only the number: the reason text and URL come from the server.
         exc.close()
@@ -556,74 +571,112 @@ def _provider_call(cfg: dict, model: str, system: str,
             f"goldfish provider call failed ({problem}); failing closed"
         ) from None
     try:
-        body = json.loads(raw.decode("utf-8"))
+        body = json.loads(response_bytes.decode("utf-8"))
         text = body["choices"][0]["message"]["content"]
         usage = body.get("usage") or {}
-        rid = str(body.get("id") or "")
+        response_id = str(body.get("id") or "")
     except (ValueError, KeyError, IndexError, TypeError):
         raise DvcReviewError(
             "goldfish provider returned an unparseable response; "
             "failing closed") from None
-    tin = int(usage.get("prompt_tokens") or _est_tokens(
+    input_tokens = int(usage.get("prompt_tokens") or _est_tokens(
         (system + user).encode()))
-    tout = int(usage.get("completion_tokens") or _est_tokens(text.encode()))
-    return text, rid, tin, tout
+    output_tokens = int(usage.get("completion_tokens") or _est_tokens(text.encode()))
+    return text, response_id, input_tokens, output_tokens
 
 
 def _inline_packet(packet_dir: Path, manifest: dict) -> str:
     """The user message: the packet inlined as delimited files. Nothing else
     is in the request — no chat, no memory, no builder notes."""
     parts = []
-    for f in manifest["files"]:
-        data = (packet_dir / f["path"]).read_bytes()
-        parts.append(f"===== FILE {f['path']} =====\n"
+    for file_entry in manifest["files"]:
+        data = (packet_dir / file_entry["path"]).read_bytes()
+        parts.append(f"===== FILE {file_entry['path']} =====\n"
                      + data.decode("utf-8", errors="replace"))
     return "\n".join(parts) + "\n"
 
 
 def _request_envelope(model: str, brief: str, manifest: dict) -> dict:
+    """What was asked, for the call record: files by hash, not contents."""
     return {"model": model, "system": brief,
-            "user_files": [{"path": f["path"], "sha256": f["sha256"],
-                            "bytes": f["bytes"]} for f in manifest["files"]],
+            "user_files": [{"path": file_entry["path"], "sha256": file_entry["sha256"],
+                            "bytes": file_entry["bytes"]} for file_entry in manifest["files"]],
             "tools": []}
 
 
 def _request_hash(model: str, brief: str, packet_dir: Path,
                   manifest: dict) -> str:
+    """Hash of model, prompt and packet files.
+
+    Refuses if a packet file changed on disk.
+    """
     digest = hashlib.sha256(
         f"{FORMAT_CALL}\n{model}\n".encode() + brief.encode() + b"\n[]\n")
-    _verify_packet(packet_dir, manifest)  # refuse a swapped packet first
-    for f in manifest["files"]:
-        digest.update((packet_dir / f["path"]).read_bytes())
+    _verify_packet(packet_dir, manifest)  # refuse a swapped packet before reading it
+    for file_entry in manifest["files"]:
+        digest.update((packet_dir / file_entry["path"]).read_bytes())
     return digest.hexdigest()
 
 
 def parse_verdicts(text: str, rounds: list[str]) -> dict[str, tuple[str, str]]:
     """Map each requested round to (verdict, objection). Missing rounds, or
-    a round the reviewer cannot judge, fail closed."""
+    a round the reviewer cannot judge, fail closed.
+
+    Raises DvcReviewError if a requested round has no verdict line;
+    do_review_run records that as a FAIL for the round."""
     found: dict[str, tuple[str, str]] = {}
     for line in text.splitlines():
-        m = ROUND_LINE_RE.match(line.strip())
-        if m and m.group(1).lower() in rounds:
-            found[m.group(1).lower()] = (m.group(2).upper(),
-                                         m.group(3).strip())
-    missing = [r for r in rounds if r not in found]
+        match = ROUND_LINE_RE.match(line.strip())
+        if match and match.group(1).lower() in rounds:
+            found[match.group(1).lower()] = (match.group(2).upper(),
+                                             match.group(3).strip())
+    missing = [round_name for round_name in rounds if round_name not in found]
     if missing:
         raise DvcReviewError(
             f"goldfish response names no verdict for round(s) "
             f"{', '.join(missing)}; recorded as-is and the round does not "
             f"pass:\n{text.strip()[:2000]}")
-    out = {}
-    for r, (verdict, note) in found.items():
+    judged = {}
+    for round_name, (verdict, note) in found.items():
         if "cannot judge" in note.lower() or "can't judge" in note.lower():
-            out[r] = ("FAIL", f"reviewer states it cannot judge: {note}")
+            judged[round_name] = ("FAIL", f"reviewer states it cannot judge: {note}")
         else:
-            out[r] = (verdict, note)
-    return out
+            judged[round_name] = (verdict, note)
+    return judged
+
+
+def _ask_reviewer(cfg, brief, round_name, packet_dir, manifest, stub_verdict,
+                  test_mode):
+    """One round's answer: canned when stub_verdict is set, else the provider.
+
+    Returns (text, response_id, input_tokens, output_tokens). A provider
+    failure is raised again with the round's name in front.
+    """
+    if stub_verdict is not None:
+        text = _stub_response(
+            [round_name], "pass" if stub_verdict.startswith("P") else "fail")
+        return (text, "", _est_tokens(brief.encode()),
+                _est_tokens(text.encode()))
+    user_msg = _inline_packet(packet_dir, manifest)
+    try:
+        return _provider_call(
+            cfg, cfg["model"], brief, user_msg, test_mode=test_mode)
+    except DvcReviewError as exc:
+        raise DvcReviewError(f"round '{round_name}': {exc}") from exc
+
+
+def _next_call_number(workdir):
+    """One past the highest call-NNNN.json on disk; 1 if a name is odd."""
+    try:
+        return max([int(p.stem.split("-")[-1])
+                    for p in (workdir / REVIEWS_REL).glob("call-*.json")]
+                   + [0]) + 1
+    except ValueError:
+        return 1
 
 
 def do_review_run(workdir, rounds: list[str],
-                  define_spec: bytes | None = None,
+                  spec_at_define: bytes | None = None,
                   test_mode: bool = False, iteration: int = 0) -> dict:
     """One packet, one model call PER ROUND. Returns the iteration's merged
     verdicts, the recorded calls, and the loose envelope facts.
@@ -636,64 +689,48 @@ def do_review_run(workdir, rounds: list[str],
     """
     workdir = Path(workdir)
     cfg = _config(test_mode=test_mode)
-    pkt = do_packet(workdir, define_spec, test_mode=test_mode)
-    packet_dir = Path(pkt["dir"])
+    packet = do_packet(workdir, spec_at_define, test_mode=test_mode)
+    packet_dir = Path(packet["dir"])
     manifest = json.loads((packet_dir / "manifest.json").read_text(
         encoding="utf-8"))
-    tokens = _stub_tokens(test_mode, iteration)
+    stub_script = _stub_script(test_mode, iteration)
     calls = []
     results = {}
-    for i, rnd in enumerate(rounds):
-        brief = build_brief([rnd])
-        brief_hash = _sha(brief.encode())
+    for i, round_name in enumerate(rounds):
+        brief = build_brief([round_name])
+        brief_hash = _sha256_hex(brief.encode())
         stub = None
-        if tokens is not None:
-            tok = tokens[i] if i < len(tokens) else "P"
-            text = _stub_response([rnd], "pass" if tok.startswith("P")
-                                  else "fail")
-            rid = ""
-            tin = _est_tokens(brief.encode())
-            tout = _est_tokens(text.encode())
-            stub = tok
-        else:
-            user_msg = _inline_packet(packet_dir, manifest)
-            try:
-                text, rid, tin, tout = _provider_call(
-                    cfg, cfg["model"], brief, user_msg, test_mode=test_mode)
-            except DvcReviewError as exc:
-                raise DvcReviewError(f"round '{rnd}': {exc}") from exc
+        if stub_script is not None:
+            stub = stub_script[i] if i < len(stub_script) else "P"
+        text, response_id, input_tokens, output_tokens = _ask_reviewer(
+            cfg, brief, round_name, packet_dir, manifest, stub, test_mode)
         request_hash = _request_hash(cfg["model"], brief, packet_dir, manifest)
         try:
-            verdicts = parse_verdicts(text, [rnd])
+            verdicts = parse_verdicts(text, [round_name])
         except DvcReviewError as exc:
-            verdicts = {rnd: ("FAIL", str(exc))}
-        try:
-            seq = max([int(p.stem.split("-")[-1])
-                       for p in (workdir / REVIEWS_REL).glob("call-*.json")]
-                      + [0]) + 1
-        except ValueError:
-            seq = 1
+            verdicts = {round_name: ("FAIL", str(exc))}
+        call_number = _next_call_number(workdir)
         if stub is not None:
-            rid = f"stub-{seq:04d}"
-        rec = {"format": FORMAT_CALL, "round": rnd, "rounds": [rnd],
-               "packet_hash": pkt["packet_hash"], "packet_dir": pkt["dir"],
-               "brief_hash": brief_hash, "request_hash": request_hash,
-               "request": _request_envelope(cfg["model"], brief, manifest),
-               "response": text, "model": cfg["model"],
-               "provider_request_id": rid or f"stub-{seq:04d}",
-               "tokens_in": tin, "tokens_out": tout,
-               "stub": stub is not None,
-               "results": {r: {"verdict": v.lower(), "note": n}
-                           for r, (v, n) in verdicts.items()},
-               "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+            response_id = f"stub-{call_number:04d}"
+        call_record = {"format": FORMAT_CALL, "round": round_name, "rounds": [round_name],
+                       "packet_hash": packet["packet_hash"], "packet_dir": packet["dir"],
+                       "brief_hash": brief_hash, "request_hash": request_hash,
+                       "request": _request_envelope(cfg["model"], brief, manifest),
+                       "response": text, "model": cfg["model"],
+                       "provider_request_id": response_id or f"stub-{call_number:04d}",
+                       "tokens_in": input_tokens, "tokens_out": output_tokens,
+                       "stub": stub is not None,
+                       "results": {r: {"verdict": v.lower(), "note": n}
+                                   for r, (v, n) in verdicts.items()},
+                       "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         base = workdir / REVIEWS_REL
         base.mkdir(parents=True, exist_ok=True)
-        (base / f"call-{seq:04d}.json").write_text(
-            json.dumps(rec, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        calls.append(rec)
-        results.update(rec["results"])
+        (base / f"call-{call_number:04d}.json").write_text(
+            json.dumps(call_record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        calls.append(call_record)
+        results.update(call_record["results"])
     return {"format": FORMAT_CALL, "rounds": list(rounds),
-            "packet_hash": pkt["packet_hash"], "packet_dir": pkt["dir"],
+            "packet_hash": packet["packet_hash"], "packet_dir": packet["dir"],
             "results": results, "calls": calls,
             "stub": any(c["stub"] for c in calls)}
 
@@ -705,15 +742,16 @@ def state_path_for(workdir):
 
 
 def new_state(run_id):
+    """The empty review state for a run: no verdicts, no outcome yet."""
     return {
         "run_id": run_id,
         "rounds": list(ROUNDS),
         "same_round_limit": SAME_ROUND_LIMIT,
         "total_failure_cap": TOTAL_FAILURE_CAP,
         "total_failures": 0,
-        "stub": False,  # fix G MED-2: True once any verdict was stubbed
+        "stub": False,  # True once any verdict was stubbed
         # Counts keyed by round within this run file -- never by spec hash,
-        # so a mid-run amendment + re-lock cannot reset them (p_g3 bypass).
+        # so a mid-run amendment + re-lock cannot reset them.
         "per_round": {
             r: {"fails_consec": 0, "attempts": 0} for r in ROUNDS
         },
@@ -723,17 +761,18 @@ def new_state(run_id):
 
 
 def save_state(workdir, state):
+    """Write the review state to .pipeline/goldfish.json."""
     path = state_path_for(workdir)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
 
 
-def format_failure(state, rule, round_name):
+def format_failure(state, explanation, round_name):
     """Failure report: the round, verbatim objections, elephant's tries."""
-    fails = [v for v in state["verdicts"]
-             if v["round"] == round_name and v["verdict"] == "FAIL"]
+    fails = [verdict for verdict in state["verdicts"]
+             if verdict["round"] == round_name and verdict["verdict"] == "FAIL"]
     lines = [
-        f"STOP: goldfish loop ends -- FAILURE ({rule}).",
+        f"STOP: goldfish loop ends -- FAILURE ({explanation}).",
         f"round that could not pass: {round_name}",
         f"run: {state['run_id']} "
         f"(failures total {state['total_failures']}, "
@@ -741,14 +780,14 @@ def format_failure(state, rule, round_name):
         f"of {SAME_ROUND_LIMIT})",
         "objections (verbatim):",
     ]
-    for v in fails:
-        for ob in v["objections"]:
-            lines.append(f"  - {ob}")
+    for verdict in fails:
+        for objection in verdict["objections"]:
+            lines.append(f"  - {objection}")
     lines.append("what the elephant tried in response:")
-    for i, v in enumerate(fails, 1):
+    for i, verdict in enumerate(fails, 1):
         lines.append(f"  - after '{round_name}' failure {i} of {len(fails)}: "
-                     f"{v['elephant_response']}")
-    hashes = ", ".join(_short(v["spec_sha"]) for v in fails)
+                     f"{verdict['elephant_response']}")
+    hashes = ", ".join(_short_hash(verdict["spec_sha"]) for verdict in fails)
     lines.append(f"spec hashes across these failures: {hashes} "
                  f"(count keyed by round within run {state['run_id']}; "
                  f"amendment does not reset it)")
@@ -756,60 +795,147 @@ def format_failure(state, rule, round_name):
 
 
 def _spec_sha(workdir):
+    """Hash of the spec now on disk, or "?" if unreadable. Audit only."""
     try:
         data = (Path(workdir) / ".pipeline" / "to-spec.md").read_bytes()
     except OSError:
         return "?"
-    return _sha(data)
+    return _sha256_hex(data)
 
 
-def run_loop(workdir, elephant_respond, run_id, define_spec=None,
+def _end_as_failed(workdir, state, rule, round_name, explanation):
+    """Save a FAIL outcome under `rule`, print the failure report."""
+    state["outcome"] = {"result": "FAIL", "rule": rule,
+                        "round": round_name, "run_id": state["run_id"],
+                        "failures_total": state["total_failures"]}
+    save_state(workdir, state)
+    print(format_failure(state, explanation, round_name), flush=True)
+    return state
+
+
+def _end_on_review_error(workdir, state, error, review_number):
+    """Fail closed: an unusable packet or provider fails the first round."""
+    round_name = ROUNDS[0]
+    round_tally = state["per_round"][round_name]
+    round_tally["attempts"] += 1
+    round_tally["fails_consec"] += 1
+    state["total_failures"] += 1
+    state["verdicts"].append({
+        "seq": review_number, "round": round_name, "verdict": "FAIL",
+        "spec_sha": _spec_sha(workdir),
+        "packet_hash": None,
+        "objections": [str(error)],
+        "elephant_response": "no rework possible; review error",
+        "round_fails_consec": round_tally["fails_consec"],
+    })
+    save_state(workdir, state)
+    return _end_as_failed(workdir, state, "review-error", round_name,
+                          f"review error: {error}")
+
+
+def _record_pass(workdir, state, call, round_name, review_number, spec_sha):
+    """A pass resets the round's consecutive-failure count."""
+    round_tally = state["per_round"][round_name]
+    round_tally["fails_consec"] = 0
+    state["verdicts"].append({
+        "seq": review_number, "round": round_name, "verdict": "PASS",
+        "spec_sha": spec_sha,
+        "packet_hash": call["packet_hash"],
+        "objections": [],
+        "elephant_response": None,
+    })
+    save_state(workdir, state)
+    stub_mark = " STUB" if call.get("stub") else ""
+    print(f"goldfish {round_name}: no objection{stub_mark} "
+          f"(attempt {round_tally['attempts']}, spec {_short_hash(spec_sha)}, "
+          f"packet {call['packet_hash'][:12]})", flush=True)
+
+
+def _record_objection(workdir, state, call, round_name, review_number,
+                      spec_sha, elephant_respond):
+    """Count the failure, hand the objection to the elephant, save both."""
+    round_tally = state["per_round"][round_name]
+    note = call["results"][round_name]["note"]
+    objection = (f"OBJECTION {round_name}: {note}"
+                 if note else f"OBJECTION {round_name}: no reason given.")
+    if call.get("stub"):
+        objection += " [STUB — canned verdict, no model consulted]"
+    print(objection, flush=True)
+    round_tally["fails_consec"] += 1
+    state["total_failures"] += 1
+    response = elephant_respond(round_name, [objection])
+    state["verdicts"].append({
+        "seq": review_number, "round": round_name, "verdict": "FAIL",
+        "spec_sha": spec_sha,
+        "packet_hash": call["packet_hash"],
+        "objections": [objection],
+        "elephant_response": response,
+        "round_fails_consec": round_tally["fails_consec"],
+    })
+    save_state(workdir, state)
+
+
+def _end_as_passed(workdir, state):
+    """Save the PASS outcome: every round of one iteration had no objection."""
+    state["outcome"] = {"result": "PASS", "run_id": state["run_id"],
+                        "rounds": list(ROUNDS),
+                        "failures_total": state["total_failures"]}
+    save_state(workdir, state)
+    stub_mark = " STUB — no model consulted" if state["stub"] else ""
+    print(f"goldfish loop: PASS{stub_mark} -- {len(ROUNDS)} rounds, "
+          f"{state['total_failures']} objection(s) answered, "
+          f"run {state['run_id']}", flush=True)
+    return state
+
+
+def _apply_stop_rules(workdir, state, first_failed_round):
+    """Return the final state if a stop rule fired, else None.
+
+    The same-round rule is checked before the total cap.
+    """
+    round_tally = state["per_round"][first_failed_round]
+    if round_tally["fails_consec"] >= SAME_ROUND_LIMIT:
+        return _end_as_failed(
+            workdir, state, "same-round", first_failed_round,
+            "same-round rule: "
+            f"'{first_failed_round}' failed twice, no third attempt")
+    if state["total_failures"] >= TOTAL_FAILURE_CAP:
+        return _end_as_failed(
+            workdir, state, "total-cap", first_failed_round,
+            "total failure cap: "
+            f"{state['total_failures']} failures "
+            f"(cap {TOTAL_FAILURE_CAP})")
+    return None
+
+
+def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
              test_mode=False):
     """Run rounds until no objection (PASS) or a stop rule fires (FAIL).
 
     Each iteration assembles a fresh packet from the workdir and makes one
     model call per round, so rounds never see each other's verdicts.
     ``elephant_respond``(round,
-    objections) reworks the artifact on disk (never the spec) and returns
-    a response text. Returns the state dict (outcome.result is PASS/FAIL).
-    define_spec (bytes) freezes the spec entry at the Define version —
-    the reviewer judges that, never the current file (fix E).
+    objections) returns a response text. It may rework the files (never the
+    spec); this function does not require it to.
+    Returns the state dict (outcome.result is PASS/FAIL).
+    spec_at_define (bytes) freezes the spec entry at the Define version —
+    the reviewer judges that, never the current file.
     test_mode (bool) comes from the explicit --test-mode CLI flag: only
-    then may the canned-verdict stub stand in for the provider (fix G),
+    then may the canned-verdict stub stand in for the provider,
     and every stubbed verdict is marked STUB.
     """
     workdir = Path(workdir)
     state = new_state(run_id)
-    seq = 0
+    review_number = 0
     iteration = 0
     while True:
         try:
             call = do_review_run(workdir, list(ROUNDS),
-                                 define_spec=define_spec,
+                                 spec_at_define=spec_at_define,
                                  test_mode=test_mode, iteration=iteration)
         except DvcReviewError as exc:
-            seq += 1
-            rnd = ROUNDS[0]
-            st = state["per_round"][rnd]
-            st["attempts"] += 1
-            st["fails_consec"] += 1
-            state["total_failures"] += 1
-            state["verdicts"].append({
-                "seq": seq, "round": rnd, "verdict": "FAIL",
-                "spec_sha": _spec_sha(workdir),
-                "packet_hash": None,
-                "objections": [str(exc)],
-                "elephant_response": "no rework possible; review error",
-                "round_fails_consec": st["fails_consec"],
-            })
-            save_state(workdir, state)
-            state["outcome"] = {"result": "FAIL", "rule": "review-error",
-                                "round": rnd, "run_id": run_id,
-                                "failures_total": state["total_failures"]}
-            save_state(workdir, state)
-            print(format_failure(state, f"review error: {exc}", rnd),
-                  flush=True)
-            return state
+            return _end_on_review_error(workdir, state, exc,
+                                        review_number + 1)
         iteration += 1
         spec_sha = _spec_sha(workdir)
         if call.get("stub"):
@@ -818,100 +944,49 @@ def run_loop(workdir, elephant_respond, run_id, define_spec=None,
                   f"(packet {call['packet_hash'][:12]})", flush=True)
         failed_rounds = [r for r in ROUNDS
                          if call["results"][r]["verdict"] != "pass"]
-        for rnd in ROUNDS:
-            seq += 1
-            st = state["per_round"][rnd]
-            st["attempts"] += 1
-            res = call["results"][rnd]
-            if res["verdict"] == "pass":
-                st["fails_consec"] = 0
-                state["verdicts"].append({
-                    "seq": seq, "round": rnd, "verdict": "PASS",
-                    "spec_sha": spec_sha,
-                    "packet_hash": call["packet_hash"],
-                    "objections": [],
-                    "elephant_response": None,
-                })
-                save_state(workdir, state)
-                stub_mark = " STUB" if call.get("stub") else ""
-                print(f"goldfish {rnd}: no objection{stub_mark} "
-                      f"(attempt {st['attempts']}, spec {_short(spec_sha)}, "
-                      f"packet {call['packet_hash'][:12]})", flush=True)
-                continue
-            ob = (f"OBJECTION {rnd}: {res['note']}"
-                  if res["note"] else f"OBJECTION {rnd}: no reason given.")
-            if call.get("stub"):
-                ob += " [STUB — canned verdict, no model consulted]"
-            print(ob, flush=True)
-            st["fails_consec"] += 1
-            state["total_failures"] += 1
-            response = elephant_respond(rnd, [ob])
-            state["verdicts"].append({
-                "seq": seq, "round": rnd, "verdict": "FAIL",
-                "spec_sha": spec_sha,
-                "packet_hash": call["packet_hash"],
-                "objections": [ob],
-                "elephant_response": response,
-                "round_fails_consec": st["fails_consec"],
-            })
-            save_state(workdir, state)
+        for round_name in ROUNDS:
+            review_number += 1
+            state["per_round"][round_name]["attempts"] += 1
+            if call["results"][round_name]["verdict"] == "pass":
+                _record_pass(workdir, state, call, round_name, review_number,
+                             spec_sha)
+            else:
+                _record_objection(workdir, state, call, round_name,
+                                  review_number, spec_sha, elephant_respond)
         if not failed_rounds:
-            state["outcome"] = {"result": "PASS", "run_id": run_id,
-                                "rounds": list(ROUNDS),
-                                "failures_total": state["total_failures"]}
-            save_state(workdir, state)
-            stub_mark = " STUB — no model consulted" if state["stub"] else ""
-            print(f"goldfish loop: PASS{stub_mark} -- {len(ROUNDS)} rounds, "
-                  f"{state['total_failures']} objection(s) answered, "
-                  f"run {run_id}", flush=True)
+            return _end_as_passed(workdir, state)
+        if _apply_stop_rules(workdir, state, failed_rounds[0]) is not None:
             return state
-        first = failed_rounds[0]
-        st = state["per_round"][first]
-        if st["fails_consec"] >= SAME_ROUND_LIMIT:
-            state["outcome"] = {"result": "FAIL", "rule": "same-round",
-                                "round": first, "run_id": run_id,
-                                "failures_total": state["total_failures"]}
-            save_state(workdir, state)
-            print(format_failure(state, "same-round rule: "
-                                 f"'{first}' failed twice, no third attempt",
-                                 first), flush=True)
-            return state
-        if state["total_failures"] >= TOTAL_FAILURE_CAP:
-            state["outcome"] = {"result": "FAIL", "rule": "total-cap",
-                                "round": first, "run_id": run_id,
-                                "failures_total": state["total_failures"]}
-            save_state(workdir, state)
-            print(format_failure(state, "total failure cap: "
-                                 f"{state['total_failures']} failures "
-                                 f"(cap {TOTAL_FAILURE_CAP})", first),
-                  flush=True)
-            return state
+        # The message says "reworks", but only elephant_respond could do that,
+        # and the unattended runner's version only records a response.
         print("elephant reworks the artifact; "
               "re-reviewing from the top", flush=True)
         # loop: fresh packet, fresh call; consecutive counts persist.
 
 
 def make_run_id():
+    """A new id from the time, process id and a random number."""
     return (f"{int(time.time())}x{os.getpid()}x{random.randint(0, 65535):04x}")
 
 
 def cmd_packet(args):
     """Assemble a packet for a workdir; print its path and hash."""
-    pkt = do_packet(args.workdir)
-    print(f"packet: {pkt['dir']}")
-    print(f"hash: {pkt['packet_hash']} "
-          f"({pkt['files']} files, ~{pkt['tokens']} tokens)")
+    packet = do_packet(args.workdir)
+    print(f"packet: {packet['dir']}")
+    print(f"hash: {packet['packet_hash']} "
+          f"({packet['files']} files, ~{packet['tokens']} tokens)")
     return 0
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Blind goldfish review (no approve)")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("packet", help="assemble the hash-locked review packet")
-    p.add_argument("--workdir", default=".")
-    ns = ap.parse_args(argv)
-    if ns.cmd == "packet":
-        return cmd_packet(ns)
+    """Command line: the `packet` command only."""
+    parser = argparse.ArgumentParser(description="Blind goldfish review (no approve)")
+    subcommands = parser.add_subparsers(dest="cmd", required=True)
+    packet_parser = subcommands.add_parser("packet", help="assemble the hash-locked review packet")
+    packet_parser.add_argument("--workdir", default=".")
+    args = parser.parse_args(argv)
+    if args.cmd == "packet":
+        return cmd_packet(args)
     return 2
 
 

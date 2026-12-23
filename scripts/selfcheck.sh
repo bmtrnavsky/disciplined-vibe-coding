@@ -8,7 +8,7 @@
 # runner and asserts on real output (exit codes, reports, stop rules).
 #   python tests/dvc_behavioural.py
 # A green result from THIS script without a green behavioural run means nothing.
-# Acceptance checks (lint): the STORM must-fix panel strings are present.
+# Acceptance checks (lint): the strings the design review required are present.
 # Six checks: gate enforcement/bypass logging, teardown second-failure
 # rule, rung step-up rule, goldfish hardening, 1.0 bar measurement,
 # secret-scanning line. Plus syntax sanity (hook compiles, python compiles).

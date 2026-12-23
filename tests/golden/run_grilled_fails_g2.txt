@@ -1,0 +1,129 @@
+$ dvc_run 'add a retry' []
+--- stdout
+dvc_run: job='add a retry' workdir=<tmp>/work
+[Define]
+spec: grilled spec loaded, not overwritten (grilled-by line found); pass --overwrite-grilled-spec to replace it
+locked .pipeline/to-spec.md sha256:<hex>
+run: <run>
+GATE PASS: G1 define/spec-locked — job recorded in the spec and the lock still hashes it.
+GATE FAIL: G2 economy/rung-declared — rung "probe" is not on the ladder (one-liner, micro-spec, full-spec, project). Stopping before Plan.
+report: <tmp>/work/.pipeline/run-report.md
+
+--- stderr
+
+--- returned 1
+=== work: .pipeline/run-report.md
+# Run report -- add a retry
+
+Result: FAILED
+The run failed at gate G2 (economy/rung-declared): rung "probe" is not on the ladder (one-liner, micro-spec, full-spec, project). It stopped before Plan.
+
+Run: <run> - <date> - took <secs>s - workdir <tmp>/work
+
+## 1. What was built
+
+- Job: add a retry
+- Spec: .pipeline/to-spec.md (locked sha256:<hex>)
+  Rung: rung: probe
+- Plan: none written (the run stopped before Plan)
+- Build: never ran
+- Outputs on disk: .pipeline/to-spec.md, .pipeline/spec.lock, .pipeline/wayfinder.md, .pipeline/run-report.md
+
+## 2. What the goldfish objected to
+
+Teardown never ran, so the goldfish reviewed nothing.
+
+## 3. What changed in response
+
+Teardown never ran, so nothing changed.
+
+## 4. How many rounds it took
+
+No rounds ran -- the run stopped before Teardown.
+
+## 5. Gates
+
+- G1 define/spec-locked: PASS -- job recorded in the spec and the lock still hashes it
+- G2 economy/rung-declared: FAIL -- rung "probe" is not on the ladder (one-liner, micro-spec, full-spec, project)
+- G3: never ran -- the run stopped before it
+- G4: never ran -- the run stopped before it
+- G5: never ran -- the run stopped before it
+- G6: never ran -- the run stopped before it
+- G7: never ran -- the run stopped before it
+
+Advisory (no machine check can evaluate these; they never block):
+
+- A1 spec-drift: ADVISORY -- a DECLARED change (lock re-hashed with who/why) is visibility; undeclared drift fails gate G7 at Verify
+- A2 step-up/blast-radius: ADVISORY -- judging irreversible/production blast radius needs a human; the run cannot tell
+- A3 intake interview: ADVISORY -- needs a human; the autonomous run records assumptions instead
+- A4 overseer pre-step: ADVISORY -- advisory and fail-open by design; nudges, never blocks
+- A5 MONEY strong-review: ADVISORY -- needs a user plus a strong model; neither is in the run
+- A6 commit secret-scan: ADVISORY -- dvc_run performs no Commit stage; enforced where commits happen
+
+## 6. Did the spec move
+
+- Lock at Define: sha256:<hex>; now: sha256:<hex>.
+- The spec did not move during the run.
+- Declarations: none recorded in the lock.
+
+## 7. Why it stopped
+
+The run failed at gate G2 (economy/rung-declared): rung "probe" is not on the ladder (one-liner, micro-spec, full-spec, project). It stopped before Plan.
+
+
+## 8. Run history in this workdir
+
+- History file: <tmp>/history/<hex>.json (outside the workdir, so the build cannot rewrite it; integrity: empty).
+
+- Runs recorded: 1 (oldest first).
+- <run>: FAILED -- add a retry (0 rounds, rule -, <date>)
+
+=== work: .pipeline/runs.json
+[
+  {
+    "run_id": "<run>",
+    "job": "add a retry",
+    "outcome": "FAILED",
+    "rule": "-",
+    "rounds": 0,
+    "when": "<date>",
+    "prev": "genesis",
+    "hash": "<hex>"
+  }
+]
+
+=== work: .pipeline/spec.lock
+{
+  "spec": ".pipeline/to-spec.md",
+  "sha256": "<hex>",
+  "locked_at": <epoch>,
+  "declarations": []
+}
+
+=== work: .pipeline/to-spec.md
+# To-spec
+grilled-by: grill-with-docs
+
+Job: add a retry
+
+rung: probe
+
+=== work: .pipeline/wayfinder.md
+# Wayfinder — dvc_run
+
+- G1: PASS — job recorded in the spec and the lock still hashes it
+- G2: FAIL — rung "probe" is not on the ladder (one-liner, micro-spec, full-spec, project)
+
+=== history: <hex>.json
+[
+  {
+    "run_id": "<run>",
+    "job": "add a retry",
+    "outcome": "FAILED",
+    "rule": "-",
+    "rounds": 0,
+    "when": "<date>",
+    "prev": "genesis",
+    "hash": "<hex>"
+  }
+]

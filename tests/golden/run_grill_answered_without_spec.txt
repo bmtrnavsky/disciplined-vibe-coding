@@ -1,0 +1,106 @@
+$ dvc_run 'add a retry' []
+--- stdout
+dvc_run: job='add a retry' workdir=<tmp>/work
+[Define]
+STOP: NEEDS INPUT — grill rounds are answered but no grilled spec is on disk (no 'grilled-by: grill-with-docs' line in .pipeline/to-spec.md); finish the grill's step 8 interactively
+report: <tmp>/work/.pipeline/run-report.md
+
+--- stderr
+
+--- returned 4
+=== work: .pipeline/grill/add-a-retry-round-1.md
+status: answered
+
+=== work: .pipeline/grill/other-job-round-1.md
+status: open
+
+=== work: .pipeline/run-report.md
+# Run report -- add a retry
+
+Result: NEEDS INPUT
+The run did not start: grill rounds are answered but no grilled spec is on disk (no 'grilled-by: grill-with-docs' line in .pipeline/to-spec.md); finish the grill's step 8 interactively. No spec was written and nothing was built.
+
+Run: never started - <date> - took <secs>s - workdir <tmp>/work
+
+## 1. What was built
+
+- Job: add a retry
+- Spec: .pipeline/to-spec.md unreadable ([Errno 2] No such file or directory: '<tmp>/work/.pipeline/to-spec.md')
+- Plan: none written (the run stopped before Plan)
+- Build: never ran
+- Outputs on disk: .pipeline/run-report.md
+
+## 2. What the goldfish objected to
+
+Teardown never ran, so the goldfish reviewed nothing.
+
+## 3. What changed in response
+
+Teardown never ran, so nothing changed.
+
+## 4. How many rounds it took
+
+No rounds ran -- the run stopped before Teardown.
+
+## 5. Gates
+
+- G1: never ran -- the run stopped before it
+- G2: never ran -- the run stopped before it
+- G3: never ran -- the run stopped before it
+- G4: never ran -- the run stopped before it
+- G5: never ran -- the run stopped before it
+- G6: never ran -- the run stopped before it
+- G7: never ran -- the run stopped before it
+
+Advisory (no machine check can evaluate these; they never block):
+
+- A1 spec-drift: ADVISORY -- a DECLARED change (lock re-hashed with who/why) is visibility; undeclared drift fails gate G7 at Verify
+- A2 step-up/blast-radius: ADVISORY -- judging irreversible/production blast radius needs a human; the run cannot tell
+- A3 intake interview: ADVISORY -- needs a human; the autonomous run records assumptions instead
+- A4 overseer pre-step: ADVISORY -- advisory and fail-open by design; nudges, never blocks
+- A5 MONEY strong-review: ADVISORY -- needs a user plus a strong model; neither is in the run
+- A6 commit secret-scan: ADVISORY -- dvc_run performs no Commit stage; enforced where commits happen
+
+## 6. Did the spec move
+
+- The spec is unreadable now ([Errno 2] No such file or directory: '<tmp>/work/.pipeline/to-spec.md'); lock was sha256:?.
+
+## 7. Why it stopped
+
+The run did not start: grill rounds are answered but no grilled spec is on disk (no 'grilled-by: grill-with-docs' line in .pipeline/to-spec.md); finish the grill's step 8 interactively. No spec was written and nothing was built.
+
+
+## 8. Run history in this workdir
+
+- History file: <tmp>/history/<hex>.json (outside the workdir, so the build cannot rewrite it; integrity: empty).
+
+- Runs recorded: 1 (oldest first).
+- never started: NEEDS INPUT -- add a retry (0 rounds, rule -, <date>)
+
+=== work: .pipeline/runs.json
+[
+  {
+    "run_id": "never started",
+    "job": "add a retry",
+    "outcome": "NEEDS INPUT",
+    "rule": "-",
+    "rounds": 0,
+    "when": "<date>",
+    "prev": "genesis",
+    "hash": "<hex>"
+  }
+]
+
+=== history: <hex>.json
+[
+  {
+    "run_id": "never started",
+    "job": "add a retry",
+    "outcome": "NEEDS INPUT",
+    "rule": "-",
+    "rounds": 0,
+    "when": "<date>",
+    "prev": "genesis",
+    "hash": "<hex>"
+  }
+]

@@ -1,0 +1,87 @@
+$ check, no lock
+--- stdout
+
+--- stderr
+BLOCKED: lock missing or unreadable ([Errno 2] No such file or directory: '<tmp>/work/.pipeline/spec.lock')
+
+--- returned 2
+$ declare, no lock
+--- stdout
+
+--- stderr
+BLOCKED: lock missing or unreadable ([Errno 2] No such file or directory: '<tmp>/work/.pipeline/spec.lock')
+
+--- returned 2
+$ lock, no spec
+--- stdout
+
+--- stderr
+
+--- raised FileNotFoundError: [Errno 2] No such file or directory: '<tmp>/work/.pipeline/to-spec.md'
+$ lock outside
+--- stdout
+
+--- stderr
+BLOCKED: spec path escapes workdir: ../x
+
+--- returned 2
+$ lock
+--- stdout
+locked .pipeline/to-spec.md sha256:<hex>
+
+--- stderr
+
+--- returned 0
+$ check clean
+--- stdout
+clean sha256:<hex>
+
+--- stderr
+
+--- returned 0
+$ check drift
+--- stdout
+
+--- stderr
+DRIFT: spec changed since lock (lock <hex> != current <hex>); run `declare --by NAME --why REASON` to record it
+
+--- returned 1
+$ check outside
+--- stdout
+
+--- stderr
+BLOCKED: spec unreadable (spec path escapes workdir: ../x)
+
+--- returned 2
+$ declare outside
+--- stdout
+
+--- stderr
+BLOCKED: spec unreadable (spec path escapes workdir: ../x)
+
+--- returned 2
+$ declare
+--- stdout
+declared by Brad: scope grew (now <hex>)
+
+--- stderr
+
+--- returned 0
+$ check again
+--- stdout
+clean sha256:<hex>
+
+--- stderr
+
+--- returned 0
+$ check broken lock
+--- stdout
+
+--- stderr
+BLOCKED: lock missing or unreadable (lock <tmp>/work/.pipeline/spec.lock is not a valid spec lock)
+
+--- returned 2
+=== work: .pipeline/spec.lock
+{}
+=== work: .pipeline/to-spec.md
+two
