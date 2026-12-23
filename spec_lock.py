@@ -66,14 +66,18 @@ def _resolve_spec(workdir, spec_rel):
 def cmd_lock(workdir, spec_rel):
     """Hash the spec and write a fresh lock with no declarations.
 
-    Returns 0, or 2 when the spec path escapes the workdir.
+    Returns 0, or 2 when the spec path escapes the workdir or cannot be read.
     """
     try:
         spec_path = _resolve_spec(workdir, spec_rel)
     except ValueError as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)
         return 2
-    digest = sha256_file(spec_path)  # a missing spec raises; not caught here
+    try:
+        digest = sha256_file(spec_path)
+    except OSError as exc:
+        print(f"BLOCKED: spec unreadable ({exc})", file=sys.stderr)
+        return 2
     lock = {
         "spec": spec_rel,
         "sha256": digest,

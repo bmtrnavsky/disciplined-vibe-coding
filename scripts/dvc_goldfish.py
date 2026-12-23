@@ -1007,8 +1007,15 @@ def make_run_id():
 
 
 def cmd_packet(args):
-    """Assemble a packet for a workdir; print its path and hash."""
-    packet = do_packet(args.workdir)
+    """Assemble a packet for a workdir; print its path and hash.
+
+    Returns 0, or 2 when the packet is refused, such as for a missing spec.
+    """
+    try:
+        packet = do_packet(args.workdir)
+    except DvcReviewError as exc:
+        print(f"BLOCKED: {exc}", file=sys.stderr)
+        return 2
     print(f"packet: {packet['dir']}")
     print(f"hash: {packet['packet_hash']} "
           f"({packet['files']} files, ~{packet['tokens']} tokens)")
