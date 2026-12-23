@@ -1,0 +1,26 @@
+$ packet, no spec
+--- stdout
+
+--- stderr
+
+--- raised DvcReviewError: packet cannot be assembled: spec unreadable ([Errno 2] No such file or directory: '<tmp>/work/.pipeline/to-spec.md'); failing closed
+$ packet
+--- stdout
+packet: <tmp>/work/.pipeline/packets/<hex>
+hash: <hex> (5 files, ~<n> tokens)
+
+--- stderr
+
+--- returned 0
+=== work: packet file lock-pending.txt
+=== work: packet file outputs-inventory.txt
+=== work: packet file EMPTY.txt
+=== work: packet file to-spec.md
+=== work: packet file out.txt
+=== work: .pipeline/to-spec.md
+one
+
+=== work: data.bin
+��
+=== work: out.txt
+built

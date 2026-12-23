@@ -1,0 +1,241 @@
+$ check, no log
+--- stdout
+STAGE GATE DEFECT: no stage log (.pipeline/stages.jsonl): every stage is unlogged, which counts as an unlogged bypass
+
+--- stderr
+
+--- returned 1
+$ check, empty log
+--- stdout
+STAGE GATE DEFECT: stage log is empty: every stage is unlogged
+
+--- stderr
+
+--- returned 1
+$ check, bad line
+--- stdout
+STAGE GATE DEFECT: stage log line 1 is not JSON (Expecting value: line 1 column 1 (char 0)); the log is not advisory
+
+--- stderr
+
+--- returned 1
+$ check, bad stage
+--- stdout
+STAGE GATE DEFECT: stage log line 1 names no real stage: {"stage": "Nope"}
+
+--- stderr
+
+--- returned 1
+$ log Nope PASS
+--- stdout
+
+--- stderr
+
+--- SystemExit "unknown stage 'Nope'; one of Define, Economy, Plan, Teardown, Build, Verify"
+$ log bad result
+--- stdout
+
+--- stderr
+
+--- SystemExit "unknown result 'MAYBE'; PASS, FAIL or BYPASS"
+$ bypass without reason
+--- stdout
+
+--- stderr
+
+--- SystemExit 'a bypass needs --by and --why: an unlogged bypass is a pipeline defect'
+$ log Define PASS
+--- stdout
+PASS recorded: Define G1
+
+--- stderr
+
+--- returned 0
+$ check before Plan
+--- stdout
+STAGE GATE DEFECT: unlogged stage(s) before Plan: Economy — no PASS or logged bypass, so it reads as an unlogged bypass
+
+--- stderr
+
+--- returned 1
+$ check all, missing
+--- stdout
+STAGE GATE DEFECT: unlogged stage(s): Economy, Plan, Teardown, Build, Verify — no PASS or logged bypass, so it reads as an unlogged bypass
+
+--- stderr
+
+--- returned 1
+$ check bad stage name
+--- stdout
+
+--- stderr
+
+--- SystemExit "unknown stage 'Nope'; one of Define, Economy, Plan, Teardown, Build, Verify"
+$ log Economy FAIL
+--- stdout
+FAIL recorded: Economy G2
+
+--- stderr
+
+--- returned 0
+$ check uncleared fail
+--- stdout
+STAGE GATE DEFECT: gate G2 FAILED at Economy and no later PASS at Economy; a failed gate blocks the next stage
+
+--- stderr
+
+--- returned 1
+$ log Economy PASS
+--- stdout
+PASS recorded: Economy G2
+
+--- stderr
+
+--- returned 0
+$ log Plan PASS
+--- stdout
+PASS recorded: Plan G3
+
+--- stderr
+
+--- returned 0
+$ log Build PASS
+--- stdout
+PASS recorded: Build G5
+
+--- stderr
+
+--- returned 0
+$ check build without teardown
+--- stdout
+STAGE GATE DEFECT: pre-build gate: Build was recorded with no Teardown pass since the last Define/Economy/Plan record; teardown reviews spec and plan before code
+
+--- stderr
+
+--- returned 1
+$ log Define PASS
+--- stdout
+PASS recorded: Define G1
+
+--- stderr
+
+--- returned 0
+$ log Economy PASS
+--- stdout
+PASS recorded: Economy G2
+
+--- stderr
+
+--- returned 0
+$ log Plan PASS
+--- stdout
+PASS recorded: Plan G3
+
+--- stderr
+
+--- returned 0
+$ bypass teardown
+--- stdout
+BYPASS recorded: Teardown G4
+
+--- stderr
+
+--- returned 0
+$ log Build PASS
+--- stdout
+PASS recorded: Build G5
+
+--- stderr
+
+--- returned 0
+$ check late
+--- stdout
+STAGE GATE DEFECT: Build is recorded while checking the stages before Build; the gate was not asked before the stage ran
+
+--- stderr
+
+--- returned 1
+$ log Verify PASS
+--- stdout
+PASS recorded: Verify G7
+
+--- stderr
+
+--- returned 0
+$ check all ok
+--- stdout
+stage gates: OK: whole pipeline: 6 stage(s) passed or bypassed (1 logged bypass(es)); 1 loop(s)
+
+--- stderr
+
+--- returned 0
+$ log Define PASS
+--- stdout
+PASS recorded: Define G1
+
+--- stderr
+
+--- returned 0
+$ check second loop
+--- stdout
+STAGE GATE DEFECT: loop 2 of 2: unlogged stage(s): Economy, Plan, Teardown, Build, Verify — no PASS or logged bypass, so it reads as an unlogged bypass
+
+--- stderr
+
+--- returned 1
+$ log Plan PASS
+--- stdout
+PASS recorded: Plan G3
+
+--- stderr
+
+--- returned 0
+$ log Economy PASS
+--- stdout
+PASS recorded: Economy G2
+
+--- stderr
+
+--- returned 0
+$ check step back
+--- stdout
+STAGE GATE DEFECT: loop 2 of 2: stage order defect: Economy recorded after Plan with no failed gate before it; rework may step back only right after a FAIL, and a new loop starts with Define after a Verify pass
+
+--- stderr
+
+--- returned 1
+$ log Teardown PASS
+--- stdout
+
+--- stderr
+
+--- SystemExit 'plan path escapes workdir: ../nope.md'
+$ log Teardown PASS
+--- stdout
+
+--- stderr
+
+--- SystemExit 'plan not found: <tmp>/work/missing.md'
+$ log Teardown PASS
+--- stdout
+PASS recorded: Teardown G4
+
+--- stderr
+
+--- returned 0
+=== work: .pipeline/stages.jsonl
+{"format": "dvc-stage-v1", "gate": "G1", "reason": "", "result": "PASS", "stage": "Define", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G2", "reason": "", "result": "PASS", "stage": "Economy", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G3", "reason": "", "result": "PASS", "stage": "Plan", "ts": "<date>"}
+{"by": "Brad", "format": "dvc-stage-v1", "gate": "G4", "reason": "", "result": "BYPASS", "stage": "Teardown", "ts": "<date>", "why": "small"}
+{"format": "dvc-stage-v1", "gate": "G5", "reason": "", "result": "PASS", "stage": "Build", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G7", "reason": "", "result": "PASS", "stage": "Verify", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G1", "reason": "", "result": "PASS", "stage": "Define", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G3", "reason": "", "result": "PASS", "stage": "Plan", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G2", "reason": "", "result": "PASS", "stage": "Economy", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G4", "plan": "plan.md", "plan_digest": "<hex>", "reason": "", "result": "PASS", "stage": "Teardown", "ts": "<date>"}
+
+=== work: plan.md
+# Plan
+
+- a

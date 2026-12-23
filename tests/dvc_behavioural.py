@@ -31,7 +31,7 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-for _p in (str(ROOT), str(ROOT / "scripts")):
+for _p in (str(ROOT), str(ROOT / "scripts"), str(ROOT / "tests")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
@@ -1691,6 +1691,323 @@ class TestGoldfishRedirectRefusal(unittest.TestCase):
                              ("ROUND consequence: PASS", "r1", 3, 4))
         self.assertEqual(hits, [("POST", "/chat/completions",
                                  f"Bearer {self.KEY}")])
+
+
+class TestRecordedRuns(unittest.TestCase):
+    """Output, exit codes and saved files match tests/golden/ exactly."""
+
+    def test_every_scenario_matches_its_recording(self):
+        import golden_scenarios as golden
+
+        recorded = {p.stem for p in golden.GOLDEN_DIR.glob("*.txt")}
+        self.assertEqual(recorded, set(golden.SCENARIOS))
+        for name in golden.SCENARIOS:
+            with self.subTest(scenario=name):
+                expected = (golden.GOLDEN_DIR / f"{name}.txt").read_bytes()
+                self.assertEqual(golden.play(name),
+                                 expected.decode("utf-8").replace("\r\n", "\n"))
+
+
+class TestRefusalBranches(unittest.TestCase):
+    """What each helper returns when it cannot do its job."""
+
+    def put(self, work, rel, text):
+        path = work / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def unreadable(self):
+        from unittest import mock
+        error = OSError("denied")
+        return mock.patch.multiple(Path, read_text=mock.Mock(side_effect=error),
+                                   read_bytes=mock.Mock(side_effect=error))
+
+    def test_spec_locked_gate(self):
+        from unittest import mock
+        check = dvc_gates.check_spec_locked
+        with fresh_workdir() as work:
+            self.assertEqual(check(work, "  "),
+                             (False, "no job input: --job was empty"))
+            self.assertEqual(check(work, "j"),
+                             (False, ".pipeline/to-spec.md missing"))
+            self.put(work, ".pipeline/to-spec.md", "Job: j\n")
+            self.assertEqual(check(work, "j"), (False, (
+                ".pipeline/spec.lock missing (spec never locked at Define)")))
+            self.put(work, ".pipeline/spec.lock",
+                     json.dumps({"spec": "s", "sha256": "0"}))
+            self.assertEqual(check(work, "j"), (False, (
+                "spec no longer matches its Define lock")))
+            with mock.patch.object(spec_lock, "read_lock",
+                                   side_effect=ValueError("bad")):
+                self.assertEqual(check(work, "j"),
+                                 (False, "spec lock unreadable (bad)"))
+            with self.unreadable():
+                self.assertEqual(check(work, "j"),
+                                 (False, "spec unreadable (denied)"))
+
+    def test_rung_checks(self):
+        with fresh_workdir() as work:
+            self.assertFalse(dvc_gates.check_rung_declared(work)[0])
+            self.assertEqual(dvc_gates.check_runner_rung(work),
+                             (True, "rung not graded here; G2 grades it"))
+            self.put(work, ".pipeline/to-spec.md", "no sentence\n")
+            self.assertEqual(dvc_gates.check_rung_declared(work),
+                             (False, 'no "rung:" sentence in to-spec'))
+
+    def test_plan_build_and_stability_gates(self):
+        from unittest import mock
+        with fresh_workdir() as work:
+            self.assertEqual(dvc_gates.check_plan_shaped(work), (
+                False, "no plan file in .pipeline/plans/"))
+            self.put(work, ".pipeline/plans/01.md", "x\n")
+            with self.unreadable():
+                self.assertEqual(dvc_gates.check_plan_shaped(work),
+                                 (False, "plan files unreadable"))
+            self.assertEqual(dvc_gates.check_build(0, False), (
+                False, "NOT BUILT: no --build command; nothing executed"))
+            self.assertEqual(dvc_gates.check_build("timeout", True, 7), (
+                False, "build timed out after 7s; killed so an unattended "
+                       "run cannot hang"))
+            self.assertEqual(dvc_gates.check_spec_stable(work, "h"), (
+                False, "spec unreadable ([Errno 2] No such file or directory: "
+                       f"{str(work / '.pipeline' / 'to-spec.md')!r})"))
+            self.put(work, ".pipeline/to-spec.md", "moved\n")
+            ok, why = dvc_gates.check_spec_stable(work, "a" * 64)
+            self.assertFalse(ok)
+            self.assertTrue(why.endswith(") with no declaration"), why)
+            self.assertEqual(dvc_gates._decl_key("junk"), (None, None))
+
+    def test_goldfish_config_and_url(self):
+        from unittest import mock
+        import socket
+        for raw in ("abc", "0"):
+            with mock.patch.dict(os.environ,
+                                 {"DVC_GOLDFISH_MAX_TOKENS": raw}):
+                with self.assertRaisesRegex(gf.DvcReviewError,
+                                            "positive integer"):
+                    gf._config()
+        with self.assertRaisesRegex(gf.DvcReviewError, "no hostname"):
+            gf._validate_base_url("https:///v1")
+        for url in ("https://8.8.8.8/v1", "https://example.invalid/v1"):
+            self.assertEqual(gf._validate_base_url(url), url)
+        with mock.patch.object(gf.socket, "getaddrinfo",
+                               side_effect=socket.gaierror("nope")):
+            with self.assertRaisesRegex(gf.DvcReviewError,
+                                        "could not be resolved"):
+                gf._validate_base_url("https://x.invalid/v1", resolve=True)
+        with mock.patch.dict(os.environ, {"DVC_TEST_MODE": "1",
+                                          "DVC_GOLDFISH_STUB": " ; "}):
+            self.assertIsNone(gf._stub_tokens(True))
+
+    def test_packet_refusals(self):
+        from unittest import mock
+        with fresh_workdir() as work:
+            self.put(work, ".pipeline/to-spec.md", "spec\n")
+            self.put(work, ".pipeline/plans/01.md", "plan\n")
+            real = gf._safe_read_bytes
+
+            def no_plan(root, path, rel):
+                if rel.startswith(".pipeline/plans"):
+                    raise OSError("gone")
+                return real(root, path, rel)
+
+            with mock.patch.object(gf, "_safe_read_bytes", no_plan):
+                names = [n for n, _ in gf._packet_files(work)]
+            self.assertNotIn(".pipeline/plans/01.md", names)
+            target = work / "f.txt"
+            target.write_text("x", encoding="utf-8")
+            root = work.resolve()
+            for name, message in (("resolve", "cannot resolve"),
+                                  ("open", "cannot open"),
+                                  ("fdopen", "cannot read")):
+                owner = Path if name == "resolve" else gf.os
+                with mock.patch.object(owner, name, side_effect=OSError("no")):
+                    with self.assertRaisesRegex(gf.DvcReviewError, message):
+                        gf._safe_read_bytes(root, target, "f.txt")
+            target.write_bytes(b"x" * (gf.MAX_FILE_BYTES + 1))
+            with self.assertRaisesRegex(gf.DvcReviewError, "per-file cap"):
+                gf._collect_outputs(work)
+            target.unlink()
+            for i in range(gf.MAX_OUTPUT_FILES + 1):
+                (work / f"n{i}").write_text("x", encoding="utf-8")
+            with self.assertRaisesRegex(gf.DvcReviewError, "file cap"):
+                gf._collect_outputs(work)
+
+    def test_packet_size_write_and_swap(self):
+        from unittest import mock
+        with fresh_workdir() as work:
+            self.put(work, ".pipeline/to-spec.md", "spec\n")
+            with mock.patch.dict(os.environ, {"DVC_GOLDFISH_MAX_TOKENS": "1"}):
+                with self.assertRaisesRegex(gf.DvcReviewError, "goldfish cap"):
+                    gf.do_packet(work)
+            with mock.patch.object(gf.dvc_report, "safe_write_text",
+                                   side_effect=OSError("no")):
+                with self.assertRaisesRegex(gf.DvcReviewError,
+                                            "write to manifest.json"):
+                    gf.do_packet(work)
+            packet = Path(gf.do_packet(work)["dir"])
+            manifest = json.loads(
+                (packet / "manifest.json").read_text(encoding="utf-8"))
+            (packet / ".pipeline" / "to-spec.md").write_text("swapped")
+            with self.assertRaisesRegex(gf.DvcReviewError, "swapped packet"):
+                gf._verify_packet(packet, manifest)
+
+    def test_brief_and_verdicts(self):
+        from unittest import mock
+        with mock.patch.object(gf, "REPO_ROOT", Path("/nonexistent")):
+            with self.assertRaisesRegex(gf.DvcReviewError, "missing templates"):
+                gf.load_brief_template()
+        with mock.patch.object(gf, "load_brief_template",
+                               return_value="{{OTHER}}"):
+            with self.assertRaisesRegex(gf.DvcReviewError, "unfilled"):
+                gf.build_brief(["consequence"])
+        self.assertEqual(
+            gf.parse_verdicts("ROUND consequence: PASS but cannot judge",
+                              ["consequence"])["consequence"][0], "FAIL")
+        with self.assertRaisesRegex(gf.DvcReviewError, "names no verdict"):
+            gf.parse_verdicts("nothing", ["consequence"])
+
+    def test_review_run_errors_and_call_records(self):
+        from unittest import mock
+        env = {"DVC_GOLDFISH_API_KEY": ""}
+        with fresh_workdir() as work, mock.patch.dict(os.environ, env):
+            self.put(work, ".pipeline/to-spec.md", "spec\n")
+            with self.assertRaisesRegex(gf.DvcReviewError,
+                                        "round 'consequence': "):
+                with mock.patch.object(gf, "_validate_base_url"):
+                    gf.do_review_run(work, ["consequence"])
+            self.put(work, gf.REVIEWS_REL + "/call-junk.json", "{}")
+            with mock.patch.object(gf, "_provider_call",
+                                   return_value=("nonsense", "", 3, 4)):
+                out = gf.do_review_run(work, ["consequence"])
+            call = out["calls"][0]
+            self.assertEqual(call["results"]["consequence"]["verdict"], "fail")
+            self.assertEqual(call["provider_request_id"], "stub-0001")
+            self.assertEqual((call["tokens_in"], call["tokens_out"]), (3, 4))
+            self.assertFalse(out["stub"])
+            self.assertEqual(gf._spec_sha(work / "missing"), "?")
+
+    def test_provider_without_key_or_with_junk_reply(self):
+        from unittest import mock
+        cfg = {"base_url": "https://x.invalid", "key_env": "K"}
+        with mock.patch.object(gf, "_validate_base_url"):
+            with mock.patch.dict(os.environ, {"K": ""}):
+                with self.assertRaisesRegex(gf.DvcReviewError, "no provider key"):
+                    gf._provider_call(cfg, "m", "s", "u")
+            with mock.patch.dict(os.environ, {"K": "fake"}), \
+                 mock.patch.object(gf, "_provider_opener") as opener:
+                opener.return_value.open.return_value.__enter__.return_value \
+                    .read.return_value = b"junk"
+                with self.assertRaisesRegex(gf.DvcReviewError, "unparseable"):
+                    gf._provider_call(cfg, "m", "s", "u")
+
+    def test_history_and_report_edges(self):
+        from unittest import mock
+        with fresh_workdir() as work, mock.patch.dict(
+                os.environ, {"DVC_HISTORY_DIR": str(work / "h")}):
+            path = dvc_report.history_path_for(work)
+            path.parent.mkdir()
+            for text, verdict in (("[]", "empty"), ("{}", "tampered")):
+                path.write_text(text, encoding="utf-8")
+                self.assertEqual(dvc_report.history_integrity(work), verdict)
+            path.unlink()
+            self.put(work, dvc_report.RUNS_REL,
+                     json.dumps([{"run_id": "old"}]))
+            rows = dvc_report.append_history(work, {"run_id": "new"})
+            self.assertEqual([r["run_id"] for r in rows], ["old", "new"])
+            self.assertEqual(rows[1]["prev"], rows[0]["hash"])
+            self.assertEqual(dvc_report.history_integrity(work), "ok")
+            self.assertEqual(dvc_report._section8_history([]), [
+                "## 8. Run history in this workdir", "",
+                "This is the first recorded run here."])
+            record = dvc_report.new_record("j")
+            record["locked_hash"] = "a" * 64
+            self.put(work, ".pipeline/to-spec.md", "no rung\n")
+            self.assertIn("  Rung: no rung sentence in the spec",
+                          dvc_report._section1(work, record))
+            for bad in (work.parent / "x", work / ".." / "x"):
+                with self.assertRaisesRegex(OSError, "refusing write"):
+                    dvc_report.safe_write_text(work, bad, "x")
+
+    def test_runner_helpers(self):
+        from unittest import mock
+        with fresh_workdir() as work:
+            path = self.put(work, ".pipeline/to-spec.md", "s")
+            with self.unreadable():
+                self.assertEqual(dvc_run._round_statuses(path), [])
+                self.assertFalse(dvc_run._spec_is_grilled(path))
+                self.assertIsNone(dvc_run._define_spec_bytes(work))
+            self.assertEqual(dvc_run._lock_decl_keys(work), ())
+            self.put(work, ".pipeline/spec.lock", json.dumps(
+                {"spec": "s", "sha256": "0", "declarations": ["junk"]}))
+            self.assertEqual(dvc_run._lock_decl_keys(work), ((None, None),))
+            with mock.patch.dict(os.environ, {"DVC_BUILD_TIMEOUT": "abc"}):
+                self.assertEqual(dvc_run._build_timeout(),
+                                 dvc_gates.BUILD_TIMEOUT_S)
+            out = io.StringIO()
+            with mock.patch.object(spec_lock, "cmd_lock", return_value=2), \
+                 redirect_stdout(out):
+                self.assertIsNone(dvc_run.cmd_define(work, "j"))
+            self.assertIn("Define FAILED: could not hash spec; stopping.",
+                          out.getvalue())
+
+    def test_unhashable_spec_fails_the_run_at_define(self):
+        from unittest import mock
+        with fresh_workdir() as work, isolated_history(), \
+                mock.patch.object(dvc_run, "cmd_define", return_value=None):
+            code, _, report = run_job(work)
+            self.assertEqual(code, 1)
+            self.assertIn("The run failed at Define: the spec could not be "
+                          "hashed, so nothing else ran.", report)
+
+    def test_kill_tree_on_each_platform_and_when_it_fails(self):
+        from unittest import mock
+        proc = mock.Mock(pid=4321)
+        with mock.patch.object(dvc_run.os, "name", "nt"), \
+             mock.patch.object(dvc_run.subprocess, "run") as run:
+            dvc_run._kill_tree(proc)
+        self.assertEqual(run.call_args[0][0],
+                         ["taskkill", "/PID", "4321", "/T", "/F"])
+        with mock.patch.object(dvc_run.os, "name", "posix"), \
+             mock.patch.object(dvc_run.os, "killpg", create=True,
+                               side_effect=OSError):
+            dvc_run._kill_tree(proc)
+            proc.kill.assert_called_once()
+            proc.kill.side_effect = OSError
+            dvc_run._kill_tree(proc)
+
+    def test_build_that_will_not_die_is_logged_with_no_output(self):
+        from unittest import mock
+        expired = dvc_run.subprocess.TimeoutExpired("c", 1)
+        with fresh_workdir() as work, \
+             mock.patch.object(dvc_run.subprocess, "Popen") as popen, \
+             mock.patch.object(dvc_run, "_kill_tree"), \
+             redirect_stdout(io.StringIO()):
+            popen.return_value.communicate.side_effect = [expired, expired]
+            self.assertEqual(dvc_run.cmd_build(work, "cmd"), "timeout")
+            log = (work / "build-log.txt").read_text(encoding="utf-8")
+        self.assertTrue(log.endswith("--- stdout ---\n--- stderr ---\n"), log)
+
+    def test_teardown_and_approval_lookups(self):
+        with fresh_workdir() as work:
+            plan = self.put(work, ".pipeline/plans/01.md", "# Plan\n")
+            self.put(work, dvc_stage.LOG_REL, "junk\n")
+            ok, why = dvc_stage.teardown_for_plan(work, plan)
+            self.assertFalse(ok)
+            self.assertTrue(why.startswith("stage log line 1 is not JSON"), why)
+            (work / dvc_stage.LOG_REL).unlink()
+            self.assertEqual(dvc_stage.teardown_for_plan(work, plan), (
+                False, "no stage log: teardown was never recorded"))
+            dvc_stage.log(work, "Teardown", "G4", "PASS")
+            self.assertEqual(dvc_stage.teardown_for_plan(work, plan), (
+                False, "the Teardown pass carries no plan digest; log it with "
+                       "--plan <plan file>"))
+            self.put(work, dvc_tickets.APPROVALS_REL,
+                     json.dumps({"approvals": [{"plan": "other.md"}]}))
+            self.assertEqual(dvc_tickets.check(work, None, "T1"), (False, (
+                "no approval recorded for this plan and ticket set; a "
+                "headless run cannot record one — draft and stop")))
 
 
 class TestHistoryTamperRefusal(unittest.TestCase):

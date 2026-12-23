@@ -1,0 +1,414 @@
+$ dvc_run 'add a retry' []
+--- stdout
+dvc_run: job='add a retry' workdir=<tmp>/work
+[Define]
+locked .pipeline/to-spec.md sha256:<hex>
+run: <run>
+GATE PASS: G1 define/spec-locked — job recorded in the spec and the lock still hashes it.
+GATE PASS: G2 economy/rung-declared — rung declared: micro-spec.
+[Plan]
+plan: .pipeline/plans/01-add-a-retry.md
+GATE PASS: G3 plan/shaped — 01-add-a-retry.md: micro plan shape (# Plan ... micro).
+[Build]
+build: exit 3
+GATE FAIL: G5 build/proof-green — build command exit 3. Stopping before Teardown(review).
+STOP: build command failed; run ends here.
+report: <tmp>/work/.pipeline/run-report.md
+
+--- stderr
+
+--- returned 1
+$ dvc_run 'add a retry' []
+--- stdout
+REFUSED: workdir holds a FAILED run (<run>; job 'add a retry', rule -, 0 rounds). It stays on the record. Re-run with --fresh to start a new run that cites this one.
+prior report: <tmp>/work/.pipeline/run-report.md
+
+--- stderr
+
+--- returned 3
+$ dvc_run 'add a retry' ['--fresh']
+--- stdout
+dvc_run: job='add a retry' workdir=<tmp>/work
+[Define]
+locked .pipeline/to-spec.md sha256:<hex>
+run: <run>
+GATE PASS: G1 define/spec-locked — job recorded in the spec and the lock still hashes it.
+GATE PASS: G2 economy/rung-declared — rung declared: micro-spec.
+[Plan]
+plan: .pipeline/plans/01-add-a-retry.md
+GATE PASS: G3 plan/shaped — 01-add-a-retry.md: micro plan shape (# Plan ... micro).
+[Build]
+build: exit 0
+GATE PASS: G5 build/proof-green — build command exit 0.
+[Teardown]
+STUB — canned verdict, no model consulted (packet <hex>)
+goldfish consequence: no objection STUB (attempt 1, spec <hex>, packet <hex>)
+goldfish alternatives: no objection STUB (attempt 1, spec <hex>, packet <hex>)
+goldfish loop: PASS STUB — no model consulted -- 2 rounds, 0 objection(s) answered, run <run>
+GATE PASS: G4 teardown/goldfish-pass — goldfish loop PASS STUB — no model consulted, no standing objection.
+[Verify]
+GATE PASS: G6 verify/done-claim-mapped — Define, Economy, Plan, Build and Teardown all recorded PASS; this Verify maps to them.
+ADVISORY A1 spec-drift: a DECLARED change (lock re-hashed with who/why) is visibility; undeclared drift fails gate G7 at Verify.
+ADVISORY A2 step-up/blast-radius: judging irreversible/production blast radius needs a human; the run cannot tell.
+ADVISORY A3 intake interview: needs a human; the autonomous run records assumptions instead.
+ADVISORY A4 overseer pre-step: advisory and fail-open by design; nudges, never blocks.
+ADVISORY A5 MONEY strong-review: needs a user plus a strong model; neither is in the run.
+ADVISORY A6 commit secret-scan: dvc_run performs no Commit stage; enforced where commits happen.
+GATE PASS: G7 verify/spec-stable — spec unchanged since Define (sha256:<hex>).
+spec stable: spec unchanged since Define (sha256:<hex>)
+[Verify] done in <secs>s — Define through Verify, zero human input.
+report: <tmp>/work/.pipeline/run-report.md
+
+--- stderr
+
+--- returned 0
+=== work: .pipeline/goldfish.json
+{
+  "run_id": "<run>",
+  "rounds": [
+    "consequence",
+    "alternatives"
+  ],
+  "same_round_limit": 2,
+  "total_failure_cap": 3,
+  "total_failures": 0,
+  "stub": true,
+  "per_round": {
+    "consequence": {
+      "fails_consec": 0,
+      "attempts": 1
+    },
+    "alternatives": {
+      "fails_consec": 0,
+      "attempts": 1
+    }
+  },
+  "verdicts": [
+    {
+      "seq": 1,
+      "round": "consequence",
+      "verdict": "PASS",
+      "spec_sha": "<hex>",
+      "packet_hash": "<hex>",
+      "objections": [],
+      "elephant_response": null
+    },
+    {
+      "seq": 2,
+      "round": "alternatives",
+      "verdict": "PASS",
+      "spec_sha": "<hex>",
+      "packet_hash": "<hex>",
+      "objections": [],
+      "elephant_response": null
+    }
+  ],
+  "outcome": {
+    "result": "PASS",
+    "run_id": "<run>",
+    "rounds": [
+      "consequence",
+      "alternatives"
+    ],
+    "failures_total": 0
+  }
+}
+
+=== work: packet file outputs-inventory.txt
+=== work: packet file 01-add-a-retry.md
+=== work: packet file spec.lock
+=== work: packet file to-spec.md
+=== work: packet file build-log.txt
+=== work: packet file out.txt
+=== work: .pipeline/plans/01-add-a-retry.md
+# Plan (micro: 3 bullets)
+
+- Build exactly the to-spec, nothing more.
+- Prove it with one local check.
+- Verify against the spec; note drift, never block on it.
+
+=== work: .pipeline/reviews/goldfish/call-0001.json
+{
+  "brief_hash": "<hex>",
+  "created_at": "<date>",
+  "format": "dvc-goldfish-v1",
+  "model": "gemini-2.5-flash-lite",
+  "packet_dir": "<tmp>/work/.pipeline/packets/<hex>",
+  "packet_hash": "<hex>",
+  "provider_request_id": "stub-0001",
+  "request": {
+    "model": "gemini-2.5-flash-lite",
+    "system": "# Goldfish system prompt (packet review). `dvc_goldfish` fills ONLY the/n# stage and round list below. Nothing else reaches the reviewer: no chat,/n# no memory, no RAG, no builder notes, no teardown scratch. The recorded/n# brief hash is the hash of these bytes./n#/n# You are Goldfish: a one-shot reviewer with no tools, no memory, and no/n# context beyond the packet inlined below. You see ONLY the packet files:/n# the locked to-spec, the plan, and the build output (after Build runs)./n# Never the builder's process, notes, or intentions./n#/n# STAGE: teardown/n#/nROUNDS TO RUN:/nROUND consequence: what happens if we build exactly this, and where it breaks./n/n#/n# Rules:/n# - Judge ONLY what the packet shows. Do not invent code, do not assume/n#   steps the packet does not record. Quote the packet file and section/n#   that earns or fails each round./n# - Every round you were asked to run gets exactly one verdict line, and/n#   that line MUST begin with exactly this text:/n#     ROUND <name>: PASS /u2014 <one line, what in the packet earns it>/n#   or/n#     ROUND <name>: FAIL /u2014 objection: <one concrete objection tied to a/n#     packet file/section, plus what would resolve it>/n#   Do not echo the round descriptions back. Do not use headings, numbers,/n#   or bare PASS/FAIL lines. A verdict that does not begin with/n#   /"ROUND <name>:/" is not a verdict: the round is then marked failed./n# - Be adversarial where the packet is vague and generous where it is/n#   concrete. Saying the right words without showing the work is a FAIL:/n#   /"no consequences considered/" with no analysis named is an objection,/n#   not a pass. Stating /"we considered nothing/" earns a FAIL./n# - An empty or missing artifact fails its round: there is nothing to judge./n# - You cannot approve. There is no approve verdict, no PASS-all shortcut,/n#   no overall judgment. Silence on a round is not a verdict /u2014 every asked/n#   round needs its line. Say nothing outside the verdict lines./n",
+    "tools": [],
+    "user_files": [
+      {
+        "bytes": <n>,
+        "path": ".pipeline/to-spec.md",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": ".pipeline/spec.lock",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": ".pipeline/plans/01-add-a-retry.md",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": "build-log.txt",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": "out.txt",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": ".pipeline/outputs-inventory.txt",
+        "sha256": "<hex>"
+      }
+    ]
+  },
+  "request_hash": "<hex>",
+  "response": "ROUND consequence: PASS /u2014 stubbed pass./n",
+  "results": {
+    "consequence": {
+      "note": "/u2014 stubbed pass.",
+      "verdict": "pass"
+    }
+  },
+  "round": "consequence",
+  "rounds": [
+    "consequence"
+  ],
+  "stub": true,
+  "tokens_in": <n>,
+  "tokens_out": <n>
+}
+
+=== work: .pipeline/reviews/goldfish/call-0002.json
+{
+  "brief_hash": "<hex>",
+  "created_at": "<date>",
+  "format": "dvc-goldfish-v1",
+  "model": "gemini-2.5-flash-lite",
+  "packet_dir": "<tmp>/work/.pipeline/packets/<hex>",
+  "packet_hash": "<hex>",
+  "provider_request_id": "stub-0002",
+  "request": {
+    "model": "gemini-2.5-flash-lite",
+    "system": "# Goldfish system prompt (packet review). `dvc_goldfish` fills ONLY the/n# stage and round list below. Nothing else reaches the reviewer: no chat,/n# no memory, no RAG, no builder notes, no teardown scratch. The recorded/n# brief hash is the hash of these bytes./n#/n# You are Goldfish: a one-shot reviewer with no tools, no memory, and no/n# context beyond the packet inlined below. You see ONLY the packet files:/n# the locked to-spec, the plan, and the build output (after Build runs)./n# Never the builder's process, notes, or intentions./n#/n# STAGE: teardown/n#/nROUNDS TO RUN:/nROUND alternatives: what else solves it, and whether this is the strongest option./n/n#/n# Rules:/n# - Judge ONLY what the packet shows. Do not invent code, do not assume/n#   steps the packet does not record. Quote the packet file and section/n#   that earns or fails each round./n# - Every round you were asked to run gets exactly one verdict line, and/n#   that line MUST begin with exactly this text:/n#     ROUND <name>: PASS /u2014 <one line, what in the packet earns it>/n#   or/n#     ROUND <name>: FAIL /u2014 objection: <one concrete objection tied to a/n#     packet file/section, plus what would resolve it>/n#   Do not echo the round descriptions back. Do not use headings, numbers,/n#   or bare PASS/FAIL lines. A verdict that does not begin with/n#   /"ROUND <name>:/" is not a verdict: the round is then marked failed./n# - Be adversarial where the packet is vague and generous where it is/n#   concrete. Saying the right words without showing the work is a FAIL:/n#   /"no consequences considered/" with no analysis named is an objection,/n#   not a pass. Stating /"we considered nothing/" earns a FAIL./n# - An empty or missing artifact fails its round: there is nothing to judge./n# - You cannot approve. There is no approve verdict, no PASS-all shortcut,/n#   no overall judgment. Silence on a round is not a verdict /u2014 every asked/n#   round needs its line. Say nothing outside the verdict lines./n",
+    "tools": [],
+    "user_files": [
+      {
+        "bytes": <n>,
+        "path": ".pipeline/to-spec.md",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": ".pipeline/spec.lock",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": ".pipeline/plans/01-add-a-retry.md",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": "build-log.txt",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": "out.txt",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": ".pipeline/outputs-inventory.txt",
+        "sha256": "<hex>"
+      }
+    ]
+  },
+  "request_hash": "<hex>",
+  "response": "ROUND alternatives: PASS /u2014 stubbed pass./n",
+  "results": {
+    "alternatives": {
+      "note": "/u2014 stubbed pass.",
+      "verdict": "pass"
+    }
+  },
+  "round": "alternatives",
+  "rounds": [
+    "alternatives"
+  ],
+  "stub": true,
+  "tokens_in": <n>,
+  "tokens_out": <n>
+}
+
+=== work: .pipeline/run-report.md
+# Run report -- add a retry
+
+Result: SUCCEEDED
+The run succeeded: all seven gates passed and the goldfish raised no standing objection.
+STUB — Teardown review used canned verdicts; no model was consulted.
+
+Run: <run> - <date> - took <secs>s - workdir <tmp>/work
+
+## 1. What was built
+
+- Job: add a retry
+- Spec: .pipeline/to-spec.md (locked sha256:<hex>)
+  Rung: rung: micro-spec, reversible single-file change inside the workdir.
+- Plan: 01-add-a-retry.md in .pipeline/plans/
+- Build: `"<python>" -c "open('out.txt','wb').write(b'built')"` exited 0
+- Outputs on disk: .pipeline/to-spec.md, .pipeline/spec.lock, .pipeline/goldfish.json, .pipeline/wayfinder.md, .pipeline/plans/01-add-a-retry.md, .pipeline/packets/<hex>/, .pipeline/reviews/goldfish/call-0001.json, .pipeline/reviews/goldfish/call-0002.json, .pipeline/run-report.md
+
+## 2. What the goldfish objected to
+
+STUB — this review used canned verdicts; no model was consulted.
+
+Nothing. The goldfish reviewed 2 round(s) and raised no objection.
+
+## 3. What changed in response
+
+Nothing needed changing -- there were no objections.
+
+## 4. How many rounds it took
+
+- Rounds: consequence, alternatives (2 rounds).
+- Reviews: 2 total (2 pass(es), 0 failure(s); 'consequence': 1 review(s), 'alternatives': 1 review(s)).
+- Ending: success -- all rounds passed after 0 objection(s) answered. STUB — no model was consulted.
+
+## 5. Gates
+
+- G1 define/spec-locked: PASS -- job recorded in the spec and the lock still hashes it
+- G2 economy/rung-declared: PASS -- rung declared: micro-spec
+- G3 plan/shaped: PASS -- 01-add-a-retry.md: micro plan shape (# Plan ... micro)
+- G5 build/proof-green: PASS -- build command exit 0
+- G4 teardown/goldfish-pass: PASS -- goldfish loop PASS STUB — no model consulted, no standing objection
+- G6 verify/done-claim-mapped: PASS -- Define, Economy, Plan, Build and Teardown all recorded PASS; this Verify maps to them
+- G7 verify/spec-stable: PASS -- spec unchanged since Define (sha256:<hex>)
+
+Advisory (no machine check can evaluate these; they never block):
+
+- A1 spec-drift: ADVISORY -- a DECLARED change (lock re-hashed with who/why) is visibility; undeclared drift fails gate G7 at Verify
+- A2 step-up/blast-radius: ADVISORY -- judging irreversible/production blast radius needs a human; the run cannot tell
+- A3 intake interview: ADVISORY -- needs a human; the autonomous run records assumptions instead
+- A4 overseer pre-step: ADVISORY -- advisory and fail-open by design; nudges, never blocks
+- A5 MONEY strong-review: ADVISORY -- needs a user plus a strong model; neither is in the run
+- A6 commit secret-scan: ADVISORY -- dvc_run performs no Commit stage; enforced where commits happen
+
+## 6. Did the spec move
+
+- Lock at Define: sha256:<hex>; now: sha256:<hex>.
+- The spec did not move during the run.
+- Declarations: none recorded in the lock.
+
+## 7. Why it stopped
+
+The run succeeded: all seven gates passed and the goldfish raised no standing objection.
+
+
+## 8. Run history in this workdir
+
+- History file: <tmp>/history/<hex>.json (outside the workdir, so the build cannot rewrite it; integrity: ok).
+
+- Runs recorded: 2 (oldest first).
+- <run>: FAILED -- add a retry (0 rounds, rule -, <date>)
+- <run>: SUCCEEDED -- add a retry (2 rounds, rule -, <date>)
+
+=== work: .pipeline/runs.json
+[
+  {
+    "run_id": "<run>",
+    "job": "add a retry",
+    "outcome": "FAILED",
+    "rule": "-",
+    "rounds": 0,
+    "when": "<date>",
+    "prev": "genesis",
+    "hash": "<hex>"
+  },
+  {
+    "run_id": "<run>",
+    "job": "add a retry",
+    "outcome": "SUCCEEDED",
+    "rule": "-",
+    "rounds": 2,
+    "when": "<date>",
+    "prev": "<hex>",
+    "hash": "<hex>"
+  }
+]
+
+=== work: .pipeline/spec.lock
+{
+  "spec": ".pipeline/to-spec.md",
+  "sha256": "<hex>",
+  "locked_at": <epoch>,
+  "declarations": []
+}
+
+=== work: .pipeline/to-spec.md
+# To-spec (micro)
+
+Job: add a retry
+
+rung: micro-spec, reversible single-file change inside the workdir.
+Assumptions: defaults taken, no questions asked (autonomous run).
+generated-by: dvc_run.py <epoch>
+
+=== work: .pipeline/wayfinder.md
+# Wayfinder — dvc_run
+
+- G1: PASS — job recorded in the spec and the lock still hashes it
+- G2: PASS — rung declared: micro-spec
+- G3: PASS — 01-add-a-retry.md: micro plan shape (# Plan ... micro)
+- G5: FAIL — build command exit 3
+- G1: PASS — job recorded in the spec and the lock still hashes it
+- G2: PASS — rung declared: micro-spec
+- G3: PASS — 01-add-a-retry.md: micro plan shape (# Plan ... micro)
+- G5: PASS — build command exit 0
+- G4: PASS — goldfish loop PASS STUB — no model consulted, no standing objection
+- G6: PASS — Define, Economy, Plan, Build and Teardown all recorded PASS; this Verify maps to them
+- G7: PASS — spec unchanged since Define (sha256:<hex>)
+
+=== work: build-log.txt
+$ "<python>" -c "open('out.txt','wb').write(b'built')"
+exit: 0
+--- stdout ---
+--- stderr ---
+
+=== work: out.txt
+built
+=== history: <hex>.json
+[
+  {
+    "run_id": "<run>",
+    "job": "add a retry",
+    "outcome": "FAILED",
+    "rule": "-",
+    "rounds": 0,
+    "when": "<date>",
+    "prev": "genesis",
+    "hash": "<hex>"
+  },
+  {
+    "run_id": "<run>",
+    "job": "add a retry",
+    "outcome": "SUCCEEDED",
+    "rule": "-",
+    "rounds": 2,
+    "when": "<date>",
+    "prev": "<hex>",
+    "hash": "<hex>"
+  }
+]
