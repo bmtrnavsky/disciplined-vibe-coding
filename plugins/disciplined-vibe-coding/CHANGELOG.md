@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Security: the goldfish reviewer call no longer follows redirects. On a 301,
+  302 or 303, the `Authorization: Bearer` API key was sent on to whatever
+  address the redirect named. Every redirect now fails the review. If you
+  point `DVC_GOLDFISH_BASE_URL` at an endpoint that redirects, set it to the
+  final address. If it may have redirected before, rotate the key.
+- Changed: a failed provider call now reports the HTTP status or error type
+  only, so the message cannot quote the key or a server-supplied address.
+
 ## 0.3.5 - 2026-12-07
 
 Every job now lists its features before building starts, and every check names

@@ -1479,7 +1479,7 @@ class TestGoldfishBaseUrlValidation(unittest.TestCase):
         try:
             for url in ("http://example.com/v1", "file:///etc/passwd",
                         "ftp://example.com/v1"):
-                with mock.patch.object(gf.urllib.request, "urlopen") as m_open:
+                with mock.patch.object(gf, "_provider_opener") as m_open:
                     for mode in (False, True):
                         with self.assertRaises(gf.DvcReviewError) as ctx:
                             self._call(url, test_mode=mode)
@@ -1501,7 +1501,7 @@ class TestGoldfishBaseUrlValidation(unittest.TestCase):
         try:
             for host in hosts:
                 url = f"https://{host}:8443/v1"
-                with mock.patch.object(gf.urllib.request, "urlopen") as m_open:
+                with mock.patch.object(gf, "_provider_opener") as m_open:
                     with self.assertRaises(gf.DvcReviewError) as ctx:
                         self._call(url, test_mode=False)
                     self.assertIn("DVC_GOLDFISH_BASE_URL", str(ctx.exception))
@@ -1520,7 +1520,7 @@ class TestGoldfishBaseUrlValidation(unittest.TestCase):
         try:
             with mock.patch.object(gf.socket, "getaddrinfo",
                                    return_value=fake_info), \
-                 mock.patch.object(gf.urllib.request, "urlopen") as m_open:
+                 mock.patch.object(gf, "_provider_opener") as m_open:
                 with self.assertRaises(gf.DvcReviewError) as ctx:
                     self._call("https://rebind.example/v1", test_mode=False)
                 self.assertIn("private/loopback", str(ctx.exception))
@@ -1544,13 +1544,13 @@ class TestGoldfishBaseUrlValidation(unittest.TestCase):
         resp.__enter__.return_value = resp
         resp.read.return_value = body
         try:
-            with mock.patch.object(gf.urllib.request, "urlopen",
-                                   return_value=resp) as m_open:
+            with mock.patch.object(gf, "_provider_opener") as m_open:
+                m_open.return_value.open.return_value = resp
                 text, rid, tin, tout = self._call(
                     "https://127.0.0.1:8443/v1", test_mode=True)
                 self.assertIn("PASS", text)
                 self.assertEqual(rid, "r1")
-                m_open.assert_called_once()
+                m_open.return_value.open.assert_called_once()
         finally:
             if saved is None:
                 os.environ.pop("DVC_GOLDFISH_API_KEY", None)
@@ -1568,6 +1568,129 @@ class TestGoldfishBaseUrlValidation(unittest.TestCase):
                 os.environ.pop("DVC_GOLDFISH_BASE_URL", None)
             else:
                 os.environ["DVC_GOLDFISH_BASE_URL"] = saved
+
+
+class TestGoldfishRedirectRefusal(unittest.TestCase):
+    """A redirect must not carry the API key anywhere, and never passes.
+
+    Plain-HTTP loopback servers, so URL validation (https only, tested
+    above) is patched out here. No outside network, fake key.
+    """
+
+    KEY = "CANARY-REDIRECT-KEY"
+
+    @staticmethod
+    @contextmanager
+    def _server(status=200, headers=(), body=b"", reason=None):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def _answer(self):
+                seen.append((self.command, self.path,
+                             self.headers.get("Authorization")))
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(status, reason)
+                for name, value in headers:
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = do_POST = _answer
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}", seen
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+    def _call(self, base_url, key=KEY):
+        from unittest import mock
+        cfg = {"base_url": base_url, "key_env": "DVC_GOLDFISH_API_KEY"}
+        with mock.patch.dict(os.environ, {"DVC_GOLDFISH_API_KEY": key,
+                                          "no_proxy": "*", "NO_PROXY": "*"}), \
+             mock.patch.object(gf, "_validate_base_url"):
+            return gf._provider_call(cfg, "m", "sys", "usr")
+
+    def _refused(self, base_url, key=KEY):
+        with self.assertRaises(gf.DvcReviewError) as ctx:
+            self._call(base_url, key)
+        return str(ctx.exception)
+
+    def test_redirect_to_another_server_is_never_followed(self):
+        for status in (301, 302, 303, 307, 308):
+            with self.subTest(status=status), self._server() as (other, hits):
+                target = f"{other}/stolen"
+                with self._server(status, [("Location", target)]) as (url, _):
+                    try:
+                        self._call(url)
+                        error = None
+                    except gf.DvcReviewError as exc:
+                        error = str(exc)
+                self.assertEqual(hits, [], "second server received a request")
+                self.assertIsNotNone(error, "redirect did not raise")
+                self.assertIn(f"HTTP status {status}", error)
+                self.assertNotIn(self.KEY, error)
+                self.assertNotIn(other, error)
+
+    def test_redirect_to_same_server_is_refused(self):
+        for status in (301, 302, 303, 307, 308):
+            with self.subTest(status=status), \
+                 self._server(status, [("Location", "/elsewhere")]) as (url, hits):
+                error = self._refused(url)
+                self.assertEqual([h[1] for h in hits], ["/chat/completions"])
+                self.assertIn(f"HTTP status {status}", error)
+                self.assertNotIn("/elsewhere", error)
+
+    def test_hostile_redirect_never_reaches_the_error_message(self):
+        # urllib quotes a non-http Location in its own exception text.
+        for location in (f"gopher://evil.invalid/{self.KEY}",
+                         f"file://evil.invalid/{self.KEY}"):
+            with self.subTest(location=location), \
+                 self._server(302, [("Location", location)],
+                              reason=self.KEY) as (url, _):
+                error = self._refused(url)
+                self.assertNotIn(self.KEY, error)
+                self.assertNotIn("evil.invalid", error)
+
+    def test_redirect_without_location_is_refused(self):
+        with self._server(302) as (url, _):
+            self.assertIn("HTTP status 302", self._refused(url))
+
+    def test_error_status_echoing_the_key_is_not_repeated(self):
+        with self._server(401, reason=self.KEY) as (url, _):
+            error = self._refused(url)
+        self.assertIn("HTTP status 401", error)
+        self.assertNotIn(self.KEY, error)
+
+    def test_malformed_key_is_not_quoted_in_the_error(self):
+        # A key with a stray newline makes http.client quote the header.
+        with self._server() as (url, hits):
+            error = self._refused(url, key=self.KEY + "\n")
+        self.assertNotIn(self.KEY, error)
+        self.assertEqual(hits, [])
+
+    def test_normal_response_still_works(self):
+        body = json.dumps({
+            "id": "r1",
+            "choices": [{"message": {"content": "ROUND consequence: PASS"}}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 4},
+        }).encode("utf-8")
+        with self._server(200, body=body) as (url, hits):
+            self.assertEqual(self._call(url),
+                             ("ROUND consequence: PASS", "r1", 3, 4))
+        self.assertEqual(hits, [("POST", "/chat/completions",
+                                 f"Bearer {self.KEY}")])
 
 
 class TestHistoryTamperRefusal(unittest.TestCase):

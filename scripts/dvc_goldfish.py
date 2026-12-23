@@ -66,6 +66,7 @@ import socket
 import stat
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -503,6 +504,17 @@ def _stub_response(rounds, verdict: str) -> str:
         f"{ROUND_EXPECTED[r]}.\n" for r in rounds)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    # Following a redirect would hand the API key to an address we never validated, so refuse all.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _provider_opener(ctx):
+    return urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=ctx), _NoRedirect())
+
+
 def _provider_call(cfg: dict, model: str, system: str,
                    user: str,
                    test_mode: bool = False) -> tuple[str, str, int, int]:
@@ -523,11 +535,25 @@ def _provider_call(cfg: dict, model: str, system: str,
     import ssl as _ssl
     ctx = _ssl.create_default_context()
     try:
-        with urllib.request.urlopen(req, timeout=120, context=ctx) as resp:
+        with _provider_opener(ctx).open(req, timeout=120) as resp:
             raw = resp.read()
-    except Exception as exc:
+    except urllib.error.HTTPError as exc:
+        # Only the number: the reason text and URL come from the server.
+        exc.close()
+        problem = f"HTTP status {exc.code}"
+        if 300 <= exc.code < 400:
+            problem += ", a redirect, which is refused"
         raise DvcReviewError(
-            f"goldfish provider call failed ({exc}); failing closed"
+            f"goldfish provider call failed ({problem}); failing closed"
+        ) from None
+    except Exception as exc:
+        # Only the type names: exception text can quote the key header.
+        cause = getattr(exc, "reason", None)
+        problem = type(exc).__name__
+        if isinstance(cause, BaseException):
+            problem += f": {type(cause).__name__}"
+        raise DvcReviewError(
+            f"goldfish provider call failed ({problem}); failing closed"
         ) from None
     try:
         body = json.loads(raw.decode("utf-8"))
