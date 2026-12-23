@@ -12,6 +12,10 @@
   reply passes only if it is nothing but PASS verdict lines, which is what
   the packet template already asks for. A PASS with extra text, or with a
   capital FAIL in its reason, now fails too.
+- Fixed: a run stopped by Ctrl-C, a garbled character in a reply or a closed
+  output pipe is now recorded as FAILED. It left no record before, so the
+  next run was not refused and could ask the reviewer again. After Ctrl-C,
+  start the next run with `--fresh`.
 - Security: the goldfish reviewer call no longer follows redirects. On a 301,
   302 or 303, the `Authorization: Bearer` API key was sent on to whatever
   address the redirect named. Every redirect now fails the review. If you

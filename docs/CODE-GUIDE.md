@@ -23,7 +23,7 @@ stops at the first check that fails.
 
 | Step | What happens | Stops with |
 |---|---|---|
-| Start | Refuse if the last run here FAILED or history was tampered with (`--fresh` overrides). | exit 3 |
+| Start | Refuse if the last run here FAILED (a crash or Ctrl-C counts) or history was tampered with (`--fresh` overrides). | exit 3 |
 | Grill check | An unanswered grill round for this job, or answered rounds with no grilled spec, means a person is needed. | exit 4 |
 | Define | Write the spec (or keep a grilled one) and lock its hash. | exit 1 |
 | Rung ceiling | A spec bigger than micro-spec is out of scope. | exit 5 |

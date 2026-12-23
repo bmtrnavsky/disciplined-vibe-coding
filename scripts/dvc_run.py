@@ -71,7 +71,7 @@ outside history file (`~/.dvc/history/<workdir-hash>.json`, hash-chained
 so rewrites are detectable; `.pipeline/runs.json` keeps a mirror copy),
 and the report cites all runs and names the history path. A
 second run over a FAILED run refuses to start -- it names the prior
-failure and exits 3 -- unless `--fresh` is passed. A crash writes a
+failure and exits 3 -- unless `--fresh` is passed. A crash or Ctrl-C writes a
 FAILED report instead of leaving the previous run's report on disk.
 
 Usage:
@@ -495,7 +495,7 @@ def main(argv=None):
     """Read the flags and run the pipeline; return its exit code.
 
     Refuses (exit 3) to start over a FAILED run without --fresh. A crash
-    still writes a FAILED report.
+    or Ctrl-C still writes a FAILED report.
     """
     parser = argparse.ArgumentParser(description="DVC autonomous run (no input)")
     parser.add_argument("--job", required=True, help="one-line job description")
@@ -530,15 +530,27 @@ def main(argv=None):
     print(f"dvc_run: job={args.job!r} workdir={workdir}", flush=True)
     try:
         return _run_pipeline(args, workdir, run_record, start_time)
+    except KeyboardInterrupt:
+        # Ctrl-C may come after the reviewer said FAIL: record the run as
+        # FAILED so the next one is refused, then stop as Ctrl-C always does.
+        run_record["stop"] = {
+            "result": "FAILED",
+            "sentence": ("The run was interrupted (Ctrl-C) before it could "
+                         "finish; nothing after this point ran.")}
+        dvc_report.write_report(workdir, run_record)
+        raise
     except Exception as exc:
         # A crash must not leave the previous run's report on disk as
-        # the newest: write FAILED now, naming the crash.
+        # the newest: write FAILED now, naming the crash. Write before
+        # printing: the crash may be that printing no longer works.
         run_record["stop"] = {
             "result": "FAILED",
             "sentence": (f"The run crashed before it could finish ({exc}); "
                          "nothing after this point ran.")}
+        path = dvc_report.write_report(workdir, run_record)
         print(f"CRASH: {exc}; writing a FAILED report.", flush=True)
-        return finish(workdir, run_record, 1)
+        print(f"report: {path}", flush=True)
+        return 1
 
 
 def _stop_run(workdir, run_record, result, sentence, exit_code):
