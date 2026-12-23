@@ -476,14 +476,20 @@ def do_packet(workdir, spec_at_define: bytes | None = None,
             "tokens": total, "dir": str(dest)}
 
 
+def _read_packet_file(packet_dir: Path, file_entry: dict) -> bytes:
+    """One packet file's bytes. Refuses if they no longer match its hash."""
+    data = (packet_dir / file_entry["path"]).read_bytes()
+    if _sha256_hex(data) != file_entry["sha256"]:
+        raise DvcReviewError(
+            f"packet file changed on disk: {file_entry['path']} "
+            f"(expected {file_entry['sha256'][:12]}, refusing swapped packet)")
+    return data
+
+
 def _verify_packet(packet_dir: Path, manifest: dict):
     """Refuse a swapped packet: every file must match its recorded hash."""
     for file_entry in manifest["files"]:
-        data = (packet_dir / file_entry["path"]).read_bytes()
-        if _sha256_hex(data) != file_entry["sha256"]:
-            raise DvcReviewError(
-                f"packet file changed on disk: {file_entry['path']} "
-                f"(expected {file_entry['sha256'][:12]}, refusing swapped packet)")
+        _read_packet_file(packet_dir, file_entry)
 
 
 # ---------- brief + call ----------
@@ -582,7 +588,8 @@ def _provider_call(cfg: dict, model: str, system: str,
         ) from None
     try:
         body = json.loads(response_bytes.decode("utf-8"))
-        text = body["choices"][0]["message"]["content"]
+        # null when the model sent nothing; parse_verdicts fails the round.
+        text = body["choices"][0]["message"]["content"] or ""
         usage = body.get("usage") or {}
         response_id = str(body.get("id") or "")
     except (ValueError, KeyError, IndexError, TypeError):
@@ -597,10 +604,12 @@ def _provider_call(cfg: dict, model: str, system: str,
 
 def _inline_packet(packet_dir: Path, manifest: dict) -> str:
     """The user message: the packet inlined as delimited files. Nothing else
-    is in the request — no chat, no memory, no builder notes."""
+    is in the request — no chat, no memory, no builder notes.
+
+    Refuses a swapped packet here, before anything is sent."""
     parts = []
     for file_entry in manifest["files"]:
-        data = (packet_dir / file_entry["path"]).read_bytes()
+        data = _read_packet_file(packet_dir, file_entry)
         parts.append(f"===== FILE {file_entry['path']} =====\n"
                      + data.decode("utf-8", errors="replace"))
     return "\n".join(parts) + "\n"
@@ -652,8 +661,10 @@ def parse_verdicts(text: str, rounds: list[str]) -> dict[str, tuple[str, str]]:
     if missing:
         raise DvcReviewError(
             f"goldfish response names no verdict for round(s) "
-            f"{', '.join(missing)}; recorded as-is and the round does not "
-            f"pass:\n{text.strip()[:2000]}")
+            f"{', '.join(missing)}; "
+            + (f"recorded as-is and the round does not "
+               f"pass:\n{text.strip()[:2000]}" if text.strip()
+               else "the reviewer sent nothing back"))
     judged = {}
     for round_name in rounds:
         own_lines = [(verdict, note) for line_round, verdict, note in lines
@@ -1004,8 +1015,15 @@ def make_run_id():
 
 
 def cmd_packet(args):
-    """Assemble a packet for a workdir; print its path and hash."""
-    packet = do_packet(args.workdir)
+    """Assemble a packet for a workdir; print its path and hash.
+
+    Returns 0, or 2 when the packet is refused, such as for a missing spec.
+    """
+    try:
+        packet = do_packet(args.workdir)
+    except DvcReviewError as exc:
+        print(f"BLOCKED: {exc}", file=sys.stderr)
+        return 2
     print(f"packet: {packet['dir']}")
     print(f"hash: {packet['packet_hash']} "
           f"({packet['files']} files, ~{packet['tokens']} tokens)")

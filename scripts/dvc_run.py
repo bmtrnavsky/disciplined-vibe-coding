@@ -689,6 +689,8 @@ def _stop_unless_build_passed(args, workdir, run_record):
 
 def _stop_unless_review_passed(args, workdir, run_record, spec_at_define):
     """Teardown(review) stage and gate G4."""
+    # If the review never finishes, the report quotes the answers from here on.
+    run_record["first_review_call"] = dvc_goldfish._next_call_number(workdir)
     state = cmd_teardown_review(workdir, run_record["run_id"], spec_at_define,
                                 test_mode=args.test_mode)
     run_record["goldfish_state"] = state
@@ -719,7 +721,8 @@ def _verify_and_finish(workdir, run_record, declared_during_build, start_time):
         # G7 spec-stable: undeclared drift — e.g. a build that
         # rewrote the spec to "do nothing" — fails the run at Verify.
         # A Build-window self-declaration fails here too.
-        print("STOP: undeclared spec drift; run ends here as FAILED.",
+        print("STOP: the spec changed with no legitimate declaration; "
+              "run ends here as FAILED.",
               flush=True)
         return _stop_run(workdir, run_record, "FAILED",
                          "The run failed at Verify: the spec "

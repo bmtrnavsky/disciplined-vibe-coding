@@ -16,8 +16,9 @@ $ lock, no spec
 --- stdout
 
 --- stderr
+BLOCKED: spec unreadable ([Errno 2] No such file or directory: '<tmp>/work/.pipeline/to-spec.md')
 
---- raised FileNotFoundError: [Errno 2] No such file or directory: '<tmp>/work/.pipeline/to-spec.md'
+--- returned 2
 $ lock outside
 --- stdout
 

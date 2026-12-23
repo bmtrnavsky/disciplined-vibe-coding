@@ -29,7 +29,7 @@ ADVISORY A5 MONEY strong-review: needs a user plus a strong model; neither is in
 ADVISORY A6 commit secret-scan: dvc_run performs no Commit stage; enforced where commits happen.
 GATE FAIL: G7 verify/spec-stable — spec changed mid-run and was declared during the Build window by builder: convenient — the builder cannot declare its own drift. Stopping before run end.
 spec drift: spec changed mid-run and was declared during the Build window by builder: convenient — the builder cannot declare its own drift
-STOP: undeclared spec drift; run ends here as FAILED.
+STOP: the spec changed with no legitimate declaration; run ends here as FAILED.
 report: <tmp>/work/.pipeline/run-report.md
 
 --- stderr
