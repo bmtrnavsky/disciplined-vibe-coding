@@ -67,66 +67,45 @@ provider is unusable (`review-error`). It never passes by default.
 
 ## Old and new names (proposed)
 
-Command flags, saved JSON keys, printed text and the names `goldfish`,
-`elephant`, `grill` and `teardown` do not change. So `--why` stays, and code
-reads it as `args.why`; the saved key `"why"` stays.
+Flags, saved JSON keys, printed text and project words do not change: `--why`
+stays (read as `args.why`), and so does the saved key `"why"`.
 
-**Variables and parameters**
+**Variables**
 
-| Old | New | Where |
-|---|---|---|
-| `rec` | `run_record` | run, report |
-| `rec` | `stage_entry` | stage log |
-| `rec` | `approval` | tickets |
-| `rec` | `call_record` | goldfish |
-| `why` | `reason` | everywhere, except the next row |
-| `why` | `bypass_reason` | `dvc_stage.log`, which already has a `reason` |
-| `ok` | `gate_passed`, `spec_is_stable`, `rung_is_supported`, `plan_is_shaped`, `log_is_clean`, `can_publish`, `teardown_passed` | by what it answers |
-| `job` | `job_description` | run, gates, report |
-| `ns` | `args` | every `main` |
-| `ap`, `sub`, `p` | `parser`, `subcommands`, `<name>_parser` | every `main` |
-| `rnd`, `r` | `round_name` | run, goldfish, report |
-| `rc` | `build_result` | run (it holds an exit code, `"not-built"` or `"timeout"`) |
-| `pkt` | `packet` | goldfish |
-| `tin`, `tout` | `input_tokens`, `output_tokens` | goldfish |
-| `rid` | `response_id` | goldfish |
-| `tokens`, `tok` | `stub_script`, `stub_verdict` | goldfish (they are not token counts) |
-| `st` | `round_tally`; `file_stat` | goldfish loop; file checks |
-| `res` | `round_result`; `run_result` | goldfish loop; report |
-| `ob` | `objection` | goldfish, report |
-| `seq` | `review_number`; `call_number` | goldfish loop; call records |
-| `decls`, `pre_decls` | `declarations`, `declarations_before_build` | run, gates |
-| `build_window`, `build_decls` | `declared_during_build` | run, gates (one thing, two names today) |
-| `define_spec` | `spec_at_define` | run, goldfish |
-| `grilled`, `overwrite_grilled` | `spec_is_grilled`, `should_overwrite_grilled` | run |
-| `record`, `resolve` | `should_record`, `should_resolve_dns` | run; goldfish |
-| `bad` | `log_error`; `builder_declarations` | stage log; gates |
-| `last_td`, `limit` | `last_teardown`, `stage_limit` | stage log |
-| `out`, `err` | `stdout_text`, `stderr_text` | build step |
-| `v`, `vs`, `g`, `e`, `d`, `p`, `f`, `ln` | `verdict`, `round_failures`, `gate`, `entry`, `declaration`, `plan` or `path`, `file_entry`, `line` | loops |
-| `i`, `j`, `x` | `position`, `last_spec_position`, `later_entry` | `_check_loop` |
-| `aid`, `gid`, `h`, `lp`, `cur` | `advisory_id`, `gate_id`, `full_hash`, `lock_path`, `current_path` | various |
-| `el`, `t0` (variable), `code` | `elapsed_seconds`, `start_time`, `exit_code` | run, report |
-| `raw` | `response_bytes`, `history_text`, `ticket_list` | by what it holds |
+- `rec` → `run_record` (run, report) · `stage_entry` (stage) · `approval` (tickets) · `call_record` (goldfish)
+- `why` → `reason`, except `bypass_reason` in `dvc_stage.log` (it already has a `reason`)
+- `ok` → `gate_passed` · `spec_is_stable` · `rung_is_supported` · `plan_is_shaped` · `log_is_clean` · `can_publish` · `teardown_passed`
+- `job` → `job_description` · `ns` → `args` · `ap`, `sub`, `p` → `parser`, `subcommands`, `<name>_parser`
+- `rnd`, `r` → `round_name` · `rc` → `build_result` (exit code, `"not-built"` or `"timeout"`)
+- `pkt` → `packet` · `tin`, `tout` → `input_tokens`, `output_tokens` · `rid` → `response_id`
+- `tokens`, `tok` → `stub_script`, `stub_verdict` (not token counts) · `ob` → `objection`
+- `st` → `round_tally` or `file_stat` · `res` → `round_result` or `run_result`
+- `seq` → `review_number` or `call_number`
+- `decls`, `pre_decls` → `declarations`, `declarations_before_build`
+- `build_window`, `build_decls` → `declared_during_build` (one thing, two names today)
+- `define_spec` → `spec_at_define`
+- `grilled`, `overwrite_grilled` → `spec_is_grilled`, `should_overwrite_grilled`
+- `record`, `resolve` → `should_record`, `should_resolve_dns`
+- `bad` → `log_error` (stage) or `builder_declarations` (gates)
+- `last_td`, `limit` → `last_teardown`, `stage_limit` · `i`, `j`, `x` → `position`, `last_spec_position`, `later_entry`
+- `out`, `err` → `stdout_text`, `stderr_text` · `code` → `exit_code`
+- `raw` → `response_bytes`, `history_text` or `ticket_list`
+- `aid`, `gid`, `h` → `advisory_id`, `gate_id`, `full_hash` · `lp`, `cur` → `lock_path`, `current_path`
+- `el`, `t0` → `elapsed_seconds`, `start_time`
+- `v`, `vs`, `g`, `e`, `d`, `p`, `f`, `ln` → `verdict`, `round_failures`, `gate`, `entry`, `declaration`, `plan` or `path`, `file_entry`, `line`
 
 **Functions**
 
-| Old | New |
-|---|---|
-| `_run` | `_run_pipeline` |
-| `_section1` … `_section6` | `_section_built`, `_section_objections`, `_section_responses`, `_section_rounds`, `_section_gates`, `_section_spec_drift` |
-| `_section8_history` | `_section_history` |
-| `_ix` | `_stage_position` |
-| `_loops` | `_split_into_loops` |
-| `_read`, `_append`, `_path` (stage log) | `_read_stage_log`, `_append_entry`, `_stage_log_path` |
-| `_load` (tickets) | `_load_approvals` |
-| `stage` (run) | `print_stage_heading` |
-| `_decl_key`, `_lock_decl_keys` | `_declaration_key`, `_declaration_keys` |
-| `_body_text` | `_is_plan_content` |
-| `norm` | `collapse_spaces` |
-| `_short` (three files) | `_short_hash` |
-| `_sha` (goldfish, takes bytes) | `_sha256_hex` |
-| `_sha` (tickets), `_sha_file` (report), both take a path | `_file_sha256` |
+- `_run` → `_run_pipeline` · `stage` → `print_stage_heading`
+- `_section1`–`_section6` → `_section_built`, `_section_objections`, `_section_responses`, `_section_rounds`, `_section_gates`, `_section_spec_drift`
+- `_section8_history` → `_section_history`
+- `_ix`, `_loops` → `_stage_position`, `_split_into_loops`
+- `_read`, `_append`, `_path` → `_read_stage_log`, `_append_entry`, `_stage_log_path`
+- `_load` → `_load_approvals` · `_body_text` → `_is_plan_content` · `norm` → `collapse_spaces`
+- `_decl_key`, `_lock_decl_keys` → `_declaration_key`, `_declaration_keys`
+- `_short` (three files) → `_short_hash`
+- `_sha` (goldfish, takes bytes) → `_sha256_hex`
+- `_sha` (tickets), `_sha_file` (report), both take a path → `_file_sha256`
 
-**Kept on purpose:** `exc`, `fd`, `fh`, `ctx` in `register` (the plugin host's
-interface), single letters inside one-line comprehensions, and `test_mode`.
+**Kept:** `exc`, `fd`, `fh`, `ctx` in `register` (the plugin host's interface),
+`test_mode`, and single letters inside one-line comprehensions.
