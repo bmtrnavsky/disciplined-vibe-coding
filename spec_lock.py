@@ -6,7 +6,8 @@ Usage (run with the workdir as cwd):
     python spec_lock.py declare --by NAME --why TXT re-hash spec, append declaration
 
 Declared drift is visibility: `declare` re-hashes with who/when/why and
-gate G7 passes it, unless it was declared while Build was running. Undeclared drift fails the run at Verify
+gate G7 passes it,
+unless it was declared while Build was running. Undeclared drift fails the run at Verify
 (gate G7 spec-stable in scripts/dvc_gates.py) — a build that rewrites
 the spec is caught there, never waved through. This module only
 records; the run enforces.

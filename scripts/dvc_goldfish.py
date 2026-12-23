@@ -22,7 +22,8 @@ Stop rules:
 
 1. Same-round rule (Brad's number: 2) -- two CONSECUTIVE failures on one
    round stop the run. Only the first round that failed in the latest pass
-   is tested; a later round that failed twice can end as total-cap. Consecutive, not cumulative: a pass resets the
+   is tested; a later round that failed twice can end as total-cap.
+   Consecutive, not cumulative: a pass resets the
    round, because fail-then-fix-then-break-again is regression, not
    guessing. (A cumulative reading would make rule 2 dead math: with 2
    rounds any 3rd failure must repeat a round, so a total cap could never
@@ -915,7 +916,8 @@ def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
     model call per round, so rounds never see each other's verdicts.
     ``elephant_respond``(round,
     objections) returns a response text. It may rework the files (never the
-    spec); this function does not require it to. Returns the state dict (outcome.result is PASS/FAIL).
+    spec); this function does not require it to.
+    Returns the state dict (outcome.result is PASS/FAIL).
     spec_at_define (bytes) freezes the spec entry at the Define version —
     the reviewer judges that, never the current file.
     test_mode (bool) comes from the explicit --test-mode CLI flag: only
