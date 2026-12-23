@@ -10,7 +10,7 @@ stops at the first check that fails.
 | `scripts/dvc_run.py` | The unattended run: one job in, one report out. No human input. |
 | `scripts/dvc_gates.py` | The machine checks (gates G1–G7) and the list of things no machine can check. |
 | `scripts/dvc_goldfish.py` | The blind review: builds the packet, asks the model, applies the stop rules. |
-| `scripts/dvc_report.py` | Writes the run report and the run history; holds the symlink-safe writer. |
+| `scripts/dvc_report.py` | Writes the run report and the run history (`~/.dvc/history`, with a copy in the workdir); holds the symlink-safe writer. |
 | `scripts/dvc_stage.py` | Records stage results in interactive sessions and checks none were skipped. |
 | `scripts/dvc_tickets.py` | Blocks ticket publishing unless a named person approved that exact plan. |
 | `spec_lock.py` | Hashes the spec at Define and records declared changes to it. |
@@ -40,7 +40,7 @@ G5 runs before G4: the reviewer has to see what was built.
 
 **Review stop rules.** Each pass asks two rounds, one model call each. The loop
 passes when neither objects. It fails when one round objects twice in a row
-(`same-round`), when failures reach 3 (`total-cap`), or when the packet or
+(`same-round`, tested only on the first round that failed in that pass), when failures reach 3 (`total-cap`), or when the packet or
 provider is unusable (`review-error`). It never passes by default.
 
 ## Vocabulary
@@ -48,21 +48,21 @@ provider is unusable (`review-error`). It never passes by default.
 | Word | Meaning |
 |---|---|
 | goldfish | A model reviewer with no memory. It can object; it cannot approve or edit. |
-| elephant | The builder, who has the context and answers objections by reworking. |
+| elephant | The builder, who has the context and answers objections. In an unattended run it only records a note; nothing is reworked. |
 | round | One question for the goldfish: `consequence` or `alternatives`. |
 | objection | A goldfish FAIL, with its reason. |
 | packet | The fixed, hashed set of files the goldfish sees. |
 | teardown | Review that tries to find what is wrong. |
 | grill | An interview with a person that writes the spec. |
 | spec (to-spec) | `.pipeline/to-spec.md`: what is to be built. |
-| rung | Size of the job: one-liner, micro-spec, full-spec, project. |
+| rung | Size of the job: one-liner, micro-spec, full-spec, project. G2 messages and the stage log call this "Economy". |
 | lock | The spec's hash taken at Define. |
 | declaration | A recorded who and why for changing a locked spec. |
 | drift | The spec changed after it was locked. |
 | gate | A check that must pass before the run goes on. |
 | advisory | Something worth noting that no machine can check; never blocks. |
 | stage log | `.pipeline/stages.jsonl`: stage results in interactive sessions. |
-| bypass | A logged, named decision to skip a gate. |
+| bypass | A logged, named override, such as overwriting a grilled spec. |
 | wayfinder | `.pipeline/wayfinder.md`: one line per gate result. |
 
 ## Old and new names
@@ -82,12 +82,12 @@ stays (read as `args.why`), and so does the saved key `"why"`.
 - `st` → `round_tally` or `file_stat` · `res` → `round_result` or `run_result`
 - `seq` → `review_number` or `call_number`
 - `decls`, `pre_decls` → `declarations`, `declarations_before_build`
-- `build_window`, `build_decls` → `declared_during_build` (one thing, two names today)
+- `build_window`, `build_decls` → `declared_during_build` (one thing that had two names)
 - `define_spec` → `spec_at_define`
 - `grilled`, `overwrite_grilled` → `spec_is_grilled`, `should_overwrite_grilled`
 - `record`, `resolve` → `should_record`, `should_resolve_dns`
 - `bad` → `log_error` (stage) or `builder_declarations` (gates)
-- `last_td`, `limit` → `last_teardown`, `stage_limit` · `i`, `j`, `x` → `position`, `last_spec_position`, `later_entry`
+- `last_td`, `limit` → `last_teardown`, `stage_limit` · `i`, `x` → `position`, `later_entry`
 - `out`, `err` → `stdout_text`, `stderr_text` · `code` → `exit_code`
 - `raw` → `response_bytes`, `history_text` or `ticket_list`
 - `aid`, `gid`, `h` → `advisory_id`, `gate_id`, `full_hash` · `lp`, `cur` → `lock_path`, `current_path`
@@ -107,5 +107,5 @@ stays (read as `args.why`), and so does the saved key `"why"`.
 - `_sha` (goldfish, takes bytes) → `_sha256_hex`
 - `_sha` (tickets), `_sha_file` (report), both take a path → `_file_sha256`
 
-**Kept:** `exc`, `fd`, `fh`, `ctx` in `register` (the plugin host's interface),
-`test_mode`, and single letters inside one-line comprehensions.
+**Kept:** `exc`, `fd`, `fh`, `test_mode`, `ctx` in `register` (the plugin
+host's interface), and single letters inside one-line comprehensions.
