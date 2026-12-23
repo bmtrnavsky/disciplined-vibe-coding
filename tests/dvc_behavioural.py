@@ -320,7 +320,9 @@ class TestReviewFailIsFinal(unittest.TestCase):
             "PASS/FAIL", "PASS? No - FAIL",
             "PASS \u2014 actually, FAIL: data loss",
             "PASS \u2014 I can\u2019t judge this",
-            "PASS \u2014 correctness cannot be judged", "PASS, FAILING")]
+            "PASS \u2014 correctness cannot be judged", "PASS, FAILING",
+            "PASS HARDFAIL", "PASS but I couldn't judge it",
+            "PASS but I could not judge it", "PASS, cant judge")]
         replies.append("ROUND consequence: PASS\nROUND consequence: _Fail_")
         for reply in replies:
             with self.subTest(reply=reply):
