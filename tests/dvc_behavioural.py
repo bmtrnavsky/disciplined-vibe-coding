@@ -1158,7 +1158,7 @@ class TestPlanLifecycleCloses(unittest.TestCase):
                 "format": "dvc-tickets-v1", "approved_by": "Brad",
                 "approved_at": "2026-01-01T00:00:00+0000",
                 "tickets": ["T1"], "plan": plan.name,
-                "plan_sha256": dvc_tickets._sha(plan)}]}), encoding="utf-8")
+                "plan_sha256": dvc_tickets._file_sha256(plan)}]}), encoding="utf-8")
             self.assertEqual(self._run(work, ["--tickets", "T1", "check"]), 0)
 
 
