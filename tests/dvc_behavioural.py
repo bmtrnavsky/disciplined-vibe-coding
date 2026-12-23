@@ -346,7 +346,8 @@ class TestReviewFailIsFinal(unittest.TestCase):
                                       "ROUND consequence: PASS - ok")[0], "PASS")
         # Lowercase "fail" in a reason is ordinary prose.
         self.assertEqual(self.verdict("ROUND consequence: PASS - calls fail "
-                                      "fast; 0 failed")[0], "PASS")
+                                      "fast; next round retries fail; 0 failed"
+                                      )[0], "PASS")
         # Two rounds asked at once keep their own verdicts.
         both = gf.parse_verdicts("ROUND consequence: PASS - ok\n"
                                  "ROUND alternatives: FAIL - bad",

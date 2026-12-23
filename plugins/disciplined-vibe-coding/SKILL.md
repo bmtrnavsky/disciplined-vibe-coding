@@ -170,6 +170,8 @@ so that pass runs after Build and is the **post-build drift review**
 - **Headless (`dvc_run.py`):** G4 is the post-build drift review; the
   post-build checks the doctrine already assigns to Verify are G5 (proof
   green) and G7 (spec stable). **No pre-build review gate exists there.**
+  Nothing is reworked in that run, so its first review FAIL ends it; the
+  re-run allowance below is for interactive sessions.
 
 That gap is stated, not implied. An autonomous run has no human and no
 pre-build plan it did not write itself, so it substitutes the post-build

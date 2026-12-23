@@ -125,6 +125,15 @@ ROUND_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Anything that says FAIL or "cannot judge", however it is written. A capital
+# FAIL counts anywhere; a lowercase one only right after a round's name,
+# because "fails fast" is ordinary prose in a PASS reason.
+FAIL_WORD_RE = re.compile(
+    r"(?<![A-Za-z0-9])FAIL(?:S|ED|URE)?(?![A-Za-z0-9]|_[A-Za-z0-9])"
+    rf"|(?i:\bround\W+(?:{'|'.join(ROUNDS)})\W+fail(?:s|ed|ure)?\b)")
+CANNOT_JUDGE_RE = re.compile(
+    r"\b(?:can\s?not|can['\u2019]t|unable\s+to)\s+judge", re.IGNORECASE)
+
 # Workdir entries that never enter a packet: run plumbing, history, and
 # bytecode. Everything else the build produced is the artifact under review.
 SKIP_TOP = {".pipeline", ".turing", ".git", "__pycache__", ".venv", "venv",
@@ -623,33 +632,44 @@ def _request_hash(model: str, brief: str, packet_dir: Path,
 
 
 def parse_verdicts(text: str, rounds: list[str]) -> dict[str, tuple[str, str]]:
-    """Map each requested round to (verdict, objection). Missing rounds, or
-    a round the reviewer cannot judge, fail closed.
+    """Map each requested round to (verdict, objection). Fails closed.
 
-    If a round has several verdict lines, any FAIL or "cannot judge" makes
-    it FAIL, in any order, and every such note is kept.
+    A round passes only if it has a PASS line and nothing in the reply says
+    FAIL or "cannot judge", in any order or format. The one exception is a
+    proper verdict line for another requested round. The objection holds
+    every line that failed the round.
 
     Raises DvcReviewError if a requested round has no verdict line;
     do_review_run records that as a FAIL for the round."""
-    found: dict[str, list[tuple[str, str]]] = {}
+    lines = []  # (round the line is a verdict for, or None; verdict; its text)
     for line in text.splitlines():
         match = ROUND_LINE_RE.match(line.strip())
         if match and match.group(1).lower() in rounds:
-            verdict, note = match.group(2).upper(), match.group(3).strip()
-            if "cannot judge" in note.lower() or "can't judge" in note.lower():
-                verdict, note = "FAIL", f"reviewer states it cannot judge: {note}"
-            found.setdefault(match.group(1).lower(), []).append((verdict, note))
-    missing = [round_name for round_name in rounds if round_name not in found]
+            lines.append((match.group(1).lower(), match.group(2).upper(),
+                          match.group(3).strip()))
+        else:
+            lines.append((None, None, line.strip()))
+    named = {line_round for line_round, _, _ in lines}
+    missing = [round_name for round_name in rounds if round_name not in named]
     if missing:
         raise DvcReviewError(
             f"goldfish response names no verdict for round(s) "
             f"{', '.join(missing)}; recorded as-is and the round does not "
             f"pass:\n{text.strip()[:2000]}")
     judged = {}
-    for round_name, answers in found.items():
-        fail_notes = [note for verdict, note in answers if verdict == "FAIL"]
-        judged[round_name] = (("FAIL", "; ".join(filter(None, fail_notes)))
-                              if fail_notes else answers[-1])
+    for round_name in rounds:
+        own_lines = [(verdict, note) for line_round, verdict, note in lines
+                     if line_round in (round_name, None)]
+        objections = []
+        for verdict, note in own_lines:
+            if CANNOT_JUDGE_RE.search(note):
+                objections.append(f"reviewer states it cannot judge: {note}")
+            elif verdict == "FAIL" or FAIL_WORD_RE.search(note):
+                objections.append(note)
+        if objections:
+            judged[round_name] = ("FAIL", "; ".join(filter(None, objections)))
+        else:
+            judged[round_name] = [answer for answer in own_lines if answer[0]][-1]
     return judged
 
 

@@ -38,17 +38,21 @@ stops at the first check that fails.
 
 G5 runs before G4: the reviewer has to see what was built.
 
-**Review stop rules.** Each pass asks two rounds, one model call each. The loop
-passes when neither objects. It fails when one round objects twice in a row
-(`same-round`, tested only on the first round that failed in that pass), when failures reach 3 (`total-cap`), or when the packet or
-provider is unusable (`review-error`). It never passes by default.
+**Review stop rules.** Each pass asks two rounds, one model call each. The run
+passes only when neither objects. A reply that says FAIL or "cannot judge"
+anywhere is never a pass. In an unattended run nothing is reworked, so the first
+FAIL ends it (`first-fail`), after both rounds were asked. An unusable packet or
+provider also ends it (`review-error`). Two more rules apply only to a caller
+that reworks the files between passes: one round fails twice in a row
+(`same-round`, tested on the first round that failed in that pass), or failures
+reach 3 (`total-cap`).
 
 ## Vocabulary
 
 | Word | Meaning |
 |---|---|
 | goldfish | A model reviewer with no memory. It can object; it cannot approve or edit. |
-| elephant | The builder, who has the context and answers objections. In an unattended run it only records a note; nothing is reworked. |
+| elephant | The builder, who has the context and answers objections. An unattended run has none: nothing is reworked. |
 | round | One question for the goldfish: `consequence` or `alternatives`. |
 | objection | A goldfish FAIL, with its reason. |
 | packet | The fixed, hashed set of files the goldfish sees. |

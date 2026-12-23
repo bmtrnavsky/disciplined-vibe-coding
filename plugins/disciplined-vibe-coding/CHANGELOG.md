@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Fixed: a review FAIL is final in an unattended run. Nothing was reworked
+  between passes, so the runner asked the same question about the same files
+  and a later PASS won. It now ends as FAILED (`first-fail`, exit 1) after
+  both rounds were asked. The retry loop and its two stop rules stay for
+  callers that rework the files.
+- Fixed: a reply that says FAIL or "cannot judge" anywhere is never a pass.
+  The last verdict line used to win, and a FAIL in bold or any other format
+  was ignored. A PASS that quotes a capital FAIL now fails too.
 - Security: the goldfish reviewer call no longer follows redirects. On a 301,
   302 or 303, the `Authorization: Bearer` API key was sent on to whatever
   address the redirect named. Every redirect now fails the review. If you
