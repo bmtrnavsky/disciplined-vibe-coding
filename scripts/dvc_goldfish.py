@@ -75,6 +75,7 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 import dvc_report  # noqa: E402
+from dvc_report import _short_hash  # noqa: E402
 
 ROUNDS = ("consequence", "alternatives")
 
@@ -132,10 +133,6 @@ class DvcReviewError(Exception):
 
 def _sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
-
-
-def _short_hash(full_hash):
-    return (full_hash or "?")[:12]
 
 
 def _stub_allowed(test_mode=False) -> bool:
