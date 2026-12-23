@@ -121,6 +121,7 @@ def new_record(job_description):
         "gates": [],             # dicts: id, name, outcome PASS/FAIL, reason
         "advisories": (),        # (aid, name, why); dvc_run fills from dvc_gates
         "goldfish_state": None,  # dvc_goldfish state dict, once Teardown runs
+        "first_review_call": None,  # number of this run's first call record
         "build_cmd": "",
         "build_rc": None,        # None = Build never ran
         "stop": {"result": "FAILED", "sentence": "The run never started."},
@@ -203,9 +204,35 @@ def _fail_verdicts(state):
             if v.get("verdict") == "FAIL"]
 
 
-def _section_objections(state):
+def _unfinished_review(workdir, run_record):
+    """What came back from a review that started but never finished.
+
+    Returns report lines, or None when Teardown finished or never started.
+    """
+    first_call = run_record.get("first_review_call")
+    if run_record.get("goldfish_state") is not None or first_call is None:
+        return None
+    lines = ["Teardown started but did not finish. Answers received:"]
+    for path in sorted((Path(workdir) / REVIEWS_REL).glob("call-*.json")):
+        try:
+            if int(path.stem.split("-")[-1]) < first_call:
+                continue  # an earlier run's answer
+            results = json.loads(path.read_text(encoding="utf-8"))["results"]
+            lines += [f"- '{_one_line(round_name)}': {answer['verdict'].upper()} "
+                      f"{_one_line(answer['note'])}"
+                      for round_name, answer in results.items()]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue  # an unreadable record must not stop the report
+    if len(lines) == 1:
+        lines = ["Teardown started but did not finish. No answer was recorded."]
+    return lines
+
+
+def _section_objections(state, unfinished=None):
     """Report section 2: every objection, quoted, grouped by round."""
     lines = ["## 2. What the goldfish objected to", ""]
+    if unfinished:
+        return lines + unfinished
     if state is None:
         lines.append("Teardown never ran, so the goldfish reviewed nothing.")
         return lines
@@ -234,9 +261,11 @@ def _section_objections(state):
     return lines
 
 
-def _section_responses(state):
+def _section_responses(state, unfinished=None):
     """Report section 3: what the elephant did after each failure."""
     lines = ["## 3. What changed in response", ""]
+    if unfinished:
+        return lines + ["Teardown did not finish, so nothing changed."]
     if state is None:
         lines.append("Teardown never ran, so nothing changed.")
         return lines
@@ -258,9 +287,11 @@ def _section_responses(state):
     return lines
 
 
-def _section_rounds(state):
+def _section_rounds(state, unfinished=None):
     """Report section 4: how many reviews ran and how the loop ended."""
     lines = ["## 4. How many rounds it took", ""]
+    if unfinished:
+        return lines + ["Teardown did not finish; section 2 lists what came back."]
     if state is None:
         lines.append("No rounds ran -- the run stopped before Teardown.")
         return lines
@@ -377,11 +408,12 @@ def render(workdir, run_record):
              f"Run: {run_record['run_id'] or 'never started'} - {when} - "
              f"took {elapsed_seconds:.1f}s - workdir {workdir}",
              ""]
+    unfinished = _unfinished_review(workdir, run_record)
     parts = [head,
              _section_built(workdir, run_record), [""],
-             _section_objections(run_record["goldfish_state"]), [""],
-             _section_responses(run_record["goldfish_state"]), [""],
-             _section_rounds(run_record["goldfish_state"]), [""],
+             _section_objections(run_record["goldfish_state"], unfinished), [""],
+             _section_responses(run_record["goldfish_state"], unfinished), [""],
+             _section_rounds(run_record["goldfish_state"], unfinished), [""],
              _section_gates(run_record), [""],
              _section_spec_drift(workdir, run_record), [""],
              ["## 7. Why it stopped", "", run_record["stop"]["sentence"], ""],
