@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Security: the reviewer call ignores proxy settings and SSL_CERT_FILE /
+  SSL_CERT_DIR. Someone who controlled both could route the call through
+  their own proxy and read the API key. DVC now connects directly, trusts
+  only the operating system's certificates and requires TLS 1.2 or later. It
+  also ignores SSLKEYLOGFILE.
+  **This breaks reviews on a network that requires a proxy:** the run fails
+  with "DVC connects directly". If a company inspects HTTPS traffic, its
+  certificate must be installed in the system store. On macOS that means the
+  `/etc/ssl/cert.pem` file; the Keychain is not read.
 - Fixed: a review FAIL is final in an unattended run. Nothing was reworked
   between passes, so the runner asked the same question about the same files
   and a later PASS won. It now ends as FAILED (`first-fail`, exit 1) after

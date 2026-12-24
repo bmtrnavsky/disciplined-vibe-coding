@@ -40,6 +40,8 @@ is under `## Unreleased`).
 | With a caller that reworks files: same-round stop at 2, total cap, counts survive spec amendment | `test_same_round_stops_at_two`, `test_total_cap_stops_the_loop`, `test_failure_count_survives_spec_amendment` |
 | Re-run over FAIL refused unless `--fresh`; history lives outside the workdir, hash-chained, with a workdir mirror | `test_rerun_over_fail_is_refused_and_cited`, `test_erased_workdir_history_still_refuses`, `test_history_lives_outside_the_workdir` |
 | Minimal build env: reviewer key unreachable from builds | `test_build_env_hides_reviewer_key` |
+| Proxy settings, SSL_CERT_FILE, SSL_CERT_DIR and SSLKEYLOGFILE cannot reroute or expose the reviewer call | `test_hostile_proxy_and_certificate_never_see_the_key`, `test_certificate_trusted_only_by_the_environment_is_rejected`, `test_session_keys_are_not_logged` |
+| Reviewer call trusts only the system's certificates, needs TLS 1.2 or later, and stops if there are none | `test_system_trusted_certificate_works_and_skips_the_proxy`, `test_windows_store_limits_are_respected`, `test_tls_older_than_1_2_is_refused`, `test_no_system_certificates_stops_before_connecting` |
 | Reviewer stub needs `--test-mode`; stub env without the flag is ignored | `test_stub_env_without_flag_is_ignored`, `test_stub_with_flag_is_marked_stub_everywhere` |
 | Every stubbed verdict marked STUB (screen, goldfish.json, call record, report) | `test_stub_with_flag_is_marked_stub_everywhere` |
 | Report fields collapsed to one line; forged `Result: SUCCEEDED` cannot lead | `test_forged_job_cannot_lead_with_succeeded` |
