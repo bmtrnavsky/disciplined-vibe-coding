@@ -2777,7 +2777,7 @@ class TestReviewerChoice(unittest.TestCase):
         with self.computer() as home:
             self.command("hermes", "--profile", "qa")
             for arguments, reason in (
-                    (("hermes", "--profile", "nobody"), "no Hermes settings"),
+                    (("hermes", "--profile", "nobody"), "set HERMES_HOME"),
                     (("hermes", "--profile", "../qa"), "not a Hermes profile"),
                     (("set", "--model", "m", "--provider", "what"), "Known:"),
                     (("set", "--model", "m", "--base-url", "https://a.b"),
