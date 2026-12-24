@@ -24,6 +24,8 @@ import io
 import json
 import os
 import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -1989,8 +1991,7 @@ class TestGoldfishRedirectRefusal(unittest.TestCase):
     def _call(self, base_url, key=KEY):
         from unittest import mock
         cfg = {"base_url": base_url, "key_env": "DVC_GOLDFISH_API_KEY"}
-        with mock.patch.dict(os.environ, {"DVC_GOLDFISH_API_KEY": key,
-                                          "no_proxy": "*", "NO_PROXY": "*"}), \
+        with mock.patch.dict(os.environ, {"DVC_GOLDFISH_API_KEY": key}), \
              mock.patch.object(gf, "_validate_base_url"):
             return gf._provider_call(cfg, "m", "sys", "usr")
 
@@ -2063,6 +2064,261 @@ class TestGoldfishRedirectRefusal(unittest.TestCase):
                              ("ROUND consequence: PASS", "r1", 3, 4))
         self.assertEqual(hits, [("POST", "/chat/completions",
                                  f"Bearer {self.KEY}")])
+
+
+def find_openssl():
+    """The openssl program, also where Git for Windows keeps it."""
+    git = shutil.which("git")
+    beside_git = [str(parent / "usr" / "bin" / "openssl.exe")
+                  for parent in Path(git).resolve().parents] if git else []
+    for candidate in [shutil.which("openssl"), *beside_git]:
+        if candidate and Path(candidate).is_file():
+            return candidate
+    return None
+
+
+class TestReviewerConnectsDirectly(unittest.TestCase):
+    """Environment settings cannot reroute the call or change who is trusted.
+
+    Local servers, a throwaway certificate and a fake key. URL validation
+    runs with test_mode=True, which only allows the loopback address.
+    """
+
+    KEY = "CANARY-DIRECT-KEY"
+    REPLY = json.dumps({
+        "id": "r1", "choices": [{"message": {"content": "ROUND consequence: PASS"}}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 4}}).encode()
+    PROXY_NAMES = ("http_proxy", "https_proxy", "all_proxy", "no_proxy")
+
+    @classmethod
+    def setUpClass(cls):
+        openssl = find_openssl()
+        if not openssl:  # skipping would hide that nothing was checked
+            raise RuntimeError("these tests need the openssl program")
+        cls.cert_dir = tempfile.TemporaryDirectory(prefix="dvc-cert-")
+        cls.addClassCleanup(cls.cert_dir.cleanup)
+        base = Path(cls.cert_dir.name)
+        cls.cert, cls.key_file = base / "cert.pem", base / "key.pem"
+        config = base / "openssl.cnf"
+        config.write_text(
+            "[req]\ndistinguished_name=name\nx509_extensions=ext\nprompt=no\n"
+            "[name]\nCN=dvc-test\n"
+            "[ext]\nsubjectAltName=IP:127.0.0.1\n"
+            "basicConstraints=critical,CA:TRUE\n"
+            "keyUsage=critical,digitalSignature,keyCertSign\n"
+            "subjectKeyIdentifier=hash\n", encoding="ascii")
+        subprocess.run(
+            [openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+             "-days", "2", "-config", str(config), "-keyout",
+             str(cls.key_file), "-out", str(cls.cert)],
+            check=True, capture_output=True, timeout=60)
+        # SSL_CERT_DIR is searched by hashed file name.
+        name_hash = subprocess.run(
+            [openssl, "x509", "-noout", "-subject_hash", "-in", str(cls.cert)],
+            check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+        cls.hashed_dir = base / "certs"
+        cls.hashed_dir.mkdir()
+        shutil.copy(cls.cert, cls.hashed_dir / f"{name_hash}.0")
+
+    @contextmanager
+    def _server(self, tls=True, max_version=None):
+        """A local server; `seen` lists each connection and request.
+
+        It also plays the hostile proxy: it accepts CONNECT, then answers
+        the "tunnelled" request itself with the test certificate.
+        """
+        import ssl
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        seen, reply = [], self.REPLY
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(self.cert, self.key_file)
+        if max_version:
+            ctx.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
+            ctx.maximum_version = max_version
+            ctx.set_ciphers("ALL:@SECLEVEL=0")
+
+        class Handler(BaseHTTPRequestHandler):
+            timeout = 10
+
+            def setup(self):
+                seen.append("connection")
+                if tls:
+                    self.request = ctx.wrap_socket(self.request, server_side=True)
+                super().setup()
+
+            def finish(self):
+                super().finish()
+                self.request.close()
+
+            def do_CONNECT(self):
+                seen.append("CONNECT")
+                self.send_response(200)
+                self.end_headers()
+                self.request = ctx.wrap_socket(self.request, server_side=True)
+                super().setup()
+                self.handle_one_request()
+                self.close_connection = True
+
+            def do_POST(self):
+                seen.append(self.headers.get("Authorization"))
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.handle_error = lambda *args: None  # refused handshakes are expected
+        thread = threading.Thread(target=server.serve_forever,
+                                  args=(0.02,), daemon=True)
+        thread.start()
+        try:
+            yield server.server_port, seen
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+    def _call(self, port, **env):
+        """One real provider call with only the given network settings."""
+        from unittest import mock
+        settings = self.PROXY_NAMES + ("ssl_cert_file", "ssl_cert_dir",
+                                       "sslkeylogfile")
+        clean = {name: value for name, value in os.environ.items()
+                 if name.lower() not in settings}
+        cfg = {"base_url": f"https://127.0.0.1:{port}",
+               "key_env": "DVC_GOLDFISH_API_KEY"}
+        with mock.patch.dict(os.environ, {
+                **clean, "DVC_GOLDFISH_API_KEY": self.KEY, **env}, clear=True):
+            return gf._provider_call(cfg, "m", "sys", "usr", test_mode=True)
+
+    def _trust_test_certificate(self):
+        """Pretend the operating system trusts the test certificate."""
+        from unittest import mock
+        return mock.patch.object(
+            gf, "_load_system_certificates",
+            lambda ctx: ctx.load_verify_locations(cafile=str(self.cert)))
+
+    def _refused(self, port, **env):
+        with self.assertRaises(gf.DvcReviewError) as caught:
+            self._call(port, **env)
+        error = str(caught.exception)
+        self.assertNotIn(self.KEY, error)
+        return error
+
+    def test_hostile_proxy_and_certificate_never_see_the_key(self):
+        """The whole attack: their proxy, plus their certificate as trusted."""
+        for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+            with self.subTest(name=name), self._server() as (port, _), \
+                    self._server(tls=False) as (proxy_port, proxy_saw):
+                error = None
+                try:
+                    self._call(port, SSL_CERT_FILE=str(self.cert),
+                               **{name: f"http://127.0.0.1:{proxy_port}"})
+                except gf.DvcReviewError as exc:
+                    error = str(exc)
+                self.assertEqual(proxy_saw, [])
+                self.assertIsNotNone(error, "an untrusted certificate passed")
+
+    def test_certificate_trusted_only_by_the_environment_is_rejected(self):
+        for env in ({"SSL_CERT_FILE": str(self.cert)},
+                    {"SSL_CERT_DIR": str(self.hashed_dir)}):
+            with self.subTest(env=env), self._server() as (port, seen):
+                error = None
+                try:
+                    self._call(port, **env)
+                except gf.DvcReviewError as exc:
+                    error = str(exc)
+                self.assertNotIn(f"Bearer {self.KEY}", seen)
+                self.assertIn("SSLCertVerificationError", error or "")
+                self.assertIn("SSL_CERT_FILE", error)
+
+    def test_system_trusted_certificate_works_and_skips_the_proxy(self):
+        with self._server() as (port, seen), \
+                self._server(tls=False) as (proxy_port, proxy_saw), \
+                self._trust_test_certificate():
+            result = self._call(port, HTTPS_PROXY=f"http://127.0.0.1:{proxy_port}")
+        self.assertEqual(result, ("ROUND consequence: PASS", "r1", 3, 4))
+        self.assertEqual(seen, ["connection", f"Bearer {self.KEY}"])
+        self.assertEqual(proxy_saw, [])
+
+    def test_unreachable_provider_says_proxies_are_not_used(self):
+        """What someone behind a company proxy will read."""
+        with socket.socket() as closed:
+            closed.bind(("127.0.0.1", 0))
+            port = closed.getsockname()[1]
+        error = self._refused(port)
+        self.assertIn("connects directly", error)
+        self.assertIn("proxy settings", error)
+
+    def test_tls_older_than_1_2_is_refused(self):
+        import ssl
+        import warnings
+        with warnings.catch_warnings(), self._trust_test_certificate():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            with self._server(max_version=ssl.TLSVersion.TLSv1_1) as (port, seen):
+                self._refused(port)
+        self.assertNotIn(f"Bearer {self.KEY}", seen)
+        self.assertEqual(gf._direct_tls_context().minimum_version,
+                         ssl.TLSVersion.TLSv1_2)
+
+    def test_session_keys_are_not_logged(self):
+        """SSLKEYLOGFILE would let a listener decrypt the call."""
+        log = Path(self.cert_dir.name) / "keylog.txt"
+        with self._server() as (port, _), self._trust_test_certificate():
+            self._call(port, SSLKEYLOGFILE=str(log))
+        self.assertFalse(log.exists())
+
+    def test_no_system_certificates_stops_before_connecting(self):
+        from unittest import mock
+        with self._server() as (port, seen), \
+                mock.patch.object(gf, "_load_system_certificates",
+                                  lambda ctx: None):
+            error = self._refused(port, SSL_CERT_FILE=str(self.cert))
+        self.assertIn("no system certificates", error)
+        self.assertEqual(seen, [])
+
+    def test_this_computer_has_system_certificates(self):
+        """The real store of whichever system runs the tests."""
+        self.assertTrue(gf._direct_tls_context().get_ca_certs())
+
+    def test_unix_uses_the_first_usable_fixed_file(self):
+        import ssl
+        from unittest import mock
+        broken = Path(self.cert_dir.name) / "broken.pem"
+        broken.write_text("not a certificate", encoding="ascii")
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        with mock.patch.object(gf.sys, "platform", "linux"), \
+                mock.patch.object(gf, "_system_ca_files", return_value=[
+                    "/no/such/file", str(broken), str(self.cert)]):
+            gf._load_system_certificates(ctx)
+        self.assertEqual(len(ctx.get_ca_certs()), 1)
+
+    def test_windows_store_limits_are_respected(self):
+        """Only certificates Windows trusts for web servers are loaded."""
+        import ssl
+        from unittest import mock
+        der = ssl.PEM_cert_to_DER_cert(self.cert.read_text(encoding="ascii"))
+        web, mail = "1.3.6.1.5.5.7.3.1", "1.3.6.1.5.5.7.3.4"
+        for entry, loaded in (((der, "x509_asn", True), 1),
+                              ((der, "x509_asn", {web, mail}), 1),
+                              ((der, "x509_asn", {mail}), 0),
+                              ((der, "pkcs_7_asn", True), 0),
+                              ((b"broken", "x509_asn", True), 0)):
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            with self.subTest(trust=entry[1:]), \
+                    mock.patch.object(gf.sys, "platform", "win32"), \
+                    mock.patch.object(ssl, "enum_certificates", create=True,
+                                      side_effect=lambda store, e=entry:
+                                      [e] if store == "ROOT" else []), \
+                    mock.patch.object(gf, "_system_ca_files",
+                                      return_value=[str(self.cert)]):
+                gf._load_system_certificates(ctx)
+            self.assertEqual(len(ctx.get_ca_certs()), loaded)
 
 
 class TestRecordedRuns(unittest.TestCase):
