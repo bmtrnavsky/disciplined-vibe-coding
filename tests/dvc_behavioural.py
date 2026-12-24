@@ -2183,14 +2183,14 @@ class TestReviewerConnectsDirectly(unittest.TestCase):
             server.server_close()
             thread.join()
 
-    def _call(self, port, **env):
+    def _call(self, port, host="127.0.0.1", **env):
         """One real provider call with only the given network settings."""
         from unittest import mock
         settings = self.PROXY_NAMES + ("ssl_cert_file", "ssl_cert_dir",
                                        "sslkeylogfile")
         clean = {name: value for name, value in os.environ.items()
                  if name.lower() not in settings}
-        cfg = {"base_url": f"https://127.0.0.1:{port}",
+        cfg = {"base_url": f"https://{host}:{port}",
                "key_env": "DVC_GOLDFISH_API_KEY"}
         with mock.patch.dict(os.environ, {
                 **clean, "DVC_GOLDFISH_API_KEY": self.KEY, **env}, clear=True):
@@ -2254,6 +2254,63 @@ class TestReviewerConnectsDirectly(unittest.TestCase):
         error = self._refused(port)
         self.assertIn("connects directly", error)
         self.assertIn("proxy settings", error)
+
+    def test_unresolvable_host_says_proxies_are_not_used(self):
+        """Behind some company proxies, outside names do not resolve at all."""
+        from unittest import mock
+        with mock.patch.object(gf.socket, "getaddrinfo",
+                               side_effect=socket.gaierror("no such host")), \
+                self.assertRaises(gf.DvcReviewError) as caught:
+            gf._validate_base_url("https://reviewer.invalid",
+                                  should_resolve_dns=True)
+        self.assertIn("connects directly", str(caught.exception))
+
+    def test_trusted_certificate_for_another_name_is_refused(self):
+        with self._server() as (port, seen), self._trust_test_certificate():
+            error = self._refused(port, host="localhost")
+        self.assertIn("SSLCertVerificationError", error)
+        self.assertNotIn(f"Bearer {self.KEY}", seen)
+
+    def test_context_is_strict_even_where_python_is_not(self):
+        """Older Pythons allow old TLS by default; ours must not."""
+        import ssl
+        import types
+        import warnings
+        from unittest import mock
+
+        def lenient(protocol):
+            ctx = ssl.SSLContext(protocol)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1
+            return ctx
+
+        older_python = types.SimpleNamespace(**{**vars(ssl),
+                                                "SSLContext": lenient})
+        with warnings.catch_warnings(), \
+                mock.patch.object(gf, "ssl", older_python):
+            warnings.simplefilter("ignore", DeprecationWarning)
+            ctx = gf._direct_tls_context()
+        self.assertEqual(ctx.minimum_version, ssl.TLSVersion.TLSv1_2)
+        self.assertEqual(ctx.verify_flags,
+                         ssl.create_default_context().verify_flags)
+        self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(ctx.check_hostname)
+
+    def test_system_files_come_before_the_one_python_ships(self):
+        import ssl
+        files = gf._system_ca_files()
+        self.assertEqual(files[-1],
+                         ssl.get_default_verify_paths().openssl_cafile)
+        self.assertEqual(files[0], "/etc/ssl/cert.pem")
+
+    def test_windows_store_that_cannot_be_opened_fails_the_review(self):
+        import ssl
+        from unittest import mock
+        with mock.patch.object(gf.sys, "platform", "win32"), \
+                mock.patch.object(ssl, "enum_certificates", create=True,
+                                  side_effect=PermissionError("denied")), \
+                self.assertRaisesRegex(gf.DvcReviewError,
+                                       "no system certificates"):
+            gf._direct_tls_context()
 
     def test_tls_older_than_1_2_is_refused(self):
         import ssl
