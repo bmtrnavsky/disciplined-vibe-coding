@@ -15,25 +15,36 @@ Usage:
 
 import argparse
 import ast
-import hashlib
+import bisect
+import inspect
 import io
 import os
 import re
+import stat
 import subprocess
 import sys
-import textwrap
+import time
 import tokenize
 from pathlib import Path
 
 MAX_FUNCTION_LINES = 60
-MAX_FILE_BYTES = 1_000_000
+# Advice must not hold up a run, whatever a build leaves behind.
+MAX_FILE_BYTES = 300_000          # one Python file
+MAX_CHANGED_BYTES = 1_000_000     # all changed Python that gets parsed
+MAX_PYTHON_BYTES = 50_000_000     # all Python read from a folder
 MAX_FILES = 20_000
+MAX_SECONDS = 10                  # one look through a folder, or one comparison
+MAX_FINDINGS_SHOWN = 100
+MAX_PATHS_SHOWN = 20
 
 LONG_REASON_RE = re.compile(r"#\s*long because:\s*\S", re.IGNORECASE)
-# A tag only its author can look up: "fix B", "card 3", "finding H2".
+# A tag only its author can look up: "fix B", "card 3", "finding H2". The letter
+# must be a capital: "fix a crash" is ordinary prose.
 PRIVATE_TAG_RE = re.compile(
-    r"\b(?:fix|card|finding|ticket|item)\s+(?:[A-Z]\d{0,2}|\d{1,3})\b(?!-)",
-    re.IGNORECASE)
+    r"\b(?i:fix|finding)\s+[A-Z]\d{0,2}\b(?!-)"
+    r"|\b(?i:card|ticket)\s+(?:[A-Z]\d{0,2}|\d{1,3})\b(?!-)")
+
+PYTHON_SUFFIXES = (".py", ".pyw")
 
 LOOP_COUNTERS = {"i", "j", "k"}
 ALLOWED_SHORT_NAMES = {"_", "id", "ip"}
@@ -41,7 +52,7 @@ ALLOWED_SHORT_NAMES = {"_", "id", "ip"}
 SKIP_FOLDERS = {".git", ".hg", ".svn", ".pipeline", "__pycache__", ".venv",
                 "venv", "node_modules"}
 # Files that hold no code. Any other non-Python file is named as not checked.
-NOT_CODE = {"", ".txt", ".md", ".rst", ".csv", ".tsv", ".json", ".jsonl",
+NOT_CODE = {".txt", ".md", ".rst", ".csv", ".tsv", ".json", ".jsonl",
             ".log", ".lock", ".pyc", ".pdf", ".png", ".jpg", ".jpeg", ".gif",
             ".svg", ".ico", ".zip", ".gz"}
 
@@ -49,8 +60,9 @@ NOT_CODE = {"", ".txt", ".md", ".rst", ".csv", ".tsv", ".json", ".jsonl",
 UNREADABLE = (SyntaxError, ValueError, TypeError, RecursionError, MemoryError,
               tokenize.TokenError)
 
-NOT_A_PASS = ("This is advice, not a gate. Whether each name is clear is for "
-              "the reviewer to judge.")
+NOT_A_PASS = ("This is advice, not a gate. It is not a pass either: code "
+              "outside functions is not looked at, and whether a name is clear "
+              "is for the reviewer to judge.")
 
 
 # ---------- one function ----------
@@ -96,17 +108,9 @@ def _needs_description(function, is_nested):
                 or ast.get_docstring(function))
 
 
-def _comments(source):
-    """Every comment in a piece of source."""
-    return [token.string for token in
-            tokenize.generate_tokens(io.StringIO(source).readline)
-            if token.type == tokenize.COMMENT]
-
-
-def check_function(function, source, is_nested):
+def check_function(function, comments, is_nested):
     """Findings for one function, each a short phrase."""
     findings = []
-    comments = _comments(source)
     line_count = function.end_lineno - function.lineno + 1
     if line_count > MAX_FUNCTION_LINES and \
             not any(LONG_REASON_RE.search(comment) for comment in comments):
@@ -118,7 +122,7 @@ def check_function(function, source, is_nested):
         findings.append("very short names: " + ", ".join(short_names))
     if _needs_description(function, is_nested):
         findings.append("no description")
-    prose = comments + [ast.get_docstring(function) or ""]
+    prose = [*comments, ast.get_docstring(function) or ""]
     tags = sorted({" ".join(match.group().split())
                    for text in prose for match in PRIVATE_TAG_RE.finditer(text)})
     if tags:
@@ -128,135 +132,235 @@ def check_function(function, source, is_nested):
 
 # ---------- one version of the code against another ----------
 
-def _functions(source):
-    """(node, its own source, is_nested) for every function in a file.
+def _lines_of(function):
+    """First and last line, decorators included."""
+    first_lines = [function.lineno] + [decorator.lineno for decorator
+                                       in function.decorator_list]
+    return min(first_lines), function.end_lineno
 
-    Raises one of UNREADABLE when the file cannot be parsed.
+
+def _functions(source):
+    """(node, its own comments, is_nested, identity) for every function.
+
+    Two functions with the same identity have the same code and comments, even
+    at another indentation or in another file. Raises one of UNREADABLE when
+    the source cannot be parsed.
     """
-    # Not splitlines(): that also splits at characters Python does not.
-    lines = list(io.StringIO(source))
+    comment_lines, comments = [], []
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type == tokenize.COMMENT:
+            comment_lines.append(token.start[0])
+            comments.append(token.string)
     found = []
 
+    def comments_between(first, last):
+        return comments[bisect.bisect_left(comment_lines, first):
+                        bisect.bisect_right(comment_lines, last)]
+
     def visit(node, inside_function):
+        """Add the functions under a node; return the outermost ones' lines."""
+        outermost = []
         for child in ast.iter_child_nodes(node):
             is_function = isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
-            if is_function:
-                text = "".join(lines[child.lineno - 1:child.end_lineno])
-                found.append((child, textwrap.dedent(text), inside_function))
-            visit(child, inside_function or is_function)
+            if is_function or isinstance(child, ast.ClassDef):
+                description = ast.get_docstring(child, clean=False)
+                if description is not None:  # its indentation is not content
+                    child.body[0].value.value = inspect.cleandoc(description)
+            nested = visit(child, inside_function or is_function)
+            if not is_function:
+                outermost += nested
+                continue
+            first, last = _lines_of(child)
+            own, next_line = [], first
+            for nested_first, nested_last in nested:
+                own += comments_between(next_line, nested_first - 1)
+                next_line = nested_last + 1
+            own += comments_between(next_line, last)
+            identity = (ast.dump(child), tuple(comments_between(first, last)))
+            found.append((child, own, inside_function, identity))
+            outermost.append((first, last))
+        return outermost
 
     visit(ast.parse(source), False)
     return found
 
 
-def _old_functions(before):
-    """The source of every function that existed before, wherever it was.
+def _printable(text):
+    """Text with control characters shown as codes, so a name cannot act."""
+    return "".join(character if character.isprintable()
+                   else ascii(character)[1:-1] for character in text)
 
-    Looking in all files keeps a function that only moved out of the findings.
+
+def _path_list(paths):
+    """Paths for one report line, cut short when there are many."""
+    shown = ", ".join(paths[:MAX_PATHS_SHOWN])
+    hidden_count = len(paths) - MAX_PATHS_SHOWN
+    return shown + (f" and {hidden_count} more" if hidden_count > 0 else "")
+
+
+def _parse(content):
+    """_functions(), or None when the content cannot be read as Python."""
+    try:
+        return _functions(content)
+    except UNREADABLE:
+        return None
+
+
+def _is_link(content):
+    """Whether a snapshot entry stands for a link."""
+    return isinstance(content, tuple) and bool(content) and stat.S_ISLNK(content[0])
+
+
+def _known_before(before, after):
+    """Identities of the functions in changed or removed files, as they were.
+
+    None when some of that code cannot be read: then an old function that
+    moved could not be told from a new one.
     """
-    known = set()
+    known, bytes_left, deadline = set(), MAX_CHANGED_BYTES, time.monotonic() + MAX_SECONDS
+    new_python = {os.path.splitext(path)[0] for path in after
+                  if _is_python(path) and path not in before}
     for path, content in before.items():
-        if path.endswith(".py"):
-            try:
-                known |= {source for _, source, _ in _functions(content)}
-            except UNREADABLE:
-                continue
+        if not _is_python(path):
+            if path not in after and os.path.splitext(path)[0] in new_python:
+                return None  # a script renamed to .py: its old text is unknown
+            continue
+        if after.get(path) == content:
+            continue
+        bytes_left -= len(content)
+        too_much = bytes_left < 0 or time.monotonic() > deadline
+        functions = None if too_much else _parse(content)
+        if functions is None:
+            return None
+        known |= {identity for *_, identity in functions}
     return known
 
 
-def _check_file(path, content, known):
-    """(functions looked at, finding lines) for one changed Python file.
+def _parse_changed(before, after):
+    """Parse the Python that changed, within the limits.
 
-    Raises one of UNREADABLE when the file cannot be parsed.
+    Returns (known, parsed, not_checked): the identities that existed before,
+    the functions of each file now, and for each reason the files it covers.
     """
-    checked_count, findings = 0, []
-    for function, source, is_nested in _functions(content):
-        if source not in known:
-            checked_count += 1
-            findings += [f"- {path}:{function.lineno} {function.name}: {finding}"
-                         for finding in check_function(function, source, is_nested)]
-    return checked_count, findings
+    known = _known_before(before, after)
+    parsed, not_checked = {}, {}
+    bytes_left, deadline = MAX_CHANGED_BYTES, time.monotonic() + MAX_SECONDS
+    for path in sorted(after):
+        content = after[path]
+        if before.get(path) == content:
+            continue
+        functions, reason = None, "cannot be read as Python"
+        if _is_link(content):
+            reason = "links are not followed"
+        elif not _is_python(path):
+            reason = "not Python"
+        else:
+            bytes_left -= len(content)
+            if bytes_left < 0 or time.monotonic() > deadline:
+                reason = "too much changed code"
+            else:
+                functions = _parse(content)
+        if functions is not None and known is None:
+            functions = None
+            reason = "earlier code could not be read, so old and new look alike"
+        if functions is None:
+            not_checked.setdefault(reason, []).append(path)
+        else:
+            parsed[path] = functions
+    return known, parsed, not_checked
 
 
 def compare(before, after):
     """Report lines about what changed, or [] when no code did.
 
-    Both arguments map a relative path to the file's text, for Python, or to
-    a hash for other code. A file that could not be read maps to a tuple.
+    Both arguments map a relative path to the file's text, for Python, or to a
+    tuple that shows whether it changed, for the rest.
     """
-    changed = sorted(path for path, content in after.items()
-                     if before.get(path) != content)
-    python_files = [path for path in changed if path.endswith(".py")]
-    not_python = [path for path in changed if not path.endswith(".py")]
-    known = _old_functions(before)
-    findings, unreadable, checked_count = [], [], 0
-    for path in python_files:
-        try:
-            file_count, file_findings = _check_file(path, after[path], known)
-        except UNREADABLE:
-            unreadable.append(path)
-        else:
-            checked_count += file_count
-            findings += file_findings
+    known, parsed, not_checked = _parse_changed(before, after)
+    findings, checked_count = [], 0
+    for path, functions in parsed.items():
+        new = [entry for entry in functions if entry[-1] not in known]
+        checked_count += len(new)
+        for function, comments, is_nested, _ in sorted(
+                new, key=lambda entry: entry[0].lineno):
+            findings += [f"- {path}:{function.lineno} {function.name}: {finding}"
+                         for finding in check_function(function, comments, is_nested)]
     lines = []
-    if python_files:
+    if parsed:
         lines.append(f"{checked_count} new or changed Python function(s) looked "
                      f"at, {len(findings)} finding(s). {NOT_A_PASS}")
-        lines += findings
-    if unreadable:
-        lines.append("Not checked (cannot be read as Python): "
-                     + ", ".join(unreadable))
-    if not_python:
-        lines.append("Not checked (not Python): " + ", ".join(not_python))
-    return lines
+        lines += findings[:MAX_FINDINGS_SHOWN]
+        if len(findings) > MAX_FINDINGS_SHOWN:
+            lines.append(f"- and {len(findings) - MAX_FINDINGS_SHOWN} more finding(s)")
+    lines += [f"Not checked ({reason}): {_path_list(paths)}"
+              for reason, paths in not_checked.items()]
+    return [_printable(line) for line in lines]
 
 
 # ---------- where the two versions come from ----------
+
+def _is_python(path):
+    """Whether a file is Python, going by its name only."""
+    return Path(path).suffix.lower() in PYTHON_SUFFIXES
+
 
 def _is_code(path):
     """Whether a file counts as code, going by its name only."""
     return Path(path).suffix.lower() not in NOT_CODE
 
 
+def _stop_the_look(error):
+    """os.walk skips a folder it cannot open; the report must not hide that."""
+    raise error
+
+
 def snapshot(workdir):
     """The code in a folder now, in the form compare() takes.
 
-    Links are not followed. Raises RuntimeError when there are too many files.
+    Links are noted but not followed. Raises OSError when a folder cannot be
+    read, and RuntimeError when there is too much to look at.
     """
-    files = {}
-    for folder, subfolders, names in os.walk(workdir):
+    files, python_bytes, deadline = {}, 0, time.monotonic() + MAX_SECONDS
+    for folder, subfolders, names in os.walk(workdir, onerror=_stop_the_look):
         subfolders[:] = [name for name in subfolders if name not in SKIP_FOLDERS]
-        for name in filter(_is_code, names):
+        # os.walk lists a linked folder among the folders, but does not enter it.
+        links = [name for name in subfolders if os.path.islink(Path(folder) / name)]
+        for name in filter(_is_code, names + links):
             path = Path(folder) / name
-            if path.is_symlink() or not path.is_file():
-                continue
-            if len(files) >= MAX_FILES:
-                raise RuntimeError(f"more than {MAX_FILES} code files")
-            files[path.relative_to(workdir).as_posix()] = _file_content(path)
+            content = _file_content(path)
+            files[path.relative_to(workdir).as_posix()] = content
+            python_bytes += len(content) if isinstance(content, str) else 0
+            if len(files) > MAX_FILES or python_bytes > MAX_PYTHON_BYTES:
+                raise RuntimeError("too much code")
+        if time.monotonic() > deadline:
+            raise RuntimeError("too slow")
     return files
 
 
 def _file_content(path):
-    """A Python file's text, or another file's hash.
+    """A Python file's text; for anything else, a tuple that shows a change.
 
-    For a file too big or impossible to read: a tuple that still shows whether
-    it changed.
+    A link, a pipe, or a Python file too big or impossible to read also gives
+    a tuple.
     """
-    details = None
     try:
-        details = path.stat()
-        if details.st_size > MAX_FILE_BYTES:
-            return (details.st_size, details.st_mtime_ns)
-        if path.suffix == ".py":
+        details = path.lstat()
+    except OSError:
+        return ()
+    if _is_python(path) and stat.S_ISREG(details.st_mode) \
+            and details.st_size <= MAX_FILE_BYTES:
+        try:
             return path.read_text(encoding="utf-8-sig")
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except (OSError, UnicodeDecodeError):
-        return (details.st_size, details.st_mtime_ns) if details else ()
+        except (OSError, UnicodeDecodeError):
+            pass
+    return (details.st_mode, details.st_size, details.st_mtime_ns)
 
 
 def _git(workdir, *arguments):
     """Output of a git command, as bytes. Raises on failure."""
-    return subprocess.run(["git", "-C", str(workdir), *arguments], check=True,
+    # fsmonitor names a program to run; the folder's settings must not pick it.
+    return subprocess.run(["git", "-c", "core.fsmonitor=false", "-C",
+                           str(workdir), *arguments], check=True,
                           capture_output=True, timeout=60).stdout
 
 
@@ -267,15 +371,16 @@ def compare_with_commit(workdir, commit):
     top = Path(_git(workdir, "rev-parse", "--show-toplevel").decode().strip())
     changed = _git(top, "diff", "--name-only", "--no-renames", "-z", commit)
     untracked = _git(top, "ls-files", "--others", "--exclude-standard", "-z")
-    paths = [path for path in (changed + untracked).decode().split("\0") if path]
-    old_paths = _git(top, "ls-tree", "-r", "--name-only", "-z", commit)
-    before = {}
-    for path in old_paths.decode().split("\0"):
-        if path.endswith(".py"):
-            before[path] = _git(top, "show", f"{commit}:{path}").decode(
-                "utf-8-sig", "replace").replace("\r\n", "\n")
-    after = {path: _file_content(top / path) for path in filter(_is_code, paths)
-             if (top / path).is_file() and not (top / path).is_symlink()}
+    paths = [path for path in (changed + untracked).decode().split("\0")
+             if path and _is_code(path)]
+    old_paths = set(_git(top, "ls-tree", "-r", "--name-only", "-z",
+                         commit).decode().split("\0"))
+    before = {path: _git(top, "show", f"{commit}:{path}").decode(
+                  "utf-8-sig", "replace").replace("\r\n", "\n")
+              if _is_python(path) else ()
+              for path in paths if path in old_paths}
+    after = {path: _file_content(top / path) for path in paths
+             if os.path.lexists(top / path)}
     return compare(before, after)
 
 
@@ -291,7 +396,9 @@ def main(argv=None):
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
         lines = [f"Not checked: git could not compare with {args.since!r} "
                  f"({type(exc).__name__})."]
-    print("\n".join(lines or [f"No code changed since {args.since}; "
+    if hasattr(sys.stdout, "reconfigure"):  # a Windows console may lack a letter
+        sys.stdout.reconfigure(errors="backslashreplace")
+    print("\n".join(lines or [f"No code was added or edited since {args.since}; "
                               "nothing was checked."]))
     return 0
 
