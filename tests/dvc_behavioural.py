@@ -3070,12 +3070,21 @@ class TestRefusalBranches(unittest.TestCase):
                                           "DVC_GOLDFISH_STUB": " ; "}):
             self.assertIsNone(gf._stub_script(True))
 
+    @staticmethod
+    def open_files():
+        """How many files this process has open; None where /proc is missing.
+
+        Windows needs no count: it refuses to delete a file that is still open.
+        """
+        return len(os.listdir("/proc/self/fd")) if os.path.isdir("/proc/self/fd") else None
+
     def test_packet_refusals(self):
         from unittest import mock
         with fresh_workdir() as work:
             self.put(work, ".pipeline/to-spec.md", "spec\n")
             self.put(work, ".pipeline/plans/01.md", "plan\n")
             real = gf._safe_read_bytes
+            open_before = self.open_files()
 
             def no_plan(root, path, rel):
                 if rel.startswith(".pipeline/plans"):
@@ -3095,6 +3104,7 @@ class TestRefusalBranches(unittest.TestCase):
                 with mock.patch.object(owner, name, side_effect=OSError("no")):
                     with self.assertRaisesRegex(gf.DvcReviewError, message):
                         gf._safe_read_bytes(root, target, "f.txt")
+            self.assertEqual(self.open_files(), open_before)
             target.write_bytes(b"x" * (gf.MAX_FILE_BYTES + 1))
             with self.assertRaisesRegex(gf.DvcReviewError, "per-file cap"):
                 gf._collect_outputs(work)

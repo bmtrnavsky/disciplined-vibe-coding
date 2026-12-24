@@ -379,7 +379,12 @@ def _safe_read_bytes(root: Path, path: Path, rel: str) -> bytes:
         raise DvcReviewError(
             f"packet cannot open {rel} ({exc}); failing closed") from None
     try:
-        with os.fdopen(file_descriptor, "rb") as file_handle:
+        try:
+            file_handle = os.fdopen(file_descriptor, "rb")
+        except BaseException:
+            os.close(file_descriptor)  # nothing else owns it yet
+            raise
+        with file_handle:
             return file_handle.read()
     except OSError as exc:
         raise DvcReviewError(
