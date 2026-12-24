@@ -2880,6 +2880,30 @@ sys.exit(commands[sys.argv[-1]](None))
         self.assertEqual(code, 0, out)
         self.assertEqual({call[0] for call in self.calls()}, {"turing"})
 
+    def test_hermes_gets_no_program_folder_from_the_work_folder(self):
+        """Hermes itself runs git, which a build could have faked."""
+        work = self.home / "job"
+        (work / ".venv" / "bin").mkdir(parents=True)
+        plugin = self.install()
+        self.add_hermes(script="import json, os\nprint('DVC-REVIEW ' + json.dumps("
+                               "{'text': os.environ['PATH'], 'model': 'm', "
+                               "'tokens_in': 1, 'tokens_out': 1}))\n")
+        outside = os.environ["PATH"]
+        with contextmanager(self.path_is)(
+                os.pathsep.join([str(work / ".venv" / "bin"), "bin", outside])):
+            seen = dvc_hermes.ask(plugin.parent.parent, work, "s", "u")[0]
+        self.assertNotIn(".venv", seen)
+        self.assertNotIn("bin", seen.split(os.pathsep))
+        self.assertIn(outside.split(os.pathsep)[-1], seen)
+
+    def test_a_pass_from_a_hermes_that_failed_is_refused(self):
+        plugin = self.install()
+        self.add_hermes(script="import json, sys\nprint('DVC-REVIEW ' + json.dumps("
+                               "{'text': 'ROUND consequence: PASS - ok', 'model': 'm', "
+                               "'tokens_in': 1, 'tokens_out': 1}))\nsys.exit(3)\n")
+        with self.assertRaisesRegex(dvc_hermes.HermesReviewError, "exit code 3"):
+            dvc_hermes.ask(plugin.parent.parent, self.home / "job", "s", "u")
+
     def test_a_hermes_that_hangs_is_stopped(self):
         """Also when a child of it keeps running and holds its output open."""
         from unittest import mock
@@ -2890,7 +2914,8 @@ sys.exit(commands[sys.argv[-1]](None))
         started = time.monotonic()
         with mock.patch.object(dvc_hermes, "TIMEOUT_SECONDS", 1), \
                 self.assertRaisesRegex(dvc_hermes.HermesReviewError, "TimeoutExpired"):
-            dvc_hermes.ask(plugin.parent.parent, self.home / "job", "s", "u")
+            # More than a pipe holds, to a program that never reads it.
+            dvc_hermes.ask(plugin.parent.parent, self.home / "job", "s", "u" * 500_000)
         self.assertLess(time.monotonic() - started, 6)
 
     def test_what_the_environment_can_change(self):
