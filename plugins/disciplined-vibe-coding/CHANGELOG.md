@@ -1,6 +1,38 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - proposed, not released
+
+**If you use 0.3.0 to 0.3.5, update.** Those versions can leak the reviewer API
+key: when the review service answered with a 301, 302 or 303 redirect, the key
+was sent on to whatever address the redirect named. If you ran unattended reviews with
+`DVC_GOLDFISH_BASE_URL` set to a custom address, replace that key as well.
+Interactive use without the unattended runner never sends a key. 0.2.0 has no
+reviewer call.
+
+Why 0.4.0 and not 0.3.6: some setups that worked before will now fail, on
+purpose. Before 1.0, that calls for a new middle number. It is not 1.0, which
+has its own bar (three named builds with no bypass).
+
+What may need a change from you:
+
+- **A local or private reviewer address:** `DVC_GOLDFISH_BASE_URL` must be
+  `https://` and must not be this computer or a private network. A local model
+  server or an internal gateway no longer works for unattended reviews.
+- **A network that requires a proxy:** unattended reviews no longer work there.
+- **A company certificate:** it must be in the system's own list.
+  `SSL_CERT_FILE` is ignored.
+- **Unattended runs fail sooner:** the first review FAIL is final, and a reply
+  with any text outside its verdict lines is a FAIL.
+- **Edited or damaged run history:** the next run is refused until you use
+  `--fresh`.
+- **Links in the work folder:** a run fails when its report, build log, review
+  packet or history copy is a symlink or hardlink, or lands outside the folder.
+- **After Ctrl-C:** start the next run with `--fresh`.
+- **Scripts that call `spec_lock.py lock` or `dvc_goldfish.py packet`:** a
+  missing spec now exits 2, not 1.
+
+Covered by `tests/dvc_behavioural.py` (186/186); `scripts/selfcheck.sh` passes
+56/56 but is lint only and proves nothing on its own.
 
 - Added: clean-code rules in `references/clean-code.md`, used when building
   and when reviewing.
@@ -46,6 +78,14 @@
   exit 1.
 - Changed: spec drift messages no longer repeat themselves or call a declared
   change undeclared.
+- Security: `DVC_GOLDFISH_BASE_URL` is checked before the key is used. Anything
+  but `https://`, and any host that is or resolves to a loopback or private
+  address, is refused. `--test-mode` allows local addresses for testing.
+- Security: a run history that was edited or cannot be read refuses the next
+  run, instead of being treated as empty.
+- Security: the run report, build log, packets and history copy are not written
+  through links or outside the work folder. Spec and plan paths given to
+  `spec_lock.py`, `dvc_stage.py` and `dvc_tickets.py` must stay inside it.
 - Security: the goldfish reviewer call no longer follows redirects. On a 301,
   302 or 303, the `Authorization: Bearer` API key was sent on to whatever
   address the redirect named. Every redirect now fails the review. If you
