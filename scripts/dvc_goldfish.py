@@ -179,6 +179,11 @@ def _est_tokens(data: bytes) -> int:
     return max(1, len(data) // 4)
 
 
+DIRECT_ADVICE = ("DVC connects directly: it ignores proxy settings, "
+                 "SSL_CERT_FILE and SSL_CERT_DIR, so a network that requires a "
+                 "proxy will not work")
+
+
 def _is_disallowed_ip(ip) -> bool:
     """True for any address that is not a normal public one."""
     return (ip.is_private or ip.is_loopback or ip.is_link_local
@@ -234,7 +239,7 @@ def _validate_base_url(base_url: str, test_mode: bool = False,
         except socket.gaierror as exc:
             raise DvcReviewError(
                 f"{BASE_ENV} host {host!r} could not be resolved ({exc}); "
-                f"failing closed") from None
+                f"failing closed. {DIRECT_ADVICE}") from None
         for info in infos:
             addr = info[4][0]
             try:
@@ -549,15 +554,16 @@ def _provider_opener(ctx):
 def _system_ca_files():
     """Where macOS and Linux keep trusted certificates, in the order to try.
 
-    Fixed places only. The first is built into this Python; the rest are
-    macOS and BSD, Debian, Fedora and SUSE.
+    Fixed places only: macOS and BSD, Debian, Fedora, SUSE. The file built into
+    this Python comes last, because some Pythons ship their own list, which
+    lacks certificates a company added to the system.
     """
-    return [ssl.get_default_verify_paths().openssl_cafile,
-            "/etc/ssl/cert.pem",
+    return ["/etc/ssl/cert.pem",
             "/etc/ssl/certs/ca-certificates.crt",
             "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
             "/etc/pki/tls/certs/ca-bundle.crt",
-            "/etc/ssl/ca-bundle.pem"]
+            "/etc/ssl/ca-bundle.pem",
+            ssl.get_default_verify_paths().openssl_cafile]
 
 
 def _load_system_certificates(ctx):
@@ -568,7 +574,11 @@ def _load_system_certificates(ctx):
     """
     if sys.platform == "win32":
         for store in ("ROOT", "CA"):
-            for certificate, encoding, trust in ssl.enum_certificates(store):
+            try:
+                entries = ssl.enum_certificates(store)
+            except OSError:  # Windows refused to open this store
+                continue
+            for certificate, encoding, trust in entries:
                 # trust is True, or the set of uses Windows allows it for.
                 if encoding == "x509_asn" and (
                         trust is True or ssl.Purpose.SERVER_AUTH.oid in trust):
@@ -650,9 +660,7 @@ def _provider_call(cfg: dict, model: str, system: str,
             problem += f": {type(cause).__name__}"
         advice = ""
         if isinstance(exc, OSError):  # the connection itself failed
-            advice = (". DVC connects directly: it ignores proxy settings, "
-                      "SSL_CERT_FILE and SSL_CERT_DIR, so a network that "
-                      "requires a proxy will not work")
+            advice = f". {DIRECT_ADVICE}"
         raise DvcReviewError(
             f"goldfish provider call failed ({problem}); failing closed{advice}"
         ) from None
