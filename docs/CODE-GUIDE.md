@@ -13,6 +13,7 @@ stops at the first check that fails.
 | `scripts/dvc_report.py` | Writes the run report and the run history (`~/.dvc/history`, with a copy in the workdir); holds the symlink-safe writer. |
 | `scripts/dvc_stage.py` | Records stage results in interactive sessions and checks none were skipped. |
 | `scripts/dvc_tickets.py` | Blocks ticket publishing unless a named person approved that exact plan. |
+| `scripts/dvc_cleancode.py` | Advice on new or changed Python functions. Never a gate. The rules: `plugins/disciplined-vibe-coding/references/clean-code.md`. |
 | `spec_lock.py` | Hashes the spec at Define and records declared changes to it. |
 | `__init__.py` | Registers the skills with the plugin host. |
 | `scripts/selfcheck.sh` | Looks for required wording in files. It does not test behaviour. |

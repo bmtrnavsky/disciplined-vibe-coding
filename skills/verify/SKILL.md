@@ -24,7 +24,8 @@ Nothing is done until fresh evidence, read in full, proves it.
 5. **Report compact, store complete.** "14 of 14 (10 terminal, 2 user, 1 integrity, 1 metric-in-band.) Features: 4 of 4 covered." Failures full. Table to plan file; one-liner rung has no plan file, so the chat summary IS the stored report.
 6. **Milestone close:** mark complete; retain summary (shipped/decided/established) to Hindsight.
 7. **MONEY-tier:** recommend one strong-model review pass over diffs+evidence before claiming done.
-8. Plain language only. Releases gate here.
+8. **Clean code (advice, never a gate):** put the output of `python scripts/dvc_cleancode.py --since <commit before the work>` in the report, and judge the names yourself against `plugins/disciplined-vibe-coding/references/clean-code.md`. "Not checked" and "0 findings" are not passes.
+9. Plain language only. Releases gate here.
 
 ## Done when
 - All checks green and classified; every feature in the map covered by a check — a feature with no check FAILS the done-claim; counted-format summary including the coverage count reported; failures shown in full; milestone retained iff applicable; strong-review recommendation issued on MONEY tier.

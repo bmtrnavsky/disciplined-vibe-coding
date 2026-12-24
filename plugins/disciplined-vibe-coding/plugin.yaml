@@ -4,6 +4,7 @@ description: Define/Plan/Build/Verify pipeline with five folded-in practices, fo
 contents:
   - SKILL.md
   - references/economy-ladder.md
+  - references/clean-code.md
   - templates/to-spec.md
   - templates/writing-plan.md
   - templates/wayfinder.md
