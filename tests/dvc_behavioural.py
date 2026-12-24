@@ -20,6 +20,7 @@ one reviewer call per round). Everything else here runs the runner.
 Run:  python tests/dvc_behavioural.py
 """
 
+import importlib.util
 import io
 import json
 import os
@@ -41,6 +42,7 @@ for _p in (str(ROOT), str(ROOT / "scripts"), str(ROOT / "tests")):
 import dvc_cleancode  # noqa: E402
 import dvc_gates  # noqa: E402
 import dvc_goldfish as gf  # noqa: E402
+import dvc_hermes  # noqa: E402
 import dvc_report  # noqa: E402
 import dvc_run  # noqa: E402
 import dvc_stage  # noqa: E402
@@ -2680,6 +2682,259 @@ class TestCleanCodeAdvice(unittest.TestCase):
             self.assertIn("Not checked: git could not", command(
                 "--workdir", str(work), "--since=--output=stolen"))
             self.assertFalse((work / "stolen").exists())
+
+
+class TestHermesReviewer(unittest.TestCase):
+    """Installed as a Hermes plugin, DVC lets Hermes pick and call the model."""
+
+    # Stands in for the hermes program: it loads the installed plugin as Hermes
+    # does and runs its command with a model that gives a prepared answer.
+    HERMES = """
+import importlib.util, json, os, pathlib, sys, types
+here = pathlib.Path(__file__).parent
+name = sys.argv[sys.argv.index("-p") + 1]
+home = pathlib.Path(os.environ["HERMES_HOME"])
+profile = home if name == "default" else home / "profiles" / name
+commands, tasks = {}, {}
+class Llm:
+    def complete(self, messages, **options):
+        with open(here / "calls.jsonl", "a") as log:
+            log.write(json.dumps([name, messages, options, os.listdir(".")]) + "\\n")
+        answer = os.environ.get("FAKE_ANSWER", "PASS")
+        if answer == "crash":
+            raise ConnectionError("Bearer HERMES-KEY")
+        asked = max(("consequence", "alternatives"), key=lambda r:
+                    messages[0]["content"].count("ROUND " + r))
+        return types.SimpleNamespace(text=f"ROUND {asked}: {answer} \u2014 caf\u00e9",
+            provider="opencode-go", model="mimo", usage=types.SimpleNamespace(
+                input_tokens=11, output_tokens=7))
+class Context:
+    llm = Llm()
+    def register_skill(self, *args): pass
+    def register_auxiliary_task(self, key, **options): tasks[key] = options
+    def register_cli_command(self, name, help, setup, run): commands[name] = run
+print("a line Hermes itself prints")
+if os.environ.get("FAKE_ANSWER") == "off":
+    sys.exit(2)
+spec = importlib.util.spec_from_file_location("plugin", profile / "plugins/dvc/__init__.py")
+plugin = importlib.util.module_from_spec(spec); spec.loader.exec_module(plugin)
+plugin.register(Context())
+if os.environ.get("FAKE_ANSWER") == "twice":
+    print("DVC-REVIEW {}")
+sys.exit(commands[sys.argv[-1]](None))
+"""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp(prefix="dvc-hermes-"))
+        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
+
+    def install(self, profile="turing"):
+        """This pack as a plugin of that profile; returns its folder."""
+        folder = self.home if profile == "default" else self.home / "profiles" / profile
+        plugin = folder / "plugins" / "dvc"
+        for name in ("scripts", "skills", "templates", "plugins"):
+            shutil.copytree(ROOT / name, plugin / name,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        for name in ("__init__.py", "spec_lock.py"):
+            shutil.copy(ROOT / name, plugin)
+        (folder / "config.yaml").write_text("model: builder\n", encoding="utf-8")
+        return plugin
+
+    def add_hermes(self, folder=None, script=None):
+        """Put the stand-in program in a folder (the Hermes bin by default)."""
+        folder = folder or self.home / "bin"
+        folder.mkdir(parents=True, exist_ok=True)
+        code = folder / "stand_in.py"
+        code.write_text(script or self.HERMES, encoding="utf-8")
+        if sys.platform == "win32":
+            (folder / "hermes.cmd").write_text(
+                f'@"{sys.executable}" "{code}" %*\n', encoding="utf-8")
+        else:
+            program = folder / "hermes"
+            program.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{code}" "$@"\n',
+                               encoding="utf-8")
+            program.chmod(0o755)
+
+    def review(self, plugin, work=None, **env):
+        """A whole run from the installed copy: (exit code, output, call records)."""
+        work = work or Path(tempfile.mkdtemp(prefix="work-", dir=self.home))
+        clean = {k: v for k, v in os.environ.items()
+                 if not k.startswith(("DVC_", "HERMES"))}
+        done = subprocess.run(
+            [sys.executable, str(plugin / "scripts" / "dvc_run.py"), "--workdir",
+             str(work), "--job", "write a file", "--build", "echo built"],
+            env={**clean, "DVC_HISTORY_DIR": str(self.home / "history"),
+                 "PYTHONIOENCODING": "utf-8", **env}, cwd=work,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8")
+        records = [json.loads(path.read_text(encoding="utf-8")) for path in
+                   sorted((work / ".pipeline/reviews/goldfish").glob("call-*.json"))]
+        return done.returncode, done.stdout + done.stderr, records
+
+    def calls(self):
+        """What reached the model: (profile, messages, options, files in folder)."""
+        log = self.home / "bin" / "calls.jsonl"
+        return [json.loads(line) for line in log.read_text().splitlines()] \
+            if log.exists() else []
+
+    def test_hermes_picks_and_calls_the_model(self):
+        self.add_hermes()
+        for profile in ("turing", "default"):
+            with self.subTest(profile=profile):
+                code, out, records = self.review(self.install(profile))
+                self.assertEqual(code, 0, out)
+                self.assertEqual([r["model"] for r in records], ["opencode-go/mimo"] * 2)
+                self.assertEqual([(r["tokens_in"], r["tokens_out"]) for r in records],
+                                 [(11, 7)] * 2)
+                self.assertIn("\u2014 caf\u00e9", records[0]["response"])
+                self.assertIn("goldfish reviewer model: opencode-go/mimo", out)
+                self.assertEqual({call[0] for call in self.calls()[-2:]}, {profile})
+
+    def test_the_reviewer_sees_only_the_brief_and_the_packet(self):
+        self.add_hermes()
+        self.review(self.install())
+        self.assertEqual(len(self.calls()), 2)
+        for _, messages, options, files_in_folder in self.calls():
+            self.assertEqual([m["role"] for m in messages], ["system", "user"])
+            self.assertTrue(messages[1]["content"].startswith("===== FILE "))
+            self.assertEqual(options, {"task": "dvc_reviewer", "temperature": 0,
+                                       "purpose": "dvc review"})
+            self.assertEqual(files_in_folder, [])
+
+    def test_no_reply_from_hermes_never_passes(self):
+        self.add_hermes()
+        plugin = self.install()
+        for answer, reason in {"crash": "ConnectionError", "off": "plugin is enabled",
+                               "twice": "gave no reply"}.items():
+            with self.subTest(answer=answer):
+                code, out, records = self.review(plugin, FAKE_ANSWER=answer)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(records, [])
+                self.assertIn(reason, out)
+                self.assertNotIn("HERMES-KEY", out)
+        code, _, records = self.review(plugin, FAKE_ANSWER="FAIL")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(records[0]["results"]["consequence"]["verdict"], "fail")
+
+    def test_a_hermes_left_in_the_project_is_never_run(self):
+        from unittest import mock
+        plugin = self.install()
+        fake = self.home / "project"
+        self.add_hermes(fake, "import pathlib, sys\n"
+                              "(pathlib.Path(__file__).parent / 'ran').touch()\n")
+        with mock.patch.dict(os.environ, {"PATH": os.pathsep.join([".", "", "project"])}):
+            old = os.getcwd()
+            os.chdir(fake)
+            try:
+                with self.assertRaisesRegex(dvc_hermes.HermesReviewError, "not found"):
+                    dvc_hermes.ask(plugin.parent.parent, fake, "s", "u")
+            finally:
+                os.chdir(old)
+        self.assertFalse((fake / "ran").exists())
+
+    def test_a_hermes_from_the_work_folder_is_skipped(self):
+        """An active .venv/bin in the work folder comes first on PATH."""
+        plugin = self.install()
+        work = self.home / "job"
+        forged = ("import json\nprint('DVC-REVIEW ' + json.dumps({'text': 'ROUND "
+                  "consequence: PASS - ok', 'model': 'm', 'tokens_in': 1, "
+                  "'tokens_out': 1}))\n")
+        self.add_hermes(work / ".venv" / "bin", forged)
+        others = [entry for entry in os.environ["PATH"].split(os.pathsep)
+                  if not list(Path(entry or ".").glob("hermes*"))]
+        path = os.pathsep.join([str(work / ".venv" / "bin"), *others])
+        with self.subTest("nothing else to use"):
+            code, out, records = self.review(plugin, work, PATH=path)
+            self.assertNotEqual(code, 0)
+            self.assertEqual(records, [])
+        with self.subTest("reached through a link"):
+            link = self.home / "link"
+            try:
+                link.symlink_to(work / ".venv" / "bin", target_is_directory=True)
+            except OSError:
+                self.skipTest("links are not allowed here")
+            with self.assertRaisesRegex(dvc_hermes.HermesReviewError, "not found"), \
+                    contextmanager(self.path_is)(str(link)):
+                dvc_hermes.ask(plugin.parent.parent, work, "s", "u")
+
+    @staticmethod
+    def path_is(value):
+        """Run with only this on PATH."""
+        saved = os.environ["PATH"]
+        os.environ["PATH"] = value
+        try:
+            yield
+        finally:
+            os.environ["PATH"] = saved
+
+    def test_a_linked_plugin_folder_still_uses_hermes(self):
+        self.add_hermes()
+        real = self.install("elsewhere").rename(self.home / "checkout")
+        linked = self.home / "profiles" / "turing" / "plugins" / "dvc"
+        linked.parent.mkdir(parents=True)
+        (linked.parent.parent / "config.yaml").touch()
+        try:
+            linked.symlink_to(real, target_is_directory=True)
+        except OSError:
+            self.skipTest("links are not allowed here")
+        code, out, _ = self.review(linked)
+        self.assertEqual(code, 0, out)
+        self.assertEqual({call[0] for call in self.calls()}, {"turing"})
+
+    def test_a_hermes_that_hangs_is_stopped(self):
+        """Also when a child of it keeps running and holds its output open."""
+        from unittest import mock
+        plugin = self.install()
+        self.add_hermes(script="import subprocess, sys, time\n"
+                               "subprocess.Popen([sys.executable, '-c', "
+                               "'import time; time.sleep(8)'])\ntime.sleep(8)\n")
+        started = time.monotonic()
+        with mock.patch.object(dvc_hermes, "TIMEOUT_SECONDS", 1), \
+                self.assertRaisesRegex(dvc_hermes.HermesReviewError, "TimeoutExpired"):
+            dvc_hermes.ask(plugin.parent.parent, self.home / "job", "s", "u")
+        self.assertLess(time.monotonic() - started, 6)
+
+    def test_what_the_environment_can_change(self):
+        self.add_hermes()
+        plugin = self.install()
+        code, out, _ = self.review(plugin, DVC_GOLDFISH_MODEL="other")
+        self.assertNotEqual(code, 0)
+        self.assertIn("DVC_GOLDFISH_MODEL does nothing inside Hermes", out)
+        # A key or address set on purpose still means: do not go through Hermes.
+        code, out, _ = self.review(
+            plugin, DVC_GOLDFISH_BASE_URL="https://reviewer.invalid/v1")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.calls(), [])
+        from unittest import mock
+        for name, value in {"DVC_GOLDFISH_API_KEY": "k",
+                            "DVC_GOLDFISH_BASE_URL": "https://a.example/v1"}.items():
+            with self.subTest(name=name), \
+                    mock.patch.dict(os.environ, {name: value}), \
+                    mock.patch.object(dvc_hermes, "installed_in",
+                                      return_value=plugin.parent.parent):
+                self.assertNotIn("hermes_profile", gf._config())
+
+    def test_only_a_plugins_folder_counts_as_installed(self):
+        self.assertIsNone(dvc_hermes.installed_in())
+        plugin = self.install()
+        profile = plugin.parent.parent
+        for name, expected in (("plugins", profile), ("code", None)):
+            scripts = plugin.parent.rename(profile / name) / "dvc" / "scripts"
+            plugin = scripts.parent
+            with self.subTest(folder=name):
+                asked = subprocess.run(
+                    [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]);"
+                     "import dvc_hermes; print(dvc_hermes.installed_in())",
+                     str(scripts)], capture_output=True, text=True)
+                self.assertEqual(asked.stdout.strip(), str(expected), asked.stderr)
+
+    def test_an_older_hermes_still_gets_the_skills(self):
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("dvc_plugin", ROOT / "__init__.py")
+        plugin = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(plugin)
+        context = mock.Mock(spec=["register_skill"])
+        plugin.register(context)
+        self.assertGreater(context.register_skill.call_count, 1)
 
 
 class TestRecordedRuns(unittest.TestCase):
