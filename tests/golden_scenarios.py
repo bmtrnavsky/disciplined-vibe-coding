@@ -94,8 +94,11 @@ class Session:
                            (sys.executable, "<python>")):
             for form in (real.replace("\\", "\\\\"), real):
                 text = text.replace(form, mark)
-        text = text.replace("\\", "/")
+        # JSON doubles the backslashes of a Windows path: a pair is one separator.
+        text = text.replace("\\\\", "/").replace("\\", "/")
         for pattern, mark in (
+                # Windows words "file not found" its own way.
+                (r"\[WinError [23]\] [^:\n]+:", "[Errno 2] No such file or directory:"),
                 (r"\d{9,}x\d+x[0-9a-f]{4}", "<run>"),
                 (r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d)?([+-]\d{4})?", "<date>"),
                 (r"\b[0-9a-f]{12,64}\b", "<hex>"),
