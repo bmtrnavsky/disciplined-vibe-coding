@@ -134,6 +134,7 @@ def _short_hash(full_hash):
 
 
 def _file_sha256(path):
+    """The file's sha256, read in pieces so its size does not matter."""
     digest = hashlib.sha256()
     with open(path, "rb") as file_handle:
         for chunk in iter(lambda: file_handle.read(65536), b""):

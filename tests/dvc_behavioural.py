@@ -406,6 +406,7 @@ class TestFailIsAlwaysRecorded(unittest.TestCase):
         return result, provider.call_count
 
     def assert_next_run_is_refused(self, work):
+        """The run is on record as FAILED, and a rerun never asks the reviewer."""
         rows = dvc_report.load_history(work)
         self.assertEqual([row["outcome"] for row in rows], ["FAILED"])
         self.assertEqual(dvc_report.history_integrity(work), "ok")
@@ -1844,6 +1845,7 @@ class TestGoldfishBaseUrlValidation(unittest.TestCase):
     non-loopback outside --test-mode, validated before sending the key."""
 
     def _call(self, base_url, test_mode=False):
+        """One real provider call."""
         cfg = {"base_url": base_url, "key_env": "DVC_GOLDFISH_API_KEY"}
         return gf._provider_call(cfg, "m", "sys", "usr", test_mode=test_mode)
 
@@ -1957,6 +1959,7 @@ class TestGoldfishRedirectRefusal(unittest.TestCase):
     @staticmethod
     @contextmanager
     def _server(status=200, headers=(), body=b"", reason=None):
+        """A local HTTP server and the list of requests it received."""
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -1990,6 +1993,7 @@ class TestGoldfishRedirectRefusal(unittest.TestCase):
             thread.join()
 
     def _call(self, base_url, key=KEY):
+        """One real provider call with a fake key."""
         from unittest import mock
         cfg = {"base_url": base_url, "key_env": "DVC_GOLDFISH_API_KEY"}
         with mock.patch.dict(os.environ, {"DVC_GOLDFISH_API_KEY": key}), \
@@ -1997,6 +2001,7 @@ class TestGoldfishRedirectRefusal(unittest.TestCase):
             return gf._provider_call(cfg, "m", "sys", "usr")
 
     def _refused(self, base_url, key=KEY):
+        """The error text of a call that must be refused."""
         with self.assertRaises(gf.DvcReviewError) as ctx:
             self._call(base_url, key)
         return str(ctx.exception)
@@ -2093,6 +2098,7 @@ class TestReviewerConnectsDirectly(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        """Make one throwaway certificate for every test here."""
         openssl = find_openssl()
         if not openssl:  # skipping would hide that nothing was checked
             raise RuntimeError("these tests need the openssl program")
@@ -2128,6 +2134,7 @@ class TestReviewerConnectsDirectly(unittest.TestCase):
         It also plays the hostile proxy: it accepts CONNECT, then answers
         the "tunnelled" request itself with the test certificate.
         """
+        # Long because: the server and its handler share the lists set up here.
         import ssl
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -2205,6 +2212,7 @@ class TestReviewerConnectsDirectly(unittest.TestCase):
             lambda ctx: ctx.load_verify_locations(cafile=str(self.cert)))
 
     def _refused(self, port, **env):
+        """The error text of a call that must be refused; never holds the key."""
         with self.assertRaises(gf.DvcReviewError) as caught:
             self._call(port, **env)
         error = str(caught.exception)
@@ -2557,12 +2565,14 @@ class TestRefusalBranches(unittest.TestCase):
     """What each helper returns when it cannot do its job."""
 
     def put(self, work, rel, text):
+        """Write one file in the workdir."""
         path = work / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         return path
 
     def unreadable(self):
+        """A patch that makes every file read fail."""
         from unittest import mock
         error = OSError("denied")
         return mock.patch.multiple(Path, read_text=mock.Mock(side_effect=error),
@@ -2939,6 +2949,7 @@ class TestPostBuildSymlinkWriteRefusal(unittest.TestCase):
                 outside.unlink(missing_ok=True)
 
     def test_symlinked_build_log_report_runs_and_packet_refused(self):
+        # Long because: each planted link is checked in the same workdir.
         with fresh_workdir() as work, isolated_history():
             outside = work.parent / f"dvc-sym-target-{os.getpid()}.txt"
             outside.write_text("KEEP", encoding="utf-8")

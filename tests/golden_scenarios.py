@@ -60,6 +60,7 @@ class Session:
                        "--- stderr", err.getvalue(), f"--- {result}"]
 
     def run(self, job="add a retry", build=BUILD_OK, extra=()):
+        """One unattended run in test mode."""
         argv = ["--job", job, "--workdir", str(self.work), "--test-mode"]
         if build:
             argv += ["--build", build]
@@ -67,6 +68,7 @@ class Session:
         self.call(f"dvc_run {job!r} {list(extra)}", dvc_run.main, argv)
 
     def put(self, rel, text):
+        """Write one file in the workdir."""
         path = self.work / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(text.encode("utf-8"))
@@ -84,6 +86,7 @@ class Session:
                                path.read_text(encoding="utf-8", errors="replace")]
 
     def transcript(self):
+        """Everything recorded, with times, ids, hashes and paths masked."""
         text = "\n".join(self.lines).replace("\r\n", "\n")
         for real, mark in ((str(self.root), "<tmp>"),
                            (str(self.root.resolve()), "<tmp>"),
@@ -119,27 +122,32 @@ def run_not_built(session):
 
 
 def run_build_fails_then_refused_then_fresh(session):
+    """A failed build, a refused rerun, then --fresh."""
     session.run(build="exit 3")
     session.run()
     session.run(extra=["--fresh"])
 
 
 def run_build_timeout(session):
+    """The build outlives its time limit."""
     os.environ["DVC_BUILD_TIMEOUT"] = "1"
     session.run(build=f'{PY} -c "import time; time.sleep(20)"')
 
 
 def run_both_rounds_fail(session):
+    """Both questions get a FAIL."""
     os.environ["DVC_GOLDFISH_STUB"] = "F,F"
     session.run()
 
 
 def run_first_round_fails(session):
+    """Only the first question gets a FAIL."""
     os.environ["DVC_GOLDFISH_STUB"] = "F,P;P,F;F,P"
     session.run()
 
 
 def run_fail_is_not_asked_again(session):
+    """A waiting PASS must not be reached after a FAIL."""
     os.environ["DVC_GOLDFISH_STUB"] = "F,P;P,P"
     session.run()
 
@@ -188,6 +196,7 @@ def run_undeclared_drift(session):
 
 
 def run_self_declared_drift(session):
+    """The build changes the spec and declares it itself."""
     build = (f"{PY} -c \"open('.pipeline/to-spec.md','ab').write(b'x')\" && "
              f"{PY} \"{ROOT / 'spec_lock.py'}\" --workdir . declare "
              "--by builder --why convenient")
@@ -201,18 +210,21 @@ def run_crash(session):
 
 
 def run_grill_parked(session):
+    """An open interview round stops the run."""
     session.put(".pipeline/grill/add-a-retry-round-1.md", "status: open\n")
     session.put(".pipeline/grill/add-a-retry-round-2.md", "status: open\nstatus: answered\n")
     session.run(extra=["--overwrite-grilled-spec"])
 
 
 def run_grill_answered_without_spec(session):
+    """Answered rounds, but nobody wrote the spec."""
     session.put(".pipeline/grill/add-a-retry-round-1.md", "status: answered\n")
     session.put(".pipeline/grill/other-job-round-1.md", "status: open\n")
     session.run()
 
 
 def run_other_jobs_rounds_ignored(session):
+    """Rounds of another job do not stop this one."""
     session.put(".pipeline/grill/other-job-round-1.md", "status: open\n")
     session.run()
 
@@ -223,16 +235,19 @@ def _grilled(session, body):
 
 
 def run_grilled_out_of_scope(session):
+    """A full-size spec is refused before any gate."""
     _grilled(session, "Job: add a retry\n\nrung: full-spec\n")
     session.run()
 
 
 def run_grilled_fails_g1(session):
+    """The spec names a different job."""
     _grilled(session, "rung: micro-spec\n")
     session.run()
 
 
 def run_grilled_fails_g2(session):
+    """The spec names no size."""
     _grilled(session, "Job: add a retry\n\nrung: probe\n")
     session.run()
 
@@ -244,11 +259,13 @@ def run_fails_g3(session):
 
 
 def run_overwrite_grilled(session):
+    """A person's spec replaced on request."""
     _grilled(session, "Job: something else\n")
     session.run(extra=["--overwrite-grilled-spec"])
 
 
 def run_tampered_history(session):
+    """Edited history blocks the next run."""
     session.run()
     for path in (session.root / "history").glob("*.json"):
         path.write_text("not json", encoding="utf-8")
@@ -258,6 +275,7 @@ def run_tampered_history(session):
 # ---------- the other commands ----------
 
 def cli_spec_lock(session):
+    """Every spec_lock.py command, good and bad."""
     workdir = str(session.work)
     base = ["--workdir", workdir]
     session.call("check, no lock", spec_lock.main, base + ["check"])
@@ -281,6 +299,7 @@ def cli_spec_lock(session):
 
 
 def cli_stage(session):
+    """Every dvc_stage.py command, good and bad."""
     workdir = str(session.work)
 
     def stage(label, *argv):
@@ -333,6 +352,7 @@ def cli_stage(session):
 
 
 def cli_tickets(session):
+    """Every dvc_tickets.py command, good and bad."""
     workdir = str(session.work)
 
     def tickets(label, *argv, ids="T1,T2"):
@@ -366,6 +386,7 @@ def cli_tickets(session):
 
 
 def cli_goldfish_packet(session):
+    """The packet command, without and with a spec."""
     session.call("packet, no spec", dvc_goldfish.main,
            ["packet", "--workdir", str(session.work)])
     session.put(".pipeline/to-spec.md", "one\n")

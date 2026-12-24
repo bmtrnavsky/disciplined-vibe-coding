@@ -386,6 +386,7 @@ def cmd_build(workdir, build_cmd):
     "timeout" after killing the whole process tree. Writes build-log.txt
     whenever a command ran.
     """
+    # Long because: one sequence, start to kill to log, that must stay in order.
     print_stage_heading("Build")
     timeout = _build_timeout()
     if not build_cmd:
