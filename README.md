@@ -6,8 +6,13 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
-[![Version](https://img.shields.io/badge/version-0.3.5-orange.svg)](plugins/disciplined-vibe-coding/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.0-orange.svg)](plugins/disciplined-vibe-coding/CHANGELOG.md)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
+
+> **On version 0.3.0 to 0.3.5? Update now.** Those versions can send your
+> reviewer API key to the wrong server if the review service redirects the
+> call. Version 0.4.0 fixes it. If you ran unattended reviews with
+> `DVC_GOLDFISH_BASE_URL` set to a custom address, replace that key too.
 
 ## What it does
 
@@ -35,7 +40,7 @@ by watching it applied the same way each time. Full pipeline with stages
 and artifacts: `plugins/disciplined-vibe-coding/SKILL.md`. Using another
 agent? See `READERS.md`.
 
-What the loop refuses is covered by `tests/dvc_behavioural.py` (97/97
+What the loop refuses is covered by `tests/dvc_behavioural.py` (186/186
 green; run it with `python tests/dvc_behavioural.py`): no building before
 done is written down, no shipping past a failed check, no claiming success
 because a command did not error, no committing secrets, no rounding a
