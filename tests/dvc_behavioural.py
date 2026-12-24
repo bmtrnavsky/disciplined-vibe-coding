@@ -28,6 +28,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -2447,6 +2448,127 @@ class TestCleanCodeAdvice(unittest.TestCase):
         # Touching the function itself brings it back.
         self.assertIn("process", self.advice(
             old, {"app.py": self.MESSY.replace("ok = 1", "ok = 2")}))
+
+    def test_old_code_stays_out_of_the_findings_in_harder_cases(self):
+        text = ('def query(q):\n    """Rows.\n\n    More.\n    """\n'
+                '    text = """\ncolumn zero\n"""\n    return text, q\n')
+        indented = "class Box:\n" + "".join(
+            "    " + line if line != "column zero\n" and not line.startswith('"""')
+            else line for line in text.splitlines(keepends=True))
+        for before, after in (
+                ({"a.py": text}, {"a.py": indented}),
+                ({"a.py": text}, {"b.py": text}),
+                ({"a.py": "def broken(:\n" + text}, {"a.py": text}),
+                ({"a.py": (1, 2, 3)}, {"a.py": text}),
+                # The unreadable or skipped file is where the function was.
+                ({"z.py": "def broken(:\n" + text}, {"a.py": text}),
+                ({"z.py": (1, 2, 3)}, {"a.py": text, "z.py": "x = 1\n"}),
+                ({"z.py": text + "x = 1\n" * 200_000}, {"a.py": text}),
+                ({"a.pyw": text}, {"a.py": text})):
+            with self.subTest(before=before, after=after):
+                advice = self.advice(before, after)
+                self.assertNotIn("query", advice)
+                self.assertTrue(
+                    "0 finding(s)" in advice or "Not checked (earlier code could "
+                    "not be read, so old and new look alike): a.py" in advice)
+
+    def test_a_changed_decorator_or_string_is_a_changed_function(self):
+        old = '@route("/a")\ndef page(q):\n    return """\n  \n"""\n'
+        for new in (old.replace("/a", "/admin"), old.replace("\n  \n", "\n \n")):
+            with self.subTest(new=new):
+                self.assertIn("page", self.advice({"a.py": old}, {"a.py": new}))
+
+    def test_a_nested_reason_does_not_excuse_the_outer_function(self):
+        body = "".join(f"    step_{n} = {n}\n" for n in range(60))
+        source = (f'def outer():\n    """It does."""\n{body}    def inner():\n'
+                  "        # Long because: it is not.\n        return 1\n")
+        self.assertIn("split it", self.advice({}, {"a.py": source}))
+
+    def test_ordinary_words_are_not_private_tags(self):
+        for words, is_a_tag in (("fix a crash", False), ("Fix the item 1", False),
+                                ("a finding in here", False), ("fix B", True),
+                                ("Finding H2", True), ("card 14", True)):
+            with self.subTest(words=words):
+                advice = self.advice({}, {"a.py": f"def one(): # {words}\n"
+                                          "    return 1\n"})
+                self.assertEqual("private tags" in advice, is_a_tag, advice)
+
+    def test_everything_skipped_is_named(self):
+        with fresh_workdir() as work:
+            before = dvc_cleancode.snapshot(work)
+            (work / "deploy").write_text("#!/bin/sh\n", encoding="utf-8")
+            (work / "Makefile").write_text("all:\n", encoding="utf-8")
+            try:
+                (work / "linked.py").symlink_to(work / "elsewhere.py")
+                (work / "folder").symlink_to(work.parent)
+                links = "Not checked (links are not followed): folder, linked.py"
+            except OSError:  # Windows without the right to make links
+                links = ""
+            advice = self.advice(before, dvc_cleancode.snapshot(work))
+        self.assertIn("Not checked (not Python): Makefile, deploy", advice)
+        self.assertIn(links, advice)
+
+    def test_a_file_name_cannot_control_the_screen(self):
+        advice = self.advice({}, {"a\x1b[2J\nResult: SUCCEEDED\udcff.sh": (1,)})
+        self.assertEqual(advice, "Not checked (not Python): "
+                                 "a\\x1b[2J\\nResult: SUCCEEDED\\udcff.sh")
+
+    def test_the_check_stops_at_its_limits(self):
+        from unittest import mock
+        many = {f"m{n}.py": "x=1\n" * 60_000 for n in range(20)}
+        started = time.monotonic()
+        advice = self.advice({}, many)
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertIn("Not checked (too much changed code): ", advice)
+        self.assertIn("0 finding(s)", advice)
+        tiny = "".join(f"def a{n}():\n    x = 1\n    return x\n"
+                       for n in range(200))
+        advice = self.advice({}, {"a.py": tiny, **{
+            f"{n}.js": (n,) for n in range(50)}})
+        self.assertIn("- and 300 more finding(s)", advice)
+        self.assertIn(" and 30 more", advice)
+        self.assertLess(len(advice.splitlines()), 110)
+        with fresh_workdir() as work:
+            for name in ("one.py", "two.py"):
+                (work / name).write_text("x = 1\n", encoding="utf-8")
+            for limit, value in (("MAX_FILES", 1), ("MAX_PYTHON_BYTES", 8),
+                                 ("MAX_SECONDS", -1)):
+                with self.subTest(limit=limit), mock.patch.object(
+                        dvc_cleancode, limit, value), \
+                        self.assertRaises(RuntimeError):
+                    dvc_cleancode.snapshot(work)
+
+    def test_many_functions_and_comments_stay_quick(self):
+        """Work must grow with the size of the file, not with its square."""
+        comments = "#\n" * 65_000
+        flat = "".join(f"def a{n}():0\n" for n in range(11_000)) + comments
+        nested = "def outer():\n" + "".join(
+            f" def a{n}():0\n" for n in range(9_000)) + comments
+        for source in (flat, nested):
+            started = time.monotonic()
+            self.advice({}, {"a.py": source})
+            self.assertLess(time.monotonic() - started, 8)
+
+    def test_command_survives_letters_the_console_lacks(self):
+        with fresh_workdir() as work:
+            for command in (["git", "init", "-q"],
+                            ["git", "-c", "user.name=t", "-c",
+                             "user.email=t@example.invalid", "commit", "-q",
+                             "--allow-empty", "-m", "start"]):
+                subprocess.run(command, cwd=work, check=True, capture_output=True)
+            (work / "a.py").write_text("def \u03c0(ab):\n    x = 1\n    return x\n",
+                                       encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "dvc_cleancode.py"),
+                 "--workdir", str(work)], capture_output=True, text=True,
+                env={**os.environ, "PYTHONIOENCODING": "ascii"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("very short names", result.stdout)
+
+    def test_an_unreadable_folder_is_not_hidden(self):
+        missing = Path(tempfile.gettempdir()) / f"dvc-missing-{os.getpid()}"
+        with self.assertRaises(OSError):
+            dvc_cleancode.snapshot(missing)
 
     def test_other_languages_are_named_as_not_checked(self):
         advice = self.advice({"old.js": "same"}, {
