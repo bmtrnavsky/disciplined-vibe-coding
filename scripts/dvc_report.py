@@ -121,6 +121,7 @@ def new_record(job_description):
         "gates": [],             # dicts: id, name, outcome PASS/FAIL, reason
         "advisories": (),        # (aid, name, why); dvc_run fills from dvc_gates
         "goldfish_state": None,  # dvc_goldfish state dict, once Teardown runs
+        "clean_code": [],        # advice lines on what the build changed
         "first_review_call": None,  # number of this run's first call record
         "build_cmd": "",
         "build_rc": None,        # None = Build never ran
@@ -133,9 +134,10 @@ def _short_hash(full_hash):
 
 
 def _file_sha256(path):
+    """The file's sha256, read in pieces so its size does not matter."""
     digest = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
+    with open(path, "rb") as file_handle:
+        for chunk in iter(lambda: file_handle.read(65536), b""):
             digest.update(chunk)
     return digest.hexdigest()
 
@@ -418,7 +420,8 @@ def render(workdir, run_record):
              _section_spec_drift(workdir, run_record), [""],
              ["## 7. Why it stopped", "", run_record["stop"]["sentence"], ""],
              [""],
-             _section_history(run_record.get("history") or [], workdir), [""]]
+             _section_history(run_record.get("history") or [], workdir), [""],
+             _section_clean_code(run_record.get("clean_code"))]
     report_lines = []
     for part in parts:
         report_lines.extend(part)
@@ -491,9 +494,9 @@ def safe_write_bytes(workdir, target, data: bytes) -> Path:
     flags = (os.O_WRONLY | os.O_CREAT | os.O_TRUNC
              | getattr(os, "O_NOFOLLOW", 0)
              | getattr(os, "O_BINARY", 0))
-    fd = os.open(os.fspath(current_path), flags, 0o644)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(data)
+    file_descriptor = os.open(os.fspath(current_path), flags, 0o644)
+    with os.fdopen(file_descriptor, "wb") as file_handle:
+        file_handle.write(data)
     return current_path
 
 
@@ -556,6 +559,14 @@ def _section_history(entries, workdir=None):
                      f"({entry.get('rounds', '?')} rounds, rule {entry.get('rule')}, "
                      f"{entry.get('when', '?')})")
     return lines
+
+
+def _section_clean_code(advice_lines):
+    """Report section 9, or nothing when the build changed no code."""
+    if not advice_lines:
+        return []
+    return ["## 9. Clean-code advice (not a gate)", "",
+            *(_one_line(line) for line in advice_lines)]
 
 
 def append_history(workdir, entry):

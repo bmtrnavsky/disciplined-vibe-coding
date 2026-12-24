@@ -198,6 +198,7 @@ def _validate_base_url(base_url: str, test_mode: bool = False,
     link-local/unspecified/reserved/multicast hosts unless --test-mode
     is active.
     """
+    # Long because: one ordered list of refusals, easier to check in one place.
     parsed = urllib.parse.urlparse((base_url or "").strip())
     if parsed.scheme.lower() != "https":
         raise DvcReviewError(
@@ -365,14 +366,14 @@ def _safe_read_bytes(root: Path, path: Path, rel: str) -> bytes:
             f"packet refuses escape: {rel} resolves outside the workdir; "
             f"failing closed")
     try:
-        fd = os.open(os.fspath(path),
+        file_descriptor = os.open(os.fspath(path),
                      os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     except OSError as exc:
         raise DvcReviewError(
             f"packet cannot open {rel} ({exc}); failing closed") from None
     try:
-        with os.fdopen(fd, "rb") as fh:
-            return fh.read()
+        with os.fdopen(file_descriptor, "rb") as file_handle:
+            return file_handle.read()
     except OSError as exc:
         raise DvcReviewError(
             f"packet cannot read {rel} ({exc}); failing closed") from None
@@ -625,6 +626,7 @@ def _provider_call(cfg: dict, model: str, system: str,
     (DvcReviewError) a bad URL, a missing key, a failed or redirected call,
     or a reply it cannot parse. The key never appears in the error.
     """
+    # Long because: every way out that could leak the key stays beside the call.
     _validate_base_url(cfg["base_url"], test_mode=test_mode, should_resolve_dns=True)
     key = os.environ.get(cfg["key_env"], "")
     if not key:

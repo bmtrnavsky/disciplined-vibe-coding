@@ -214,6 +214,7 @@ that fired the gate.
 
 Unchanged builder invariants: all edits in the working tree, tests written
 before or with the code (`test-first`), local proof before claiming done.
+Code follows the rules in `references/clean-code.md`.
 These are builder habits, not gates. Nothing fires, nothing blocks. Build
 starts only after Teardown passes (§3.5; headless: the post-build drift
 review in §3.5a) — no code exists before review.
@@ -232,7 +233,11 @@ Run the real thing locally. Proof is the job, not overhead.
 
 ### 5b. Drift — check after the build
 
-After proof, compare the approved spec against what actually shipped and
+After proof, whoever reviews the diff reads it against `references/clean-code.md`
+and puts what `scripts/dvc_cleancode.py` prints in the report. That is advice:
+it blocks nothing.
+
+Then compare the approved spec against what actually shipped and
 record divergences only: missing pieces, shortcuts, or a different shape
 than planned. If nothing diverged, write "no drift." File it with the
 verify report so a later session can spot spec-code drift without

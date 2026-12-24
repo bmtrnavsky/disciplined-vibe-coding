@@ -15,6 +15,8 @@ Never patch a symptom you haven't explained.
 3. **Ranked falsifiable theories**, each one-step checkable.
 4. **Isolate cause.** "Fix worked" without "cause is X" is not done.
 5. **Fix + guard** where guardable; unguardable stacks get honest declaration + recorded manual check.
+   Then check sibling projects for the same bug and report it (rule 6 in
+   `plugins/disciplined-vibe-coding/references/clean-code.md`).
 6. **Two-failure stop:** tried / learned / unexplained / options. The user's call.
 
 ## Cognitive traps

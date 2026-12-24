@@ -19,7 +19,7 @@ Workers write assigned files only. The orchestrator alone touches git, plans, st
    <stage> --gate <id> --result PASS|FAIL --reason "..."`.
 2. **Direct execute** small/single-file tasks.
 3. **Workers (max 5)** for independent mechanical/long items: briefs carry requirements, constraints, decision-log lines, acceptance criteria. Workers: assigned files only; no git; no plan edits; no gates; no sub-workers. Shared files serialize.
-4. **Merge + review** each worker diff vs acceptance criteria, THEN commit (per `version`).
+4. **Merge + review** each worker diff vs acceptance criteria and the clean-code rules (`plugins/disciplined-vibe-coding/references/clean-code.md`), THEN commit (per `version`).
 
 **Frontier — parallel workers from the plan's `blocked by:` lines.**
 Read the ticket groups in the plan file: a ticket is on the frontier when every

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added: clean-code rules in `references/clean-code.md`, used when building
+  and when reviewing.
+- Added: `scripts/dvc_cleancode.py`, advice on new or changed Python functions
+  (length, very short names, missing descriptions, private tags). The run
+  report shows it when a build changed code. It never changes a gate result or
+  an exit code, and names other languages as "not checked".
 - Security: the reviewer call ignores proxy settings and SSL_CERT_FILE /
   SSL_CERT_DIR. Someone who controlled both could route the call through
   their own proxy and read the API key. DVC now connects directly, trusts

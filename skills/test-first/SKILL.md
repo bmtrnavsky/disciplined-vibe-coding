@@ -12,7 +12,7 @@ The test exists and fails before the passing code exists.
 ## Steps
 1. **RED:** one test, one behavior; watch it fail.
 2. **GREEN:** smallest passing change.
-3. **REFACTOR:** only inside green's protection; oversized refactors get flagged.
+3. **REFACTOR:** only inside green's protection, in its own commit; oversized refactors get flagged. Rules: `plugins/disciplined-vibe-coding/references/clean-code.md`.
 4. **Exemptions:** markup, styles, config, docs declare exemption; logic never does. Model tasks: the "test" is the pre-registered metric band from the plan.
 
 ## Cognitive traps

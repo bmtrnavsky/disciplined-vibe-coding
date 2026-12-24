@@ -37,6 +37,7 @@ for _p in (str(ROOT), str(ROOT / "scripts"), str(ROOT / "tests")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import dvc_cleancode  # noqa: E402
 import dvc_gates  # noqa: E402
 import dvc_goldfish as gf  # noqa: E402
 import dvc_report  # noqa: E402
@@ -143,13 +144,13 @@ class TestStopRules(unittest.TestCase):
     def test_same_round_stops_at_two(self):
         """Two straight failures on one round: no third attempt."""
         with fresh_workdir() as work, stub_env("F,F"):
-            st, out = run_reworking_loop(work)
+            state, out = run_reworking_loop(work)
             self.assertIn("same-round", out)
             self.assertIn("no third attempt", out)
             self.assertIn("elephant reworks the artifact", out)
-            self.assertEqual(st["outcome"]["result"], "FAIL")
-            self.assertEqual(st["outcome"]["rule"], "same-round")
-            self.assertEqual(st["per_round"]["consequence"]["attempts"], 2)
+            self.assertEqual(state["outcome"]["result"], "FAIL")
+            self.assertEqual(state["outcome"]["rule"], "same-round")
+            self.assertEqual(state["per_round"]["consequence"]["attempts"], 2)
             calls = list((work / ".pipeline" / "reviews" / "goldfish"
                           ).glob("call-*.json"))
             self.assertEqual(len(calls), 4,
@@ -163,14 +164,14 @@ class TestStopRules(unittest.TestCase):
         total-cap rule (R+1 = 3) can stop this run.
         """
         with fresh_workdir() as work, stub_env("F,P;P,F;F,P"):
-            st, out = run_reworking_loop(work)
-            self.assertEqual(st["outcome"]["result"], "FAIL")
+            state, out = run_reworking_loop(work)
+            self.assertEqual(state["outcome"]["result"], "FAIL")
             self.assertIn("total failure cap", out)
             self.assertNotIn("same-round", out)
-            self.assertEqual(st["outcome"]["rule"], "total-cap")
-            self.assertEqual(st["total_failures"], 3)
-            self.assertEqual(st["per_round"]["consequence"]["attempts"], 3)
-            self.assertEqual(st["per_round"]["alternatives"]["attempts"], 3)
+            self.assertEqual(state["outcome"]["rule"], "total-cap")
+            self.assertEqual(state["total_failures"], 3)
+            self.assertEqual(state["per_round"]["consequence"]["attempts"], 3)
+            self.assertEqual(state["per_round"]["alternatives"]["attempts"], 3)
             calls = list((work / ".pipeline" / "reviews" / "goldfish"
                           ).glob("call-*.json"))
             self.assertEqual(len(calls), 6,
@@ -179,10 +180,10 @@ class TestStopRules(unittest.TestCase):
     def test_fail_then_recover_passes(self):
         """F,F then P,P: answering the objections clears both rounds."""
         with fresh_workdir() as work, stub_env("F,F;P,P"):
-            st, out = run_reworking_loop(work)
-            self.assertEqual(st["outcome"]["result"], "PASS")
-            self.assertEqual(st["total_failures"], 2)
-            self.assertEqual(st["per_round"]["consequence"]["fails_consec"], 0,
+            state, out = run_reworking_loop(work)
+            self.assertEqual(state["outcome"]["result"], "PASS")
+            self.assertEqual(state["total_failures"], 2)
+            self.assertEqual(state["per_round"]["consequence"]["fails_consec"], 0,
                              "a pass must reset the consecutive count")
             self.assertIn("2 objection(s) answered", out)
             calls = [json.loads(p.read_text(encoding="utf-8"))
@@ -200,8 +201,8 @@ class TestStopRules(unittest.TestCase):
     def test_failure_count_survives_spec_amendment(self):
         """Amending + re-locking the spec mid-run cannot reset the count."""
         with fresh_workdir() as work, stub_env("F,F"):
-            st, _ = run_reworking_loop(work)
-            self.assertEqual(st["outcome"]["rule"], "same-round")
+            state, _ = run_reworking_loop(work)
+            self.assertEqual(state["outcome"]["rule"], "same-round")
             # Amend the spec and re-lock, then prove the count keying never
             # used the spec hash: a second failure still stops, not resets.
             spec = work / ".pipeline" / "to-spec.md"
@@ -405,6 +406,7 @@ class TestFailIsAlwaysRecorded(unittest.TestCase):
         return result, provider.call_count
 
     def assert_next_run_is_refused(self, work):
+        """The run is on record as FAILED, and a rerun never asks the reviewer."""
         rows = dvc_report.load_history(work)
         self.assertEqual([row["outcome"] for row in rows], ["FAILED"])
         self.assertEqual(dvc_report.history_integrity(work), "ok")
@@ -684,8 +686,8 @@ class TestFixESelfDeclare(unittest.TestCase):
                             encoding="utf-8")
             spec_lock.cmd_declare(str(work), ".pipeline/to-spec.md",
                                   by="human", reason="legitimate amendment")
-            ok, why = dvc_gates.check_spec_stable(work, locked, ())
-            self.assertTrue(ok, f"outside-Build declare must pass: {why}")
+            passed, why = dvc_gates.check_spec_stable(work, locked, ())
+            self.assertTrue(passed, f"outside-Build declare must pass: {why}")
 
     def test_packet_carries_define_spec(self):
         """The reviewer judges the Define spec, never the hollowed file."""
@@ -831,51 +833,51 @@ class TestPlanShape(unittest.TestCase):
             return dvc_gates.check_plan_shaped(work)
 
     def test_prefix_heading_is_not_a_micro_plan(self):
-        ok, why = self._shape("# Planning microservices\n\n- a real bullet\n")
-        self.assertFalse(ok, why)
+        passed, why = self._shape("# Planning microservices\n\n- a real bullet\n")
+        self.assertFalse(passed, why)
 
     def test_empty_micro_plan_heading_fails(self):
-        ok, why = self._shape("# Plan (micro)\n")
-        self.assertFalse(ok, why)
+        passed, why = self._shape("# Plan (micro)\n")
+        self.assertFalse(passed, why)
 
     def test_stepsister_heading_is_not_steps(self):
-        ok, why = self._shape(
+        passed, why = self._shape(
             "# Plan\n\n## Stepsister\n\n1. one\n\n## Files touched\n\n- x.py\n\n"
             "## Verify criteria\n\n- the suite is green\n\n"
             "## Rollback\n\n- git restore x.py\n")
-        self.assertFalse(ok, why)
+        self.assertFalse(passed, why)
         self.assertIn("steps", why)
 
     def test_all_headings_empty_fails(self):
-        ok, why = self._shape("# Plan\n\n## Steps\n\n## Files touched\n\n"
+        passed, why = self._shape("# Plan\n\n## Steps\n\n## Files touched\n\n"
                               "## Verify criteria\n\n## Rollback\n")
-        self.assertFalse(ok, why)
+        self.assertFalse(passed, why)
 
     def test_template_slots_only_fail(self):
         text = (ROOT / "plugins" / "disciplined-vibe-coding" / "templates"
                 / "writing-plan.md").read_text(encoding="utf-8")
-        ok, why = self._shape(text)
-        self.assertFalse(ok, why)
+        passed, why = self._shape(text)
+        self.assertFalse(passed, why)
 
     def test_purpose_only_section_fails(self):
-        ok, why = self._shape(
+        passed, why = self._shape(
             "# Plan\n\n## Steps\n\nPurpose: each step names its file.\n\n"
             "## Files touched\n\n- x.py\n\n## Verify criteria\n\n"
             "- the suite is green\n\n## Rollback\n\n- git restore x.py\n")
-        self.assertFalse(ok, why)
+        self.assertFalse(passed, why)
         self.assertIn("empty steps", why)
 
     def test_runner_micro_plan_passes(self):
-        ok, why = self._shape(
+        passed, why = self._shape(
             "# Plan (micro: 3 bullets)\n\n"
             "- Build exactly the to-spec, nothing more.\n"
             "- Prove it with one local check.\n"
             "- Verify against the spec; note drift, never block on it.\n")
-        self.assertTrue(ok, why)
+        self.assertTrue(passed, why)
 
     def test_filled_full_plan_passes(self):
-        ok, why = self._shape(self.FILLED)
-        self.assertTrue(ok, why)
+        passed, why = self._shape(self.FILLED)
+        self.assertTrue(passed, why)
 
 
 class TestG1JobLine(unittest.TestCase):
@@ -913,8 +915,8 @@ class TestG1JobLine(unittest.TestCase):
             spec.write_text("# To-spec\n\nrung: micro-spec\n", encoding="utf-8")
             self.assertEqual(
                 spec_lock.cmd_lock(str(work), ".pipeline/to-spec.md"), 0)
-            ok, why = dvc_gates.check_spec_locked(work, "probe")
-            self.assertFalse(ok)
+            passed, why = dvc_gates.check_spec_locked(work, "probe")
+            self.assertFalse(passed)
             self.assertIn('no "Job:" line', why)
 
     def test_prefix_job_no_longer_passes(self):
@@ -926,8 +928,8 @@ class TestG1JobLine(unittest.TestCase):
                             encoding="utf-8")
             self.assertEqual(
                 spec_lock.cmd_lock(str(work), ".pipeline/to-spec.md"), 0)
-            ok, why = dvc_gates.check_spec_locked(work, "ab")
-            self.assertFalse(ok)
+            passed, why = dvc_gates.check_spec_locked(work, "ab")
+            self.assertFalse(passed)
             self.assertIn("differs from --job", why)
 
     def test_multiline_job_is_written_as_one_line(self):
@@ -1173,8 +1175,8 @@ class TestFixGRunnerHygiene(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn("STUB", out)
             self.assertIn("STUB", text)
-            st = goldfish_state(work)
-            self.assertTrue(st.get("stub"),
+            state = goldfish_state(work)
+            self.assertTrue(state.get("stub"),
                             "goldfish.json must record stub: true")
             calls = sorted((work / ".pipeline" / "reviews" / "goldfish"
                             ).glob("call-*.json"))
@@ -1219,15 +1221,15 @@ class TestStageGateLog(unittest.TestCase):
 
     def test_no_log_reads_as_an_unlogged_bypass(self):
         with fresh_workdir() as work:
-            ok, why = dvc_stage.check(work)
-            self.assertFalse(ok)
+            passed, why = dvc_stage.check(work)
+            self.assertFalse(passed)
             self.assertIn("unlogged", why)
 
     def test_full_pass_sequence_passes(self):
         with fresh_workdir() as work:
             write_stage_log(work, *(stage_record(s) for s in dvc_stage.STAGES))
-            ok, why = dvc_stage.check(work)
-            self.assertTrue(ok, why)
+            passed, why = dvc_stage.check(work)
+            self.assertTrue(passed, why)
 
     def test_failed_gate_without_a_logged_bypass_stops_the_check(self):
         failed = [stage_record("Define"), stage_record("Economy"),
@@ -1235,14 +1237,14 @@ class TestStageGateLog(unittest.TestCase):
                   stage_record("Build"), stage_record("Verify")]
         with fresh_workdir() as work:
             write_stage_log(work, *failed)
-            ok, why = dvc_stage.check(work)
-            self.assertFalse(ok)
+            passed, why = dvc_stage.check(work)
+            self.assertFalse(passed)
             self.assertIn("G3", why)
         with fresh_workdir() as work:
             write_stage_log(work, *(failed[:3] + [stage_record(
                 "Plan", "G3", "BYPASS", by="Brad", why="probe")] + failed[3:]))
-            ok, why = dvc_stage.check(work)
-            self.assertTrue(ok, why)
+            passed, why = dvc_stage.check(work)
+            self.assertTrue(passed, why)
 
     def test_bypass_cannot_be_written_without_who_and_why(self):
         with fresh_workdir() as work:
@@ -1260,8 +1262,8 @@ class TestStageGateLog(unittest.TestCase):
             write_stage_log(work, stage_record("Define"), stage_record("Economy"),
                             stage_record("Plan"), stage_record("Build", "G5"),
                             stage_record("Teardown", "G4"), stage_record("Verify"))
-            ok, why = dvc_stage.check(work)
-            self.assertFalse(ok)
+            passed, why = dvc_stage.check(work)
+            self.assertFalse(passed)
             self.assertIn("pre-build gate", why)
 
 
@@ -1270,18 +1272,18 @@ class TestStageGateLog(unittest.TestCase):
         with fresh_workdir() as work:
             write_stage_log(work, stage_record("Define"), stage_record("Economy"),
                             stage_record("Plan", "G3", "FAIL"))
-            ok, why = dvc_stage.check(work, "Build")
-            self.assertFalse(ok)
+            passed, why = dvc_stage.check(work, "Build")
+            self.assertFalse(passed)
             self.assertIn("G3", why)
             write_stage_log(work, stage_record("Define"), stage_record("Economy"),
                             stage_record("Plan"))
-            ok, why = dvc_stage.check(work, "Build")
-            self.assertFalse(ok)
+            passed, why = dvc_stage.check(work, "Build")
+            self.assertFalse(passed)
             self.assertIn("unlogged", why)
             write_stage_log(work, stage_record("Define"), stage_record("Economy"),
                             stage_record("Plan"), stage_record("Teardown", "G4"))
-            ok, why = dvc_stage.check(work, "Build")
-            self.assertTrue(ok, why)
+            passed, why = dvc_stage.check(work, "Build")
+            self.assertTrue(passed, why)
 
 
 class TestStageLoops(unittest.TestCase):
@@ -1302,8 +1304,8 @@ class TestStageLoops(unittest.TestCase):
     def test_fail_then_pass_clears(self):
         """P1: a fix is a new PASS for the same gate, no bypass needed."""
         with fresh_workdir() as work:
-            ok, why = self._check(work, self.REWORK)
-            self.assertTrue(ok, why)
+            passed, why = self._check(work, self.REWORK)
+            self.assertTrue(passed, why)
 
     def test_teardown_rework_loop(self):
         """P3: failing Teardown, replanning and re-passing is a legal loop."""
@@ -1311,20 +1313,20 @@ class TestStageLoops(unittest.TestCase):
                 ("Teardown", "G4", "FAIL"), ("Plan",), ("Teardown", "G4", "PASS"),
                 ("Build",), ("Verify",))
         with fresh_workdir() as work:
-            ok, why = self._check(work, rows)
-            self.assertTrue(ok, why)
+            passed, why = self._check(work, rows)
+            self.assertTrue(passed, why)
 
     def test_two_loops(self):
         """P2: a second Define after a Verify pass starts a new milestone."""
         with fresh_workdir() as work:
-            ok, why = self._check(work, self.FULL + self.FULL)
-            self.assertTrue(ok, why)
+            passed, why = self._check(work, self.FULL + self.FULL)
+            self.assertTrue(passed, why)
             self.assertIn("2 loop(s)", why)
 
     def test_rewind_without_fail_is_defect(self):
         with fresh_workdir() as work:
-            ok, why = self._check(work, self.REWIND)
-            self.assertFalse(ok)
+            passed, why = self._check(work, self.REWIND)
+            self.assertFalse(passed)
             self.assertIn("stage order defect", why)
 
     def test_replan_after_build_needs_fresh_teardown(self):
@@ -1332,8 +1334,8 @@ class TestStageLoops(unittest.TestCase):
         rows = (("Define",), ("Economy",), ("Plan",), ("Teardown",), ("Build",),
                 ("Verify", "G6", "FAIL"), ("Plan",), ("Build",), ("Verify",))
         with fresh_workdir() as work:
-            ok, why = self._check(work, rows)
-            self.assertFalse(ok)
+            passed, why = self._check(work, rows)
+            self.assertFalse(passed)
             self.assertIn("pre-build gate", why)
 
     def test_before_build_during_verify_rework(self):
@@ -1342,16 +1344,16 @@ class TestStageLoops(unittest.TestCase):
         rows = (("Define",), ("Economy",), ("Plan",), ("Teardown",), ("Build",),
                 ("Verify", "G?", "FAIL"))
         with fresh_workdir() as work:
-            ok, why = self._check(work, rows, "Build")
-            self.assertTrue(ok, why)
+            passed, why = self._check(work, rows, "Build")
+            self.assertTrue(passed, why)
 
     def test_closed_loop_defect_is_reported(self):
         """A defect in an earlier loop is reported, not hidden by the last."""
         closed = (("Define",), ("Economy",), ("Plan", "G3", "FAIL"),
                   ("Teardown",), ("Build",), ("Verify",))
         with fresh_workdir() as work:
-            ok, why = self._check(work, closed + self.FULL)
-            self.assertFalse(ok)
+            passed, why = self._check(work, closed + self.FULL)
+            self.assertFalse(passed)
             self.assertIn("loop 1 of 2", why)
 
     def test_pass_at_wrong_stage_does_not_clear(self):
@@ -1360,8 +1362,8 @@ class TestStageLoops(unittest.TestCase):
                 ("Define", "G3", "PASS"), ("Plan",), ("Teardown",),
                 ("Build",), ("Verify",))
         with fresh_workdir() as work:
-            ok, why = self._check(work, rows)
-            self.assertFalse(ok)
+            passed, why = self._check(work, rows)
+            self.assertFalse(passed)
             self.assertIn("no later PASS at Plan", why)
 
     def test_cli_exit_codes(self):
@@ -1843,6 +1845,7 @@ class TestGoldfishBaseUrlValidation(unittest.TestCase):
     non-loopback outside --test-mode, validated before sending the key."""
 
     def _call(self, base_url, test_mode=False):
+        """One real provider call."""
         cfg = {"base_url": base_url, "key_env": "DVC_GOLDFISH_API_KEY"}
         return gf._provider_call(cfg, "m", "sys", "usr", test_mode=test_mode)
 
@@ -1956,6 +1959,7 @@ class TestGoldfishRedirectRefusal(unittest.TestCase):
     @staticmethod
     @contextmanager
     def _server(status=200, headers=(), body=b"", reason=None):
+        """A local HTTP server and the list of requests it received."""
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -1989,6 +1993,7 @@ class TestGoldfishRedirectRefusal(unittest.TestCase):
             thread.join()
 
     def _call(self, base_url, key=KEY):
+        """One real provider call with a fake key."""
         from unittest import mock
         cfg = {"base_url": base_url, "key_env": "DVC_GOLDFISH_API_KEY"}
         with mock.patch.dict(os.environ, {"DVC_GOLDFISH_API_KEY": key}), \
@@ -1996,6 +2001,7 @@ class TestGoldfishRedirectRefusal(unittest.TestCase):
             return gf._provider_call(cfg, "m", "sys", "usr")
 
     def _refused(self, base_url, key=KEY):
+        """The error text of a call that must be refused."""
         with self.assertRaises(gf.DvcReviewError) as ctx:
             self._call(base_url, key)
         return str(ctx.exception)
@@ -2092,6 +2098,7 @@ class TestReviewerConnectsDirectly(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        """Make one throwaway certificate for every test here."""
         openssl = find_openssl()
         if not openssl:  # skipping would hide that nothing was checked
             raise RuntimeError("these tests need the openssl program")
@@ -2127,6 +2134,7 @@ class TestReviewerConnectsDirectly(unittest.TestCase):
         It also plays the hostile proxy: it accepts CONNECT, then answers
         the "tunnelled" request itself with the test certificate.
         """
+        # Long because: the server and its handler share the lists set up here.
         import ssl
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -2204,6 +2212,7 @@ class TestReviewerConnectsDirectly(unittest.TestCase):
             lambda ctx: ctx.load_verify_locations(cafile=str(self.cert)))
 
     def _refused(self, port, **env):
+        """The error text of a call that must be refused; never holds the key."""
         with self.assertRaises(gf.DvcReviewError) as caught:
             self._call(port, **env)
         error = str(caught.exception)
@@ -2378,6 +2387,165 @@ class TestReviewerConnectsDirectly(unittest.TestCase):
             self.assertEqual(len(ctx.get_ca_certs()), loaded)
 
 
+class TestCleanCodeAdvice(unittest.TestCase):
+    """The checker sees new code only, and can never change a result."""
+
+    MESSY = ("def process(d):  # fix B\n    ok = 1\n    for x in d:\n"
+             "        ok += x\n    return ok\n")
+    TIDY = ('def total(prices):\n    """The sum."""\n    result = sum(prices)\n'
+            "    return result\n")
+
+    def advice(self, before, after):
+        return "\n".join(dvc_cleancode.compare(before, after))
+
+    def test_each_kind_of_finding(self):
+        body = "".join(f"    step_{n} = {n}\n" for n in range(60))
+        long_one = f'def long_one():\n    """It does."""\n{body}'
+        for source, expected in (
+                (self.MESSY, "very short names: d, ok, x"),
+                (self.MESSY, "no description"),
+                (self.MESSY, "private tags: fix B"),
+                (long_one, "62 lines"),
+                ('def f(first):\n    """Card 3 asked for this."""\n'
+                 "    return first\n", "private tags: Card 3"),
+                ("async def load(ab, /, cd, *ef, gh=1, **kl):\n    pass\n",
+                 "very short names: ab, cd, ef, gh, kl"),
+                ("def load():\n    with open('a') as fh, open('b') as zz:\n"
+                 "        return fh, zz\n", "very short names: fh, zz")):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, self.advice({}, {"new.py": source}))
+
+    def test_what_is_allowed(self):
+        body = "".join(f"    step_{n} = {n}\n" for n in range(60))
+        for source in (
+                self.TIDY,
+                f'def long_one():\n    """It does."""\n'
+                f"    # Long because: one ordered list.\n{body}",
+                'def pairs(rows):\n    """Pairs."""\n    total = 0\n'
+                "    for i, _ in enumerate(rows):\n        total += i\n"
+                "    return [x for x in rows], (lambda y: y), total\n",
+                "def test_it_works():\n    value = 1\n    assert value\n",
+                "def one_line(value):\n    return value\n"):
+            with self.subTest(source=source[:40]):
+                self.assertIn("1 new or changed Python function(s) looked at, "
+                              "0 finding(s). This is advice, not a gate.",
+                              self.advice({}, {"new.py": source}))
+
+    def test_old_code_is_never_reported(self):
+        old = {"app.py": self.MESSY, "gone.py": "def gone(q):\n    pass\n"}
+        self.assertEqual(self.advice(old, dict(old)), "")
+        # Edited elsewhere in the file, moved to another file, or indented.
+        for after in ({"app.py": "import os\n\n\n" + self.MESSY + "\n\n" + self.TIDY},
+                      {"moved.py": self.MESSY},
+                      {"app.py": "class Box:\n" + "".join(
+                          "    " + line for line in
+                          self.MESSY.splitlines(keepends=True))}):
+            with self.subTest(after=after):
+                advice = self.advice(old, after)
+                self.assertNotIn("process", advice)
+                self.assertIn("0 finding(s)", advice)
+        # Touching the function itself brings it back.
+        self.assertIn("process", self.advice(
+            old, {"app.py": self.MESSY.replace("ok = 1", "ok = 2")}))
+
+    def test_other_languages_are_named_as_not_checked(self):
+        advice = self.advice({"old.js": "same"}, {
+            "old.js": "same", "new.js": "a", "style.css": "b"})
+        self.assertEqual(advice, "Not checked (not Python): new.js, style.css")
+
+    def test_unreadable_python_is_named_as_not_checked(self):
+        for content in ("def broken(:\n", "x = '\0'\n", (5, 5), "(" * 5000):
+            with self.subTest(content=str(content)[:12]):
+                advice = self.advice({"a.py": content[:1]}, {"a.py": content})
+                self.assertIn("Not checked (cannot be read as Python): a.py", advice)
+
+    def test_snapshot_skips_links_libraries_and_documents(self):
+        with fresh_workdir() as work:
+            for name, text in (("app.py", self.TIDY), ("page.js", "x"),
+                               ("notes.md", "x"), ("node_modules/lib.py", "x"),
+                               (".pipeline/state.py", "x")):
+                (work / name).parent.mkdir(parents=True, exist_ok=True)
+                (work / name).write_text(text, encoding="utf-8")
+            (work / "latin.py").write_bytes(b"# \xe9\n")
+            found = dvc_cleancode.snapshot(work)
+            self.assertEqual(sorted(found), ["app.py", "latin.py", "page.js"])
+            self.assertEqual(found["app.py"], self.TIDY)
+            self.assertIsInstance(found["latin.py"], tuple)
+            self.assertEqual(found, dvc_cleancode.snapshot(work))
+
+    def build_with(self, work, files):
+        """A build command that writes these files, and the run it causes."""
+        script = work.parent / f"{work.name}-build.py"
+        script.write_text(
+            "import pathlib\n" + "".join(
+                f"pathlib.Path({name!r}).write_text({text!r})\n"
+                for name, text in files.items()), encoding="utf-8")
+        self.addCleanup(script.unlink)
+        return run_job(work, f'"{sys.executable}" "{script}"')
+
+    def test_findings_are_in_the_report_and_change_nothing_else(self):
+        for stub, expected_code in (("P,P", 0), ("F,F", 1)):
+            with self.subTest(stub=stub), fresh_workdir() as work, \
+                    stub_env(stub):
+                (work / "old.py").write_text(
+                    self.MESSY.replace("process", "old_one"), encoding="utf-8")
+                code, out, text = self.build_with(
+                    work, {"new.py": self.MESSY, "new.js": "x"})
+                self.assertEqual(code, expected_code, out)
+                self.assertIn("## 9. Clean-code advice (not a gate)", text)
+                self.assertIn("new.py:1 process: private tags: fix B", text)
+                self.assertIn("Not checked (not Python): new.js", text)
+                self.assertNotIn("old_one", text)
+                self.assertNotIn("clean", (work / ".pipeline" / "goldfish.json"
+                                           ).read_text(encoding="utf-8").lower())
+
+    def test_a_broken_checker_cannot_change_the_run(self):
+        from unittest import mock
+        for name in ("snapshot", "compare"):
+            with self.subTest(name=name), fresh_workdir() as work, \
+                    stub_env("P,P"), mock.patch.object(
+                        dvc_cleancode, name, side_effect=RuntimeError("boom")):
+                code, out, text = run_job(work, PASS_BUILD)
+                self.assertEqual(code, 0, out)
+                self.assertIn("Not checked: the clean-code check failed "
+                              "(RuntimeError).", text)
+
+    def test_report_line_cannot_be_forged_by_a_file_name(self):
+        lines = dvc_report._section_clean_code(["- a\nResult: SUCCEEDED"])
+        self.assertEqual(lines[-1], "- a Result: SUCCEEDED")
+
+    def test_command_compares_with_a_commit_and_always_exits_0(self):
+        def command(*arguments):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(dvc_cleancode.main(list(arguments)), 0)
+            return out.getvalue()
+
+        with fresh_workdir() as work:
+            self.assertIn("Not checked: git could not",
+                          command("--workdir", str(work / "nowhere")))
+
+            def git(*arguments):
+                subprocess.run(["git", "-C", str(work), "-c", "user.name=t",
+                                "-c", "user.email=t@example.invalid", *arguments],
+                               check=True, capture_output=True)
+            git("init", "-q")
+            (work / "old.py").write_text(self.MESSY, encoding="utf-8")
+            git("add", ".")
+            git("commit", "-qm", "start")
+            self.assertIn("nothing was checked", command("--workdir", str(work)))
+            with (work / "old.py").open("a", encoding="utf-8") as handle:
+                handle.write("\n\n" + self.TIDY)
+            (work / "new.py").write_text(
+                self.MESSY.replace("process", "newer"), encoding="utf-8")
+            text = command("--workdir", str(work))
+            self.assertIn("new.py:1 newer", text)
+            self.assertNotIn("process", text)
+            self.assertIn("Not checked: git could not", command(
+                "--workdir", str(work), "--since=--output=stolen"))
+            self.assertFalse((work / "stolen").exists())
+
+
 class TestRecordedRuns(unittest.TestCase):
     """Output, exit codes and saved files match tests/golden/ exactly."""
 
@@ -2397,12 +2565,14 @@ class TestRefusalBranches(unittest.TestCase):
     """What each helper returns when it cannot do its job."""
 
     def put(self, work, rel, text):
+        """Write one file in the workdir."""
         path = work / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         return path
 
     def unreadable(self):
+        """A patch that makes every file read fail."""
         from unittest import mock
         error = OSError("denied")
         return mock.patch.multiple(Path, read_text=mock.Mock(side_effect=error),
@@ -2457,8 +2627,8 @@ class TestRefusalBranches(unittest.TestCase):
                 False, "spec unreadable ([Errno 2] No such file or directory: "
                        f"{str(work / '.pipeline' / 'to-spec.md')!r})"))
             self.put(work, ".pipeline/to-spec.md", "moved\n")
-            ok, why = dvc_gates.check_spec_stable(work, "a" * 64)
-            self.assertFalse(ok)
+            passed, why = dvc_gates.check_spec_stable(work, "a" * 64)
+            self.assertFalse(passed)
             self.assertTrue(why.endswith(") with no declaration"), why)
             self.assertEqual(dvc_gates._declaration_key("junk"), (None, None))
 
@@ -2677,8 +2847,8 @@ class TestRefusalBranches(unittest.TestCase):
         with fresh_workdir() as work:
             plan = self.put(work, ".pipeline/plans/01.md", "# Plan\n")
             self.put(work, dvc_stage.LOG_REL, "junk\n")
-            ok, why = dvc_stage.teardown_for_plan(work, plan)
-            self.assertFalse(ok)
+            passed, why = dvc_stage.teardown_for_plan(work, plan)
+            self.assertFalse(passed)
             self.assertTrue(why.startswith("stage log line 1 is not JSON"), why)
             (work / dvc_stage.LOG_REL).unlink()
             self.assertEqual(dvc_stage.teardown_for_plan(work, plan), (
@@ -2779,6 +2949,7 @@ class TestPostBuildSymlinkWriteRefusal(unittest.TestCase):
                 outside.unlink(missing_ok=True)
 
     def test_symlinked_build_log_report_runs_and_packet_refused(self):
+        # Long because: each planted link is checked in the same workdir.
         with fresh_workdir() as work, isolated_history():
             outside = work.parent / f"dvc-sym-target-{os.getpid()}.txt"
             outside.write_text("KEEP", encoding="utf-8")
@@ -2890,11 +3061,11 @@ class TestPathContainment(unittest.TestCase):
                 # In-workdir absolute path remains accepted.
                 with redirect_stdout(io.StringIO()), \
                      redirect_stderr(io.StringIO()):
-                    rc = dvc_tickets.main([
+                    exit_code = dvc_tickets.main([
                         "--workdir", str(work), "--plan", str(plan),
                         "--tickets", "T1", "--interactive",
                         "--by", "Brad", "approve"])
-                self.assertEqual(rc, 0)
+                self.assertEqual(exit_code, 0)
             finally:
                 outside.unlink(missing_ok=True)
 

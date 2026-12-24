@@ -361,11 +361,12 @@ def check_spec_stable(workdir, locked_hash, declared_during_build=()):
                                 if _declaration_key(declaration) in set(declared_during_build)]
         if builder_declarations:
             last_builder_declaration = builder_declarations[-1]
-            by = last_builder_declaration.get("by") if last_builder_declaration.get("by") else "?"
+            changed_by = (last_builder_declaration.get("by")
+                          if last_builder_declaration.get("by") else "?")
             reason = (last_builder_declaration.get("why")
                       if last_builder_declaration.get("why") else "?")
             return False, (f"spec changed mid-run and was declared during "
-                           f"the Build window by {by}: {reason} — the builder "
+                           f"the Build window by {changed_by}: {reason} — the builder "
                            f"cannot declare its own drift")
         last_declaration = declarations[-1]
         return True, (f"spec changed mid-run but declared by "
