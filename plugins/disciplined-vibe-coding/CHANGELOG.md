@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Security: the reviewer call ignores proxy settings and SSL_CERT_FILE /
+  SSL_CERT_DIR. Someone who controlled both could route the call through
+  their own proxy and read the API key. DVC now connects directly, trusts
+  only the operating system's certificates and requires TLS 1.2 or later. It
+  also ignores SSLKEYLOGFILE.
+  **This breaks reviews on a network that requires a proxy:** the run fails,
+  and the error says DVC connects directly. If a company inspects HTTPS
+  traffic, its certificate must be in the system's own list. On Linux, add it
+  with the system's tool (such as `update-ca-certificates`). On macOS DVC reads
+  `/etc/ssl/cert.pem`, not the Keychain. A Python that ships its own list is
+  used only when the system has none.
+  Not covered: `DVC_GOLDFISH_BASE_URL` names where the key is sent, so whoever
+  can set it receives the key. Set it only where you trust the environment.
 - Fixed: a review FAIL is final in an unattended run. Nothing was reworked
   between passes, so the runner asked the same question about the same files
   and a later PASS won. It now ends as FAILED (`first-fail`, exit 1) after

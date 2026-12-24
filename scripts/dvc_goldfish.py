@@ -69,6 +69,7 @@ import os
 import random
 import re
 import socket
+import ssl
 import stat
 import sys
 import time
@@ -178,6 +179,11 @@ def _est_tokens(data: bytes) -> int:
     return max(1, len(data) // 4)
 
 
+DIRECT_ADVICE = ("DVC connects directly: it ignores proxy settings, "
+                 "SSL_CERT_FILE and SSL_CERT_DIR, so a network that requires a "
+                 "proxy will not work")
+
+
 def _is_disallowed_ip(ip) -> bool:
     """True for any address that is not a normal public one."""
     return (ip.is_private or ip.is_loopback or ip.is_link_local
@@ -233,7 +239,7 @@ def _validate_base_url(base_url: str, test_mode: bool = False,
         except socket.gaierror as exc:
             raise DvcReviewError(
                 f"{BASE_ENV} host {host!r} could not be resolved ({exc}); "
-                f"failing closed") from None
+                f"failing closed. {DIRECT_ADVICE}") from None
         for info in infos:
             addr = info[4][0]
             try:
@@ -535,9 +541,79 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _provider_opener(ctx):
-    """An HTTPS opener that refuses every redirect."""
+    """An HTTPS opener that connects directly and refuses every redirect.
+
+    The empty ProxyHandler matters: without it urllib uses any proxy named in
+    the environment or the system settings, and could hand it the API key.
+    """
     return urllib.request.build_opener(
-        urllib.request.HTTPSHandler(context=ctx), _NoRedirect())
+        urllib.request.HTTPSHandler(context=ctx),
+        urllib.request.ProxyHandler({}), _NoRedirect())
+
+
+def _system_ca_files():
+    """Where macOS and Linux keep trusted certificates, in the order to try.
+
+    Fixed places only: macOS and BSD, Debian, Fedora, SUSE. The file built into
+    this Python comes last, because some Pythons ship their own list, which
+    lacks certificates a company added to the system.
+    """
+    return ["/etc/ssl/cert.pem",
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+            "/etc/pki/tls/certs/ca-bundle.crt",
+            "/etc/ssl/ca-bundle.pem",
+            ssl.get_default_verify_paths().openssl_cafile]
+
+
+def _load_system_certificates(ctx):
+    """Trust what the operating system trusts, and nothing the environment adds.
+
+    Python's own loader also reads SSL_CERT_FILE and SSL_CERT_DIR, on every
+    system, so it is not used here.
+    """
+    if sys.platform == "win32":
+        for store in ("ROOT", "CA"):
+            try:
+                entries = ssl.enum_certificates(store)
+            except OSError:  # Windows refused to open this store
+                continue
+            for certificate, encoding, trust in entries:
+                # trust is True, or the set of uses Windows allows it for.
+                if encoding == "x509_asn" and (
+                        trust is True or ssl.Purpose.SERVER_AUTH.oid in trust):
+                    try:
+                        ctx.load_verify_locations(cadata=certificate)
+                    except ssl.SSLError:
+                        continue  # one bad entry must not lose the others
+        return
+    for path in _system_ca_files():
+        try:
+            ctx.load_verify_locations(cafile=path)
+            return
+        except OSError:  # missing or unreadable; ssl.SSLError is one too
+            continue
+
+
+def _direct_tls_context():
+    """TLS 1.2 or later, checked against the system's certificates only.
+
+    Refuses (DvcReviewError) when the system has no certificates to check
+    with. Built by hand because ssl.create_default_context() also obeys
+    SSL_CERT_FILE, SSL_CERT_DIR and SSLKEYLOGFILE from the environment.
+    """
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)  # checks certificate and host
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    if sys.version_info >= (3, 13):
+        # What create_default_context() adds from this version on.
+        ctx.verify_flags |= (ssl.VERIFY_X509_STRICT
+                             | ssl.VERIFY_X509_PARTIAL_CHAIN)
+    _load_system_certificates(ctx)
+    if not ctx.get_ca_certs():
+        raise DvcReviewError(
+            "no system certificates found to check the goldfish provider "
+            "with; SSL_CERT_FILE and SSL_CERT_DIR are ignored; failing closed")
+    return ctx
 
 
 def _provider_call(cfg: dict, model: str, system: str,
@@ -563,8 +639,7 @@ def _provider_call(cfg: dict, model: str, system: str,
         cfg["base_url"].rstrip("/") + "/chat/completions", data=payload,
         headers={"Content-Type": "application/json",
                  "Authorization": f"Bearer {key}"})
-    import ssl as _ssl
-    ctx = _ssl.create_default_context()
+    ctx = _direct_tls_context()
     try:
         with _provider_opener(ctx).open(req, timeout=120) as resp:
             response_bytes = resp.read()
@@ -583,8 +658,11 @@ def _provider_call(cfg: dict, model: str, system: str,
         problem = type(exc).__name__
         if isinstance(cause, BaseException):
             problem += f": {type(cause).__name__}"
+        advice = ""
+        if isinstance(exc, OSError):  # the connection itself failed
+            advice = f". {DIRECT_ADVICE}"
         raise DvcReviewError(
-            f"goldfish provider call failed ({problem}); failing closed"
+            f"goldfish provider call failed ({problem}); failing closed{advice}"
         ) from None
     try:
         body = json.loads(response_bytes.decode("utf-8"))
