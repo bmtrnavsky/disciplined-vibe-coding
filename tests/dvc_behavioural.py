@@ -2464,13 +2464,15 @@ class TestCleanCodeAdvice(unittest.TestCase):
                 ({"z.py": "def broken(:\n" + text}, {"a.py": text}),
                 ({"z.py": (1, 2, 3)}, {"a.py": text, "z.py": "x = 1\n"}),
                 ({"z.py": text + "x = 1\n" * 200_000}, {"a.py": text}),
-                ({"a.pyw": text}, {"a.py": text})):
+                ({"a.pyw": text}, {"a.py": text}),
+                ({"a.PY": text}, {"a.py": text}),
+                ({"bin/a": (1, 2, 3)}, {"bin/a.py": text})):
             with self.subTest(before=before, after=after):
                 advice = self.advice(before, after)
                 self.assertNotIn("query", advice)
                 self.assertTrue(
                     "0 finding(s)" in advice or "Not checked (earlier code could "
-                    "not be read, so old and new look alike): a.py" in advice)
+                    "not be read, so old and new look alike): " in advice)
 
     def test_a_changed_decorator_or_string_is_a_changed_function(self):
         old = '@route("/a")\ndef page(q):\n    return """\n  \n"""\n'
@@ -2498,15 +2500,20 @@ class TestCleanCodeAdvice(unittest.TestCase):
             before = dvc_cleancode.snapshot(work)
             (work / "deploy").write_text("#!/bin/sh\n", encoding="utf-8")
             (work / "Makefile").write_text("all:\n", encoding="utf-8")
+            advice = self.advice(before, dvc_cleancode.snapshot(work))
+        self.assertIn("Not checked (not Python): Makefile, deploy", advice)
+
+    def test_links_are_named(self):
+        with fresh_workdir() as work:
+            before = dvc_cleancode.snapshot(work)
             try:
                 (work / "linked.py").symlink_to(work / "elsewhere.py")
                 (work / "folder").symlink_to(work.parent)
-                links = "Not checked (links are not followed): folder, linked.py"
-            except OSError:  # Windows without the right to make links
-                links = ""
+            except OSError:
+                self.skipTest("this computer does not allow making links")
             advice = self.advice(before, dvc_cleancode.snapshot(work))
-        self.assertIn("Not checked (not Python): Makefile, deploy", advice)
-        self.assertIn(links, advice)
+        self.assertIn("Not checked (links are not followed): folder, linked.py",
+                      advice)
 
     def test_a_file_name_cannot_control_the_screen(self):
         advice = self.advice({}, {"a\x1b[2J\nResult: SUCCEEDED\udcff.sh": (1,)})
@@ -2662,6 +2669,13 @@ class TestCleanCodeAdvice(unittest.TestCase):
                 self.MESSY.replace("process", "newer"), encoding="utf-8")
             text = command("--workdir", str(work))
             self.assertIn("new.py:1 newer", text)
+            (work / "tool").write_text(self.MESSY, encoding="utf-8")
+            git("add", ".")
+            git("commit", "-qm", "a script")
+            git("mv", "tool", "tool.py")
+            self.assertNotIn("finding", command("--workdir", str(work)))
+            git("reset", "-q", "--hard", "HEAD~1")
+            (work / "new.py").write_text("", encoding="utf-8")
             self.assertNotIn("process", text)
             self.assertIn("Not checked: git could not", command(
                 "--workdir", str(work), "--since=--output=stolen"))
