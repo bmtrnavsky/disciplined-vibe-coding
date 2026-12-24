@@ -218,8 +218,14 @@ def _known_before(before, after):
     moved could not be told from a new one.
     """
     known, bytes_left, deadline = set(), MAX_CHANGED_BYTES, time.monotonic() + MAX_SECONDS
+    new_python = {os.path.splitext(path)[0] for path in after
+                  if _is_python(path) and path not in before}
     for path, content in before.items():
-        if not path.endswith(PYTHON_SUFFIXES) or after.get(path) == content:
+        if not _is_python(path):
+            if path not in after and os.path.splitext(path)[0] in new_python:
+                return None  # a script renamed to .py: its old text is unknown
+            continue
+        if after.get(path) == content:
             continue
         bytes_left -= len(content)
         too_much = bytes_left < 0 or time.monotonic() > deadline
@@ -246,7 +252,7 @@ def _parse_changed(before, after):
         functions, reason = None, "cannot be read as Python"
         if _is_link(content):
             reason = "links are not followed"
-        elif not path.endswith(PYTHON_SUFFIXES):
+        elif not _is_python(path):
             reason = "not Python"
         else:
             bytes_left -= len(content)
@@ -293,6 +299,11 @@ def compare(before, after):
 
 # ---------- where the two versions come from ----------
 
+def _is_python(path):
+    """Whether a file is Python, going by its name only."""
+    return Path(path).suffix.lower() in PYTHON_SUFFIXES
+
+
 def _is_code(path):
     """Whether a file counts as code, going by its name only."""
     return Path(path).suffix.lower() not in NOT_CODE
@@ -336,7 +347,7 @@ def _file_content(path):
         details = path.lstat()
     except OSError:
         return ()
-    if path.suffix in PYTHON_SUFFIXES and stat.S_ISREG(details.st_mode) \
+    if _is_python(path) and stat.S_ISREG(details.st_mode) \
             and details.st_size <= MAX_FILE_BYTES:
         try:
             return path.read_text(encoding="utf-8-sig")
@@ -366,7 +377,8 @@ def compare_with_commit(workdir, commit):
                          commit).decode().split("\0"))
     before = {path: _git(top, "show", f"{commit}:{path}").decode(
                   "utf-8-sig", "replace").replace("\r\n", "\n")
-              for path in paths if path in old_paths and path.endswith(PYTHON_SUFFIXES)}
+              if _is_python(path) else ()
+              for path in paths if path in old_paths}
     after = {path: _file_content(top / path) for path in paths
              if os.path.lexists(top / path)}
     return compare(before, after)
