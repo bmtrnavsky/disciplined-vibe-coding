@@ -3,9 +3,45 @@
 Skills live in ``skills/*/SKILL.md`` and the pipeline orchestrator lives in
 ``plugins/disciplined-vibe-coding/SKILL.md``; both are registered namespaced
 as ``disciplined-vibe-coding:<skill>``, loaded via ``skill_view``.
+
+The plugin also gives Hermes a reviewer model slot and the ``hermes dvc-review``
+command. Hermes makes the model call and holds the keys; no key is ever here.
 """
 
+import json
+import sys
 from pathlib import Path
+
+REVIEWER_TASK = "dvc_reviewer"  # settings: auxiliary.dvc_reviewer
+
+
+def _register_reviewer(ctx):
+    """Add the model slot and the command that scripts/dvc_goldfish.py runs."""
+    ctx.register_auxiliary_task(
+        REVIEWER_TASK, display_name="DVC reviewer",
+        description="Blind review of each disciplined-vibe-coding build",
+        defaults={"timeout": 120})
+
+    def review(_args):
+        """One review: {"system", "user"} on stdin, one JSON line on stdout."""
+        try:
+            request = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+            reply = ctx.llm.complete(
+                [{"role": "system", "content": request["system"]},
+                 {"role": "user", "content": request["user"]}],
+                task=REVIEWER_TASK, temperature=0, purpose="dvc review")
+            answer = {"text": reply.text, "model": f"{reply.provider}/{reply.model}",
+                      "tokens_in": reply.usage.input_tokens,
+                      "tokens_out": reply.usage.output_tokens}
+        except Exception as exc:  # only its type: the text could quote a key
+            answer = {"error": type(exc).__name__}
+        # ASCII only, so that no Windows code page can garble it.
+        print("DVC-REVIEW " + json.dumps(answer), flush=True)
+        return 1 if "error" in answer else 0
+
+    ctx.register_cli_command(
+        "dvc-review", "Send one disciplined-vibe-coding review to its model",
+        lambda parser: None, review)
 
 
 def register(ctx):
@@ -24,3 +60,6 @@ def register(ctx):
     )
     if pipeline_md.is_file():
         ctx.register_skill("disciplined-vibe-coding", pipeline_md)
+    # An older Hermes has no model slots for plugins; the skills still work.
+    if hasattr(ctx, "register_auxiliary_task"):
+        _register_reviewer(ctx)
