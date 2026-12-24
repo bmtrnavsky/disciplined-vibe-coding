@@ -81,6 +81,7 @@ from pathlib import Path
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
+import dvc_hermes  # noqa: E402
 import dvc_report  # noqa: E402
 from dvc_report import _short_hash  # noqa: E402
 
@@ -255,8 +256,9 @@ def _validate_base_url(base_url: str, test_mode: bool = False,
 
 
 def _config(test_mode: bool = False):
-    """Provider settings from the environment.
+    """Who reviews: Hermes when this copy is its plugin, else the environment.
 
+    An address or key in the environment is a deliberate choice, so it wins.
     Refuses (DvcReviewError) a bad token cap or base URL.
     """
     cap_raw = os.environ.get(CAP_ENV, "")
@@ -268,6 +270,11 @@ def _config(test_mode: bool = False):
     if cap <= 0:
         raise DvcReviewError(
             f"{CAP_ENV} must be a positive integer, got {cap_raw!r}")
+    if not (os.environ.get(BASE_ENV) or os.environ.get(KEY_ENV)):
+        profile = dvc_hermes.installed_in()
+        if profile:
+            return {"hermes_profile": profile, "model": "chosen by Hermes",
+                    "max_tokens": cap}
     base_url = _validate_base_url(
         os.environ.get(BASE_ENV, "") or DEFAULT_BASE_URL,
         test_mode=test_mode, should_resolve_dns=False)
@@ -764,22 +771,44 @@ def parse_verdicts(text: str, rounds: list[str]) -> dict[str, tuple[str, str]]:
     return judged
 
 
-def _ask_reviewer(cfg, brief, round_name, packet_dir, manifest, stub_verdict,
-                  test_mode):
-    """One round's answer: canned when stub_verdict is set, else the provider.
+def _ask_hermes(cfg, workdir, brief, user_msg):
+    """One round through Hermes. Returns (text, model, tokens in, tokens out).
 
-    Returns (text, response_id, input_tokens, output_tokens). A provider
+    Prints the model that answered, because Hermes may have replaced the chosen
+    one with the profile's main model, which is often the builder.
+    """
+    if os.environ.get(MODEL_ENV):
+        raise DvcReviewError(
+            f"{MODEL_ENV} does nothing inside Hermes, which picks the model; "
+            "unset it and set auxiliary.dvc_reviewer.model there; failing closed")
+    try:
+        reply = dvc_hermes.ask(cfg["hermes_profile"], workdir, brief, user_msg)
+    except dvc_hermes.HermesReviewError as exc:
+        raise DvcReviewError(f"{exc}; failing closed") from None
+    print(f"goldfish reviewer model: {reply[1]}")
+    return reply
+
+
+def _ask_reviewer(cfg, workdir, brief, round_name, packet_dir, manifest, stub_verdict,
+                  test_mode):
+    """One round's answer: canned when stub_verdict is set, else the model's.
+
+    Returns (text, response_id, input_tokens, output_tokens, model). A
     failure is raised again with the round's name in front.
     """
     if stub_verdict is not None:
         text = _stub_response(
             [round_name], "pass" if stub_verdict.startswith("P") else "fail")
         return (text, "", _est_tokens(brief.encode()),
-                _est_tokens(text.encode()))
+                _est_tokens(text.encode()), cfg["model"])
     user_msg = _inline_packet(packet_dir, manifest)
     try:
-        return _provider_call(
-            cfg, cfg["model"], brief, user_msg, test_mode=test_mode)
+        if "hermes_profile" in cfg:
+            text, model, tokens_in, tokens_out = _ask_hermes(
+                cfg, workdir, brief, user_msg)
+            return text, "hermes", tokens_in, tokens_out, model
+        return (*_provider_call(cfg, cfg["model"], brief, user_msg,
+                                test_mode=test_mode), cfg["model"])
     except DvcReviewError as exc:
         raise DvcReviewError(f"round '{round_name}': {exc}") from exc
 
@@ -821,9 +850,9 @@ def do_review_run(workdir, rounds: list[str],
         stub = None
         if stub_script is not None:
             stub = stub_script[i] if i < len(stub_script) else "P"
-        text, response_id, input_tokens, output_tokens = _ask_reviewer(
-            cfg, brief, round_name, packet_dir, manifest, stub, test_mode)
-        request_hash = _request_hash(cfg["model"], brief, packet_dir, manifest)
+        text, response_id, input_tokens, output_tokens, model = _ask_reviewer(
+            cfg, workdir, brief, round_name, packet_dir, manifest, stub, test_mode)
+        request_hash = _request_hash(model, brief, packet_dir, manifest)
         try:
             verdicts = parse_verdicts(text, [round_name])
         except DvcReviewError as exc:
@@ -834,8 +863,8 @@ def do_review_run(workdir, rounds: list[str],
         call_record = {"format": FORMAT_CALL, "round": round_name, "rounds": [round_name],
                        "packet_hash": packet["packet_hash"], "packet_dir": packet["dir"],
                        "brief_hash": brief_hash, "request_hash": request_hash,
-                       "request": _request_envelope(cfg["model"], brief, manifest),
-                       "response": text, "model": cfg["model"],
+                       "request": _request_envelope(model, brief, manifest),
+                       "response": text, "model": model,
                        "provider_request_id": response_id or f"stub-{call_number:04d}",
                        "tokens_in": input_tokens, "tokens_out": output_tokens,
                        "stub": stub is not None,
