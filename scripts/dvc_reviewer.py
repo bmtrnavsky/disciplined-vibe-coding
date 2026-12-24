@@ -68,7 +68,9 @@ def _hermes_folder(profile):
     if profile and profile != "default":
         folder = folder / "profiles" / profile
     if not (folder / "config.yaml").is_file():
-        raise ReviewerSettingsError(f"no Hermes settings at {folder}")
+        raise ReviewerSettingsError(
+            f"no Hermes settings at {folder}. If Hermes is somewhere else, set "
+            "HERMES_HOME to its folder")
     return folder.resolve()
 
 
