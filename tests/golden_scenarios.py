@@ -405,6 +405,7 @@ def play(name):
     tmp = Path(tempfile.mkdtemp(prefix="dvc-golden-"))
     env = {k: v for k, v in os.environ.items() if not k.startswith("DVC_")}
     env.update(DVC_HISTORY_DIR=str(tmp / "history"), DVC_TEST_MODE="1",
+               DVC_REVIEWER_SETTINGS=str(tmp / "no-reviewer-choice.json"),
                DVC_GOLDFISH_STUB="P,P", DVC_BUILD_TIMEOUT="60")
     try:
         with mock.patch.dict(os.environ, env, clear=True):

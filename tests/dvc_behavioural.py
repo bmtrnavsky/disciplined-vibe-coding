@@ -42,6 +42,7 @@ import dvc_cleancode  # noqa: E402
 import dvc_gates  # noqa: E402
 import dvc_goldfish as gf  # noqa: E402
 import dvc_report  # noqa: E402
+import dvc_reviewer  # noqa: E402
 import dvc_run  # noqa: E402
 import dvc_stage  # noqa: E402
 import dvc_tickets  # noqa: E402
@@ -2073,6 +2074,11 @@ class TestGoldfishRedirectRefusal(unittest.TestCase):
                                  f"Bearer {self.KEY}")])
 
 
+# The choice saved on the computer that runs the tests must not affect them.
+os.environ["DVC_REVIEWER_SETTINGS"] = str(
+    Path(tempfile.gettempdir()) / f"dvc-no-reviewer-choice-{os.getpid()}.json")
+
+
 def find_openssl():
     """The openssl program, also where Git for Windows keeps it."""
     git = shutil.which("git")
@@ -2680,6 +2686,184 @@ class TestCleanCodeAdvice(unittest.TestCase):
             self.assertIn("Not checked: git could not", command(
                 "--workdir", str(work), "--since=--output=stolen"))
             self.assertFalse((work / "stolen").exists())
+
+
+class TestReviewerChoice(unittest.TestCase):
+    """The reviewer can follow Hermes or be changed with one command."""
+
+    MAIN = "model: {default: main-model, provider: opencode-go}\nother: 1\n"
+    QA = ("a: 1\nmodel:\n  # chosen in December\n  default: 'qa-model'  # why\n"
+          "  provider: commandcode\n  nested:\n    provider: wrong\nz: 2\n")
+
+    @contextmanager
+    def computer(self, **env):
+        """A fake Hermes with two profiles, and no other settings."""
+        from unittest import mock
+        with tempfile.TemporaryDirectory(prefix="dvc-hermes-") as folder:
+            home = Path(folder).resolve() / "hermes"
+            qa = home / "profiles" / "qa"
+            qa.mkdir(parents=True)
+            (home / "config.yaml").write_text(self.MAIN, encoding="utf-8")
+            (home / ".env").write_text(
+                "# keys\nexport OPENCODE_GO_API_KEY='MAIN-SECRET'\n",
+                encoding="utf-8")
+            (qa / "config.yaml").write_text(self.QA, encoding="utf-8")
+            (qa / ".env").write_text("COMMANDCODE_API_KEY=QA-SECRET\n",
+                                     encoding="utf-8")
+            clean = {name: value for name, value in os.environ.items()
+                     if not name.startswith(("DVC_", "HERMES_"))
+                     and not name.endswith("_API_KEY")}
+            with mock.patch.dict(os.environ, {
+                    **clean, "HERMES_HOME": str(home), **env}, clear=True):
+                yield home
+
+    def command(self, *arguments):
+        """Run dvc_reviewer.py; return its code and everything it printed."""
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            code = dvc_reviewer.main(list(arguments))
+        self.assertNotIn("SECRET", out.getvalue())
+        return code, out.getvalue()
+
+    def test_follows_a_hermes_profile_as_it_changes(self):
+        with self.computer() as home:
+            code, text = self.command("hermes", "--profile", "qa")
+            self.assertEqual(code, 0, text)
+            self.assertIn("reviewer: qa-model", text)
+            self.assertIn("(found)", text)
+            cfg = gf._config()
+            self.assertEqual(cfg["base_url"],
+                             "https://api.commandcode.ai/provider/v1")
+            self.assertEqual(dvc_reviewer.read_key(cfg["key_env"], cfg["key_file"]),
+                             "QA-SECRET")
+            config = home / "profiles" / "qa" / "config.yaml"
+            config.write_text(self.QA.replace("qa-model", "next-model"),
+                              encoding="utf-8")
+            self.assertEqual(gf._config()["model"], "next-model")
+            self.assertEqual(self.command("hermes")[0], 0)
+            self.assertEqual(gf._config()["model"], "main-model")
+
+    def test_every_profile_shares_one_choice(self):
+        with self.computer() as home:
+            os.environ["HERMES_HOME"] = str(home / "profiles" / "qa")
+            os.environ["HOME"] = os.environ["USERPROFILE"] = str(home / "elsewhere")
+            self.assertEqual(self.command("hermes", "--profile", "qa")[0], 0)
+            os.environ["HERMES_HOME"] = str(home / "profiles" / "turing")
+            self.assertEqual(gf._config()["model"], "qa-model")
+            os.environ["HERMES_HOME"] = str(home)
+            self.assertEqual(gf._config()["model"], "qa-model")
+
+    def test_change_the_model_then_go_back(self):
+        with self.computer() as home:
+            self.assertEqual(self.command("set", "--model", "x")[0], 2)
+            code, text = self.command("set", "--model", "one", "--provider",
+                                      "opencode-go")
+            self.assertEqual(code, 0, text)
+            self.assertIn("(found)", text)
+            self.assertEqual(self.command("set", "--model", "two")[0], 0)
+            cfg = gf._config()
+            self.assertEqual((cfg["model"], cfg["base_url"]),
+                             ("two", "https://opencode.ai/zen/go/v1"))
+            code, text = self.command("set", "--model", "three", "--base-url",
+                                      "https://llm.example/v1", "--key-env", "MY_KEY")
+            self.assertEqual(code, 0, text)
+            self.assertIn("NOT FOUND", text)
+            self.assertNotIn("SECRET", (home / "dvc-reviewer.json").read_text(
+                encoding="utf-8"))
+            self.assertIn(gf.DEFAULT_MODEL, self.command("reset")[1])
+            self.assertFalse((home / "dvc-reviewer.json").exists())
+
+    def test_refusals_change_nothing_and_say_why(self):
+        with self.computer() as home:
+            self.command("hermes", "--profile", "qa")
+            for arguments, reason in (
+                    (("hermes", "--profile", "nobody"), "no Hermes settings"),
+                    (("hermes", "--profile", "../qa"), "not a Hermes profile"),
+                    (("set", "--model", "m", "--provider", "what"), "Known:"),
+                    (("set", "--model", "m", "--base-url", "https://a.b"),
+                     "--key-env")):
+                with self.subTest(arguments=arguments):
+                    code, text = self.command(*arguments)
+                    self.assertEqual(code, 2)
+                    self.assertIn(reason, text)
+                    self.assertEqual(gf._config()["model"], "qa-model")
+            for config, reason in (
+                    ("other: 1\n", "which model"),
+                    ("model:\n  default: m\n  provider: odd\n", "does not know"),
+                    ("model:\n  default: ${M}\n  provider: xai\n", "which model"),
+                    ("model:\n  default: m\n  provider: xai\n"
+                     "  api_mode: codex_responses\n", "chat_completions")):
+                with self.subTest(config=config):
+                    (home / "config.yaml").write_text(config, encoding="utf-8")
+                    code, text = self.command("hermes")
+                    self.assertEqual(code, 2)
+                    self.assertIn(reason, text)
+
+    def test_a_broken_choice_never_falls_back_to_another_model(self):
+        with self.computer() as home:
+            for content in ("junk", "[]", '{"model": "m"}',
+                            '{"hermes_folder": "/no/such/folder"}'):
+                with self.subTest(content=content):
+                    (home / "dvc-reviewer.json").write_text(content, encoding="utf-8")
+                    with self.assertRaisesRegex(gf.DvcReviewError, "reviewer choice"):
+                        gf._config()
+                    self.assertEqual(self.command("show")[0], 2)
+            self.assertEqual(self.command("reset")[0], 0)
+
+    def test_one_service_never_gets_the_key_of_another(self):
+        with self.computer():
+            self.command("hermes", "--profile", "qa")
+            os.environ["DVC_GOLDFISH_API_KEY"] = "ENV-SECRET"
+            cfg = gf._config()
+            self.assertEqual((cfg["base_url"], cfg["model"], cfg["key_file"]),
+                             (gf.DEFAULT_BASE_URL, gf.DEFAULT_MODEL, None))
+            del os.environ["DVC_GOLDFISH_API_KEY"]
+            os.environ["DVC_GOLDFISH_BASE_URL"] = "https://llm.example/v1"
+            cfg = gf._config()
+            self.assertEqual(dvc_reviewer.read_key(cfg["key_env"], cfg["key_file"]), "")
+            del os.environ["DVC_GOLDFISH_BASE_URL"]
+            os.environ["DVC_GOLDFISH_MODEL"] = "just-the-model"
+            cfg = gf._config()
+            self.assertEqual((cfg["base_url"], cfg["model"]),
+                             ("https://api.commandcode.ai/provider/v1",
+                              "just-the-model"))
+
+    def test_the_address_is_still_checked(self):
+        with self.computer():
+            for address in ("http://llm.example/v1", "https://127.0.0.1/v1"):
+                with self.subTest(address=address):
+                    self.command("set", "--model", "m", "--base-url", address,
+                                 "--key-env", "MY_KEY")
+                    with self.assertRaises(gf.DvcReviewError):
+                        gf._config()
+
+    def test_the_call_names_dvc_and_sends_a_session_id(self):
+        from unittest import mock
+        sent = []
+
+        def answer(request, timeout):
+            sent.append({name.lower(): value for name, value in
+                         request.header_items()})
+            return io.BytesIO(b'{"choices": [{"message": {"content": "x"}}]}')
+
+        opener = mock.Mock()
+        opener.open.side_effect = answer
+        with self.computer(), mock.patch.object(
+                gf, "_provider_opener", return_value=opener), \
+                mock.patch.object(gf, "_validate_base_url",
+                                  side_effect=lambda url, **_: url):
+            self.command("hermes")
+            for _ in range(2):
+                gf._provider_call(gf._config(), "m", "s", "u")
+            self.command("set", "--model", "m", "--base-url",
+                         "https://opencode.ai.example/v1", "--key-env", "PATH")
+            gf._provider_call(gf._config(), "m", "s", "u")
+        self.assertEqual(sent[0]["authorization"], "Bearer MAIN-SECRET")
+        self.assertEqual(sent[0]["user-agent"], "disciplined-vibe-coding")
+        self.assertTrue(sent[0]["x-opencode-session"])
+        self.assertEqual(sent[0]["x-opencode-session"],
+                         sent[1]["x-opencode-session"])
+        self.assertNotIn("x-opencode-session", sent[2])
 
 
 class TestRecordedRuns(unittest.TestCase):
