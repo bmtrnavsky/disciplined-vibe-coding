@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 - proposed, not released
+## 0.4.0 - 2026-12-23
 
 **If you use 0.3.0 to 0.3.5, update.** Those versions can leak the reviewer API
 key: when the review service answered with a 301, 302 or 303 redirect, the key
