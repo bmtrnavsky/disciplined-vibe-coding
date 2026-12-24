@@ -10,6 +10,7 @@ stops at the first check that fails.
 | `scripts/dvc_run.py` | The unattended run: one job in, one report out. No human input. |
 | `scripts/dvc_gates.py` | The machine checks (gates G1–G7) and the list of things no machine can check. |
 | `scripts/dvc_goldfish.py` | The blind review: builds the packet, asks the model, applies the stop rules. |
+| `scripts/dvc_reviewer.py` | Shows or changes which model reviews, or follows a Hermes profile. |
 | `scripts/dvc_report.py` | Writes the run report and the run history (`~/.dvc/history`, with a copy in the workdir); holds the symlink-safe writer. |
 | `scripts/dvc_stage.py` | Records stage results in interactive sessions and checks none were skipped. |
 | `scripts/dvc_tickets.py` | Blocks ticket publishing unless a named person approved that exact plan. |

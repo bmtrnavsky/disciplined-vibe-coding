@@ -31,9 +31,15 @@ What may need a change from you:
 - **Scripts that call `spec_lock.py lock` or `dvc_goldfish.py packet`:** a
   missing spec now exits 2, not 1.
 
-Covered by `tests/dvc_behavioural.py` (186/186); `scripts/selfcheck.sh` passes
+Covered by `tests/dvc_behavioural.py` (194/194); `scripts/selfcheck.sh` passes
 56/56 but is lint only and proves nothing on its own.
 
+- Added: `scripts/dvc_reviewer.py` shows or changes which model reviews, or
+  makes DVC follow the model of a Hermes profile. The choice is shared by every
+  profile. No key is saved: DVC reads it where Hermes keeps it. Environment
+  variables still win.
+- Added: the reviewer call names DVC as its client and sends a session id to
+  OpenCode and CommandCode, which OpenCode Go requires.
 - Added: clean-code rules in `references/clean-code.md`, used when building
   and when reviewing.
 - Added: `scripts/dvc_cleancode.py`, advice on new or changed Python functions

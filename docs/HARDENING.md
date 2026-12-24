@@ -16,7 +16,7 @@ selfcheck without a green behavioural run proves nothing.
 
 ## Behavior-to-test table (fixes A–G and N1–N8)
 
-Every row is covered by `tests/dvc_behavioural.py` (186/186 green; run it
+Every row is covered by `tests/dvc_behavioural.py` (194/194 green; run it
 with `python tests/dvc_behavioural.py`). Fix details live in
 `plugins/disciplined-vibe-coding/CHANGELOG.md` (fixes A–G, SHAs
 b6668c8/75c31a0/adf1718/64841c0/2a6694c/e1146dd/74b6ca9; the N1–N8 round
@@ -43,6 +43,8 @@ is under `## Unreleased`).
 | Proxy settings, SSL_CERT_FILE, SSL_CERT_DIR and SSLKEYLOGFILE cannot reroute or expose the reviewer call | `test_hostile_proxy_and_certificate_never_see_the_key`, `test_certificate_trusted_only_by_the_environment_is_rejected`, `test_session_keys_are_not_logged` |
 | Reviewer call trusts the system's certificates (Python's own list only if there are none), checks the host name, needs TLS 1.2 or later, and stops if nothing can be checked | `test_trusted_certificate_for_another_name_is_refused`, `test_system_files_come_before_the_one_python_ships`, `test_context_is_strict_even_where_python_is_not`, `test_system_trusted_certificate_works_and_skips_the_proxy`, `test_windows_store_limits_are_respected`, `test_tls_older_than_1_2_is_refused`, `test_no_system_certificates_stops_before_connecting` |
 | Clean-code advice reports new or changed Python only, says "not checked" for the rest, and cannot change a gate or exit code even when it breaks | `test_old_code_is_never_reported`, `test_other_languages_are_named_as_not_checked`, `test_findings_are_in_the_report_and_change_nothing_else`, `test_a_broken_checker_cannot_change_the_run` |
+| The reviewer follows a Hermes profile or one saved choice, shared by all profiles; a broken choice stops the review | `test_follows_a_hermes_profile_as_it_changes`, `test_every_profile_shares_one_choice`, `test_a_broken_choice_never_falls_back_to_another_model` |
+| One service's key is never sent to another service, and no key is saved or printed | `test_one_service_never_gets_the_key_of_another`, `test_change_the_model_then_go_back` |
 | Reviewer stub needs `--test-mode`; stub env without the flag is ignored | `test_stub_env_without_flag_is_ignored`, `test_stub_with_flag_is_marked_stub_everywhere` |
 | Every stubbed verdict marked STUB (screen, goldfish.json, call record, report) | `test_stub_with_flag_is_marked_stub_everywhere` |
 | Report fields collapsed to one line; forged `Result: SUCCEEDED` cannot lead | `test_forged_job_cannot_lead_with_succeeded` |
@@ -87,7 +89,10 @@ is under `## Unreleased`).
 ## Accepted risks (not fixed, with revisit dates)
 
 - `DVC_GOLDFISH_BASE_URL` decides where the API key goes, so whoever can set it
-  receives the key. No revisit date set.
+  receives the key. No revisit date set. The same goes for whoever can edit the
+  saved reviewer choice or the Hermes settings it follows.
+- A build can read files in the home folder, including a Hermes `.env`. The
+  minimal build environment hides environment variables, not files.
 - Rework reroll: a retry resends a byte-identical packet, so a real-model
   FAIL could reroll into a PASS — accepted to 2026-11-16.
 - Corrupt or deleted `runs.json` erases the FAIL record — accepted to

@@ -40,7 +40,7 @@ by watching it applied the same way each time. Full pipeline with stages
 and artifacts: `plugins/disciplined-vibe-coding/SKILL.md`. Using another
 agent? See `READERS.md`.
 
-What the loop refuses is covered by `tests/dvc_behavioural.py` (186/186
+What the loop refuses is covered by `tests/dvc_behavioural.py` (194/194
 green; run it with `python tests/dvc_behavioural.py`): no building before
 done is written down, no shipping past a failed check, no claiming success
 because a command did not error, no committing secrets, no rounding a

@@ -173,6 +173,21 @@ so that pass runs after Build and is the **post-build drift review**
   Nothing is reworked in that run, so its first review FAIL ends it; the
   re-run allowance below is for interactive sessions.
 
+**Changing the reviewer model.** When the user asks to see or change which
+model reviews, run `scripts/dvc_reviewer.py` from this pack and tell them what
+it prints:
+
+- `show`: the reviewer in use.
+- `hermes --profile NAME`: use whatever model that Hermes profile uses, now and
+  after it changes. Without `--profile`, the main one.
+- `set --model MODEL`: another model on the same service; add `--provider NAME`
+  to change the service too.
+- `reset`: the built-in default.
+
+The choice is shared by every Hermes profile. Never ask for a key in chat; the
+command finds it where Hermes keeps it. Suggest a model other than the builder's:
+a model tends to miss the mistakes it makes.
+
 That gap is stated, not implied. An autonomous run has no human and no
 pre-build plan it did not write itself, so it substitutes the post-build
 drift review. Interactive sessions carry the pre-build gate because that
