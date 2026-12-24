@@ -91,6 +91,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import spec_lock  # noqa: E402  (stdlib-only sibling; hash/record logic reused)
+import dvc_cleancode  # noqa: E402  (advice on the code the build changed)
 import dvc_gates  # noqa: E402  (automatic checks for every pipeline gate)
 import dvc_goldfish  # noqa: E402  (SDDA-shaped packet + one-shot review)
 import dvc_report  # noqa: E402  (end-of-run report Brad reads afterwards)
@@ -626,6 +627,29 @@ def _stop_unless_plan_ready(args, workdir, run_record):
         dvc_gates.check_plan_shaped(workdir), "Teardown")
 
 
+def _code_snapshot(workdir):
+    """The code in the workdir now, or the exception that prevented a look."""
+    try:
+        return dvc_cleancode.snapshot(workdir)
+    except Exception as exc:
+        return exc
+
+
+def _clean_code_advice(before_build, after_build):
+    """Advice lines on what the build changed.
+
+    Advice must never change how a run ends, so any failure only becomes a
+    line in the report.
+    """
+    try:
+        for code in (before_build, after_build):
+            if isinstance(code, Exception):
+                raise code
+        return dvc_cleancode.compare(before_build, after_build)
+    except Exception as exc:
+        return [f"Not checked: the clean-code check failed ({type(exc).__name__})."]
+
+
 def _build_and_watch_spec(args, workdir, run_record):
     """Run the Build stage, noting what the builder declared meanwhile.
 
@@ -638,7 +662,10 @@ def _build_and_watch_spec(args, workdir, run_record):
     # the packet judges the locked spec, never the hollowed file.
     declarations_before_build = _declaration_keys(workdir)
     spec_at_define = _define_spec_bytes(workdir)
+    code_before_build = _code_snapshot(workdir)
     run_record["build_rc"] = cmd_build(workdir, args.build)
+    run_record["clean_code"] = _clean_code_advice(code_before_build,
+                                                  _code_snapshot(workdir))
     # The Build window delta: declarations the builder added while it
     # held the workdir. G7 fails on any of these; a declaration from
     # outside this window stays a pass.

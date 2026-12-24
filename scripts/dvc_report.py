@@ -121,6 +121,7 @@ def new_record(job_description):
         "gates": [],             # dicts: id, name, outcome PASS/FAIL, reason
         "advisories": (),        # (aid, name, why); dvc_run fills from dvc_gates
         "goldfish_state": None,  # dvc_goldfish state dict, once Teardown runs
+        "clean_code": [],        # advice lines on what the build changed
         "first_review_call": None,  # number of this run's first call record
         "build_cmd": "",
         "build_rc": None,        # None = Build never ran
@@ -418,7 +419,8 @@ def render(workdir, run_record):
              _section_spec_drift(workdir, run_record), [""],
              ["## 7. Why it stopped", "", run_record["stop"]["sentence"], ""],
              [""],
-             _section_history(run_record.get("history") or [], workdir), [""]]
+             _section_history(run_record.get("history") or [], workdir), [""],
+             _section_clean_code(run_record.get("clean_code"))]
     report_lines = []
     for part in parts:
         report_lines.extend(part)
@@ -556,6 +558,14 @@ def _section_history(entries, workdir=None):
                      f"({entry.get('rounds', '?')} rounds, rule {entry.get('rule')}, "
                      f"{entry.get('when', '?')})")
     return lines
+
+
+def _section_clean_code(advice_lines):
+    """Report section 9, or nothing when the build changed no code."""
+    if not advice_lines:
+        return []
+    return ["## 9. Clean-code advice (not a gate)", "",
+            *(_one_line(line) for line in advice_lines)]
 
 
 def append_history(workdir, entry):
