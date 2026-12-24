@@ -39,14 +39,25 @@ capabilities:
 
 - Skill content is Markdown: ten stage skills under `skills/`, a pipeline
   overlay under `plugins/disciplined-vibe-coding/`. No binaries, no
-  dependencies, no network calls, no background processes, no telemetry.
+  dependencies, no background processes, no telemetry.
+- One network call, only in the optional unattended runner
+  (`scripts/dvc_run.py`), which also runs the `--build` command it is given: a
+  model reviews the locked spec, the plan and the build's text output. As a
+  Hermes plugin, Hermes makes that call with the model it is set to use. If the
+  user sets `DVC_GOLDFISH_API_KEY` or `DVC_GOLDFISH_BASE_URL`, the runner calls
+  that service directly instead (Google's Gemini by default).
 - One root `__init__.py` (stdlib only, no imports beyond the host API)
-  registers the skills with the host plus the advisory spec-record
-  (`spec_lock.py` hash/record, no hook); no other code ships.
+  registers the skills, a model slot (`auxiliary.dvc_reviewer`) and the
+  `hermes dvc-review` command that the unattended runner uses.
+- `spec_lock.py` and `scripts/` are standard-library Python and shell that the
+  agent or user runs; nothing there runs by itself.
 - Ships one optional shell hook (`hooks/`, documented in `HOOKS.md`): a
   research-freshness nudge. Runs only if the user installs it; reads
   nothing outside its own state file.
-- No credentials, no `requires_env`, no OAuth, no secret handling of any kind.
+- No `requires_env` and no OAuth. As a Hermes plugin it needs no key and never
+  sees one. The direct call reads `DVC_GOLDFISH_API_KEY` from the environment
+  and never stores or prints it.
+- Run history is kept in `~/.dvc/history`.
 - Catalog installs pin by SHA. The repo also ships `scripts/update.sh`,
   which refreshes a checkout from a fresh tree (replacing shipped files,
   reapplying the `user/` overlay, never writing into `user/`); it runs
