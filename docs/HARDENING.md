@@ -16,7 +16,7 @@ selfcheck without a green behavioural run proves nothing.
 
 ## Behavior-to-test table (fixes A–G and N1–N8)
 
-Every row is covered by `tests/dvc_behavioural.py` (186/186 green; run it
+Every row is covered by `tests/dvc_behavioural.py` (196/196 green; run it
 with `python tests/dvc_behavioural.py`). Fix details live in
 `plugins/disciplined-vibe-coding/CHANGELOG.md` (fixes A–G, SHAs
 b6668c8/75c31a0/adf1718/64841c0/2a6694c/e1146dd/74b6ca9; the N1–N8 round
@@ -42,6 +42,7 @@ is under `## Unreleased`).
 | Minimal build env: reviewer key unreachable from builds | `test_build_env_hides_reviewer_key` |
 | Proxy settings, SSL_CERT_FILE, SSL_CERT_DIR and SSLKEYLOGFILE cannot reroute or expose the reviewer call | `test_hostile_proxy_and_certificate_never_see_the_key`, `test_certificate_trusted_only_by_the_environment_is_rejected`, `test_session_keys_are_not_logged` |
 | Reviewer call trusts the system's certificates (Python's own list only if there are none), checks the host name, needs TLS 1.2 or later, and stops if nothing can be checked | `test_trusted_certificate_for_another_name_is_refused`, `test_system_files_come_before_the_one_python_ships`, `test_context_is_strict_even_where_python_is_not`, `test_system_trusted_certificate_works_and_skips_the_proxy`, `test_windows_store_limits_are_respected`, `test_tls_older_than_1_2_is_refused`, `test_no_system_certificates_stops_before_connecting` |
+| As a Hermes plugin: Hermes picks the model and holds the key; the reviewer gets only the brief and the packet, no tools; no reply, two replies or an error never pass; a `hermes` program in the work folder is never run; one that hangs is stopped | `test_hermes_picks_and_calls_the_model`, `test_the_reviewer_sees_only_the_brief_and_the_packet`, `test_no_reply_from_hermes_never_passes`, `test_a_hermes_left_in_the_project_is_never_run`, `test_a_hermes_from_the_work_folder_is_skipped`, `test_a_hermes_that_hangs_is_stopped` |
 | Clean-code advice reports new or changed Python only, says "not checked" for the rest, and cannot change a gate or exit code even when it breaks | `test_old_code_is_never_reported`, `test_other_languages_are_named_as_not_checked`, `test_findings_are_in_the_report_and_change_nothing_else`, `test_a_broken_checker_cannot_change_the_run` |
 | Reviewer stub needs `--test-mode`; stub env without the flag is ignored | `test_stub_env_without_flag_is_ignored`, `test_stub_with_flag_is_marked_stub_everywhere` |
 | Every stubbed verdict marked STUB (screen, goldfish.json, call record, report) | `test_stub_with_flag_is_marked_stub_everywhere` |
@@ -88,6 +89,14 @@ is under `## Unreleased`).
 
 - `DVC_GOLDFISH_BASE_URL` decides where the API key goes, so whoever can set it
   receives the key. No revisit date set.
+- Reviews through Hermes use Hermes's own connection, so the proxy and
+  certificate rows above cover only the direct call. No revisit date set.
+- If the chosen model fails, for instance on a rate limit, Hermes may answer
+  with the profile's main model, often the one that built, even with no fallback
+  configured. The run prints and records the model that answered. No revisit
+  date set.
+- When a model sends only its reasoning, Hermes hands that over as the reply. It
+  passes only if it is nothing but the verdict line. No revisit date set.
 - Rework reroll: a retry resends a byte-identical packet, so a real-model
   FAIL could reroll into a PASS — accepted to 2026-11-16.
 - Corrupt or deleted `runs.json` erases the FAIL record — accepted to

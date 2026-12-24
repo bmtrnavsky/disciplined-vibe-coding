@@ -15,6 +15,10 @@ has its own bar (three named builds with no bypass).
 
 What may need a change from you:
 
+- **Hermes users:** unattended reviews now go through Hermes, which picks the
+  model and makes the call. DVC needs no key any more. Until you choose a
+  reviewer, that is the profile's own model. `DVC_GOLDFISH_MODEL` on its own is
+  refused there. A key or address you set in `DVC_GOLDFISH_*` still wins.
 - **A local or private reviewer address:** `DVC_GOLDFISH_BASE_URL` must be
   `https://` and must not be this computer or a private network. A local model
   server or an internal gateway no longer works for unattended reviews.
@@ -31,9 +35,12 @@ What may need a change from you:
 - **Scripts that call `spec_lock.py lock` or `dvc_goldfish.py packet`:** a
   missing spec now exits 2, not 1.
 
-Covered by `tests/dvc_behavioural.py` (186/186); `scripts/selfcheck.sh` passes
+Covered by `tests/dvc_behavioural.py` (196/196); `scripts/selfcheck.sh` passes
 56/56 but is lint only and proves nothing on its own.
 
+- Added: a reviewer model slot in Hermes, `auxiliary.dvc_reviewer`. Any model
+  the profile can use can review, and the key stays in Hermes. The call record
+  names the model that answered.
 - Added: clean-code rules in `references/clean-code.md`, used when building
   and when reviewing.
 - Added: `scripts/dvc_cleancode.py`, advice on new or changed Python functions

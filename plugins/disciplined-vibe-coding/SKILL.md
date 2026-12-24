@@ -178,6 +178,19 @@ pre-build plan it did not write itself, so it substitutes the post-build
 drift review. Interactive sessions carry the pre-build gate because that
 is where a plan worth reviewing exists.
 
+**Which model reviews (Hermes).** Hermes makes the unattended review call, so any
+model this profile can use will do and DVC needs no key. Never ask for one. With
+nothing set, the profile's own model reviews. When the user asks to change it:
+
+- `hermes config set --force auxiliary.dvc_reviewer.provider PROVIDER`
+- `hermes config set --force auxiliary.dvc_reviewer.model MODEL`
+
+`--force` only skips a notice that Hermes does not know the setting. Suggest a
+model other than the builder's: a model tends to miss the mistakes it makes. To
+see which one answered, read `goldfish reviewer model:` in the run's output. If
+it is not the chosen one, that one failed and Hermes used the profile's main
+model: tell the user.
+
 Run the teardown with goldfish eyes: spec plus linked sources only,
 earlier conversation ignored. The reviewer opens only the spec plus
 its linked sources: no chat memory, no hallway context, no "you know
