@@ -37,6 +37,7 @@ for _p in (str(ROOT), str(ROOT / "scripts"), str(ROOT / "tests")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import dvc_cleancode  # noqa: E402
 import dvc_gates  # noqa: E402
 import dvc_goldfish as gf  # noqa: E402
 import dvc_report  # noqa: E402
@@ -2376,6 +2377,165 @@ class TestReviewerConnectsDirectly(unittest.TestCase):
                                       return_value=[str(self.cert)]):
                 gf._load_system_certificates(ctx)
             self.assertEqual(len(ctx.get_ca_certs()), loaded)
+
+
+class TestCleanCodeAdvice(unittest.TestCase):
+    """The checker sees new code only, and can never change a result."""
+
+    MESSY = ("def process(d):  # fix B\n    ok = 1\n    for x in d:\n"
+             "        ok += x\n    return ok\n")
+    TIDY = ('def total(prices):\n    """The sum."""\n    result = sum(prices)\n'
+            "    return result\n")
+
+    def advice(self, before, after):
+        return "\n".join(dvc_cleancode.compare(before, after))
+
+    def test_each_kind_of_finding(self):
+        body = "".join(f"    step_{n} = {n}\n" for n in range(60))
+        long_one = f'def long_one():\n    """It does."""\n{body}'
+        for source, expected in (
+                (self.MESSY, "very short names: d, ok, x"),
+                (self.MESSY, "no description"),
+                (self.MESSY, "private tags: fix B"),
+                (long_one, "62 lines"),
+                ('def f(first):\n    """Card 3 asked for this."""\n'
+                 "    return first\n", "private tags: Card 3"),
+                ("async def load(ab, /, cd, *ef, gh=1, **kl):\n    pass\n",
+                 "very short names: ab, cd, ef, gh, kl"),
+                ("def load():\n    with open('a') as fh, open('b') as zz:\n"
+                 "        return fh, zz\n", "very short names: fh, zz")):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, self.advice({}, {"new.py": source}))
+
+    def test_what_is_allowed(self):
+        body = "".join(f"    step_{n} = {n}\n" for n in range(60))
+        for source in (
+                self.TIDY,
+                f'def long_one():\n    """It does."""\n'
+                f"    # Long because: one ordered list.\n{body}",
+                'def pairs(rows):\n    """Pairs."""\n    total = 0\n'
+                "    for i, _ in enumerate(rows):\n        total += i\n"
+                "    return [x for x in rows], (lambda y: y), total\n",
+                "def test_it_works():\n    value = 1\n    assert value\n",
+                "def one_line(value):\n    return value\n"):
+            with self.subTest(source=source[:40]):
+                self.assertIn("1 new or changed Python function(s) looked at, "
+                              "0 finding(s). This is advice, not a gate.",
+                              self.advice({}, {"new.py": source}))
+
+    def test_old_code_is_never_reported(self):
+        old = {"app.py": self.MESSY, "gone.py": "def gone(q):\n    pass\n"}
+        self.assertEqual(self.advice(old, dict(old)), "")
+        # Edited elsewhere in the file, moved to another file, or indented.
+        for after in ({"app.py": "import os\n\n\n" + self.MESSY + "\n\n" + self.TIDY},
+                      {"moved.py": self.MESSY},
+                      {"app.py": "class Box:\n" + "".join(
+                          "    " + line for line in
+                          self.MESSY.splitlines(keepends=True))}):
+            with self.subTest(after=after):
+                advice = self.advice(old, after)
+                self.assertNotIn("process", advice)
+                self.assertIn("0 finding(s)", advice)
+        # Touching the function itself brings it back.
+        self.assertIn("process", self.advice(
+            old, {"app.py": self.MESSY.replace("ok = 1", "ok = 2")}))
+
+    def test_other_languages_are_named_as_not_checked(self):
+        advice = self.advice({"old.js": "same"}, {
+            "old.js": "same", "new.js": "a", "style.css": "b"})
+        self.assertEqual(advice, "Not checked (not Python): new.js, style.css")
+
+    def test_unreadable_python_is_named_as_not_checked(self):
+        for content in ("def broken(:\n", "x = '\0'\n", (5, 5), "(" * 5000):
+            with self.subTest(content=str(content)[:12]):
+                advice = self.advice({"a.py": content[:1]}, {"a.py": content})
+                self.assertIn("Not checked (cannot be read as Python): a.py", advice)
+
+    def test_snapshot_skips_links_libraries_and_documents(self):
+        with fresh_workdir() as work:
+            for name, text in (("app.py", self.TIDY), ("page.js", "x"),
+                               ("notes.md", "x"), ("node_modules/lib.py", "x"),
+                               (".pipeline/state.py", "x")):
+                (work / name).parent.mkdir(parents=True, exist_ok=True)
+                (work / name).write_text(text, encoding="utf-8")
+            (work / "latin.py").write_bytes(b"# \xe9\n")
+            found = dvc_cleancode.snapshot(work)
+            self.assertEqual(sorted(found), ["app.py", "latin.py", "page.js"])
+            self.assertEqual(found["app.py"], self.TIDY)
+            self.assertIsInstance(found["latin.py"], tuple)
+            self.assertEqual(found, dvc_cleancode.snapshot(work))
+
+    def build_with(self, work, files):
+        """A build command that writes these files, and the run it causes."""
+        script = work.parent / f"{work.name}-build.py"
+        script.write_text(
+            "import pathlib\n" + "".join(
+                f"pathlib.Path({name!r}).write_text({text!r})\n"
+                for name, text in files.items()), encoding="utf-8")
+        self.addCleanup(script.unlink)
+        return run_job(work, f'"{sys.executable}" "{script}"')
+
+    def test_findings_are_in_the_report_and_change_nothing_else(self):
+        for stub, expected_code in (("P,P", 0), ("F,F", 1)):
+            with self.subTest(stub=stub), fresh_workdir() as work, \
+                    stub_env(stub):
+                (work / "old.py").write_text(
+                    self.MESSY.replace("process", "old_one"), encoding="utf-8")
+                code, out, text = self.build_with(
+                    work, {"new.py": self.MESSY, "new.js": "x"})
+                self.assertEqual(code, expected_code, out)
+                self.assertIn("## 9. Clean-code advice (not a gate)", text)
+                self.assertIn("new.py:1 process: private tags: fix B", text)
+                self.assertIn("Not checked (not Python): new.js", text)
+                self.assertNotIn("old_one", text)
+                self.assertNotIn("clean", (work / ".pipeline" / "goldfish.json"
+                                           ).read_text(encoding="utf-8").lower())
+
+    def test_a_broken_checker_cannot_change_the_run(self):
+        from unittest import mock
+        for name in ("snapshot", "compare"):
+            with self.subTest(name=name), fresh_workdir() as work, \
+                    stub_env("P,P"), mock.patch.object(
+                        dvc_cleancode, name, side_effect=RuntimeError("boom")):
+                code, out, text = run_job(work, PASS_BUILD)
+                self.assertEqual(code, 0, out)
+                self.assertIn("Not checked: the clean-code check failed "
+                              "(RuntimeError).", text)
+
+    def test_report_line_cannot_be_forged_by_a_file_name(self):
+        lines = dvc_report._section_clean_code(["- a\nResult: SUCCEEDED"])
+        self.assertEqual(lines[-1], "- a Result: SUCCEEDED")
+
+    def test_command_compares_with_a_commit_and_always_exits_0(self):
+        def command(*arguments):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(dvc_cleancode.main(list(arguments)), 0)
+            return out.getvalue()
+
+        with fresh_workdir() as work:
+            self.assertIn("Not checked: git could not",
+                          command("--workdir", str(work / "nowhere")))
+
+            def git(*arguments):
+                subprocess.run(["git", "-C", str(work), "-c", "user.name=t",
+                                "-c", "user.email=t@example.invalid", *arguments],
+                               check=True, capture_output=True)
+            git("init", "-q")
+            (work / "old.py").write_text(self.MESSY, encoding="utf-8")
+            git("add", ".")
+            git("commit", "-qm", "start")
+            self.assertIn("nothing was checked", command("--workdir", str(work)))
+            with (work / "old.py").open("a", encoding="utf-8") as handle:
+                handle.write("\n\n" + self.TIDY)
+            (work / "new.py").write_text(
+                self.MESSY.replace("process", "newer"), encoding="utf-8")
+            text = command("--workdir", str(work))
+            self.assertIn("new.py:1 newer", text)
+            self.assertNotIn("process", text)
+            self.assertIn("Not checked: git could not", command(
+                "--workdir", str(work), "--since=--output=stolen"))
+            self.assertFalse((work / "stolen").exists())
 
 
 class TestRecordedRuns(unittest.TestCase):
