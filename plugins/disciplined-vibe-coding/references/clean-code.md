@@ -6,16 +6,19 @@ only copy. Other files point here.
 1. **A name says what it holds.** If you cannot tell from that line alone,
    rename it. `rows` says little; `unpaid_invoices` says it. A yes/no value
    reads like a statement: `spec_is_locked`, not `ok`. One thing has one name
-   everywhere.
+   everywhere, function names and fixed numbers included. Saved field names,
+   flags and other names outsiders rely on stay; explain them once instead.
 2. **A function over 60 lines is split, or says why not.** Split it into steps
    whose names tell the story. If one long read is clearer, put
    `# Long because: <reason>` inside it.
 3. **Comments give the reason.** Say why, not what the next line does. No
-   private tags such as "fix B": the next reader does not have your list.
+   private tags such as "fix B": the next reader does not have your list. If
+   odd behavior is kept on purpose, say so where it happens.
 4. **Fixes and cleanup never share a commit.** A reviewer has to see which
-   change alters behavior.
+   change alters behavior. If cleanup turns up a bug, leave it and report it.
 5. **Before removing or renaming something, search for everything that uses
-   it,** including tests, scripts and docs.
+   it,** including tests, scripts and docs. If you cannot search, or cannot
+   tell what a value means, keep the name and say so.
 6. **When a bug is fixed, check sibling projects for the same bug** and report
    what you find. Report it; do not fix it there without being asked.
 7. **A test must be able to fail.** Show it failing before the fix. Treat an
