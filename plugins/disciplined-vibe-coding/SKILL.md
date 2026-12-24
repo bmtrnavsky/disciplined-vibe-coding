@@ -188,8 +188,9 @@ nothing set, the profile's own model reviews. When the user asks to change it:
 `--force` only skips a notice that Hermes does not know the setting. Suggest a
 model other than the builder's: a model tends to miss the mistakes it makes. To
 see which one answered, read `goldfish reviewer model:` in the run's output. If
-it is not the chosen one, that one failed and Hermes used the profile's main
-model: tell the user.
+it is another model, the chosen one may have failed and a fallback or the
+profile's main model answered: tell the user its name. A date added to the
+chosen name is the same model.
 
 Run the teardown with goldfish eyes: spec plus linked sources only,
 earlier conversation ignored. The reviewer opens only the spec plus

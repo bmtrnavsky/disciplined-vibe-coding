@@ -35,7 +35,7 @@ What may need a change from you:
 - **Scripts that call `spec_lock.py lock` or `dvc_goldfish.py packet`:** a
   missing spec now exits 2, not 1.
 
-Covered by `tests/dvc_behavioural.py` (196/196); `scripts/selfcheck.sh` passes
+Covered by `tests/dvc_behavioural.py` (198/198); `scripts/selfcheck.sh` passes
 56/56 but is lint only and proves nothing on its own.
 
 - Added: a reviewer model slot in Hermes, `auxiliary.dvc_reviewer`. Any model
