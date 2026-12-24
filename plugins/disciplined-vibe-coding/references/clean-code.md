@@ -57,7 +57,10 @@ puts the findings in the run report.
 - **It is advice.** It never changes a gate result or an exit code.
 - **It cannot tell whether a name is clear.** The reviewer does that by
   reading. No findings is not a pass.
-- **It says "not checked" for other languages.** Apply the rules by hand there.
+- **It says "not checked" for other languages,** and for Python it cannot read
+  or that is too much to look at. Apply the rules by hand there. Code outside
+  functions, libraries (`venv`, `node_modules`) and plain documents or data are
+  not looked at.
 - **It allows** `i`, `j`, `k` as loop counters, `_`, `id`, `ip`, and any short
   name inside a one-line comprehension or lambda. Tests, nested functions,
   `__special__` methods and functions with one statement need no description.
