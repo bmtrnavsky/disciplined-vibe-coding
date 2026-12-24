@@ -76,12 +76,14 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 import dvc_report  # noqa: E402
+import dvc_reviewer  # noqa: E402
 from dvc_report import _short_hash  # noqa: E402
 
 ROUNDS = ("consequence", "alternatives")
@@ -107,6 +109,13 @@ KEY_ENV = "DVC_GOLDFISH_API_KEY"
 BASE_ENV = "DVC_GOLDFISH_BASE_URL"
 MODEL_ENV = "DVC_GOLDFISH_MODEL"
 CAP_ENV = "DVC_GOLDFISH_MAX_TOKENS"
+
+# Some services refuse a caller that does not name itself, or want one id for
+# the calls that belong together. The id is random and means nothing else.
+CLIENT_NAME = "disciplined-vibe-coding"
+SESSION_ID = uuid.uuid4().hex
+SESSION_HEADERS = {"opencode.ai": "x-opencode-session",
+                   "api.commandcode.ai": "CommandCode-Session-Id"}
 STUB_ENV = "DVC_GOLDFISH_STUB"
 # The stub transport fakes a passing provider. It exists for tests only,
 # and is honored exclusively under an explicit test flag:
@@ -254,10 +263,33 @@ def _validate_base_url(base_url: str, test_mode: bool = False,
     return base_url
 
 
-def _config(test_mode: bool = False):
-    """Provider settings from the environment.
+def reviewer_in_use():
+    """The model, address and key place the next review will use.
 
-    Refuses (DvcReviewError) a bad token cap or base URL.
+    Environment variables win over the saved choice. An address or key from
+    the environment replaces the whole choice, so that one service's key can
+    never go to another service. Refuses (DvcReviewError) an unusable choice.
+    """
+    from_environment = os.environ.get(BASE_ENV) or os.environ.get(KEY_ENV)
+    try:
+        saved = None if from_environment else dvc_reviewer.load()
+    except dvc_reviewer.ReviewerSettingsError as exc:
+        raise DvcReviewError(f"reviewer choice: {exc}") from None
+    choice = saved or {"base_url": os.environ.get(BASE_ENV, "") or DEFAULT_BASE_URL,
+                       "model": DEFAULT_MODEL, "key_env": KEY_ENV, "key_file": None}
+    choice["source"] = (f"{dvc_reviewer.settings_path()}" if saved else
+                        "environment variables" if from_environment else
+                        "the built-in default")
+    if os.environ.get(MODEL_ENV):
+        choice["model"] = os.environ[MODEL_ENV]
+        choice["source"] += f", with the model from {MODEL_ENV}"
+    return choice
+
+
+def _config(test_mode: bool = False):
+    """Provider settings: the reviewer in use plus the token cap.
+
+    Refuses (DvcReviewError) a bad token cap, reviewer choice or base URL.
     """
     cap_raw = os.environ.get(CAP_ENV, "")
     try:
@@ -268,13 +300,13 @@ def _config(test_mode: bool = False):
     if cap <= 0:
         raise DvcReviewError(
             f"{CAP_ENV} must be a positive integer, got {cap_raw!r}")
-    base_url = _validate_base_url(
-        os.environ.get(BASE_ENV, "") or DEFAULT_BASE_URL,
-        test_mode=test_mode, should_resolve_dns=False)
+    choice = reviewer_in_use()
     return {
-        "base_url": base_url,
-        "model": os.environ.get(MODEL_ENV, "") or DEFAULT_MODEL,
-        "key_env": KEY_ENV,
+        "base_url": _validate_base_url(choice["base_url"], test_mode=test_mode,
+                                       should_resolve_dns=False),
+        "model": choice["model"],
+        "key_env": choice["key_env"],
+        "key_file": choice["key_file"],
         "max_tokens": cap,
     }
 
@@ -628,19 +660,24 @@ def _provider_call(cfg: dict, model: str, system: str,
     """
     # Long because: every way out that could leak the key stays beside the call.
     _validate_base_url(cfg["base_url"], test_mode=test_mode, should_resolve_dns=True)
-    key = os.environ.get(cfg["key_env"], "")
+    key = dvc_reviewer.read_key(cfg["key_env"], cfg.get("key_file"))
     if not key:
+        place = f" in {cfg['key_file']}" if cfg.get("key_file") else ""
         raise DvcReviewError(
-            f"no provider key reachable ({cfg['key_env']} is unset); "
+            f"no provider key reachable ({cfg['key_env']} is unset{place}); "
             f"goldfish rounds cannot run — failing closed")
     payload = json.dumps({"model": model,
                           "messages": [{"role": "system", "content": system},
                                        {"role": "user", "content": user}],
                           "temperature": 0}).encode()
+    headers = {"Content-Type": "application/json", "User-Agent": CLIENT_NAME,
+               "Authorization": f"Bearer {key}"}
+    host = urllib.parse.urlparse(cfg["base_url"]).hostname
+    if host in SESSION_HEADERS:
+        headers[SESSION_HEADERS[host]] = SESSION_ID
     req = urllib.request.Request(
         cfg["base_url"].rstrip("/") + "/chat/completions", data=payload,
-        headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {key}"})
+        headers=headers)
     ctx = _direct_tls_context()
     try:
         with _provider_opener(ctx).open(req, timeout=120) as resp:
