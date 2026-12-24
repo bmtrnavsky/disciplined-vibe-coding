@@ -53,15 +53,24 @@ def _is_inside(path, folder):
         (Path(folder).resolve(), Path(path).resolve())))
 
 
+def _safe_path_folders(workdir):
+    """The PATH folders outside the work folder.
+
+    A build could leave a fake program in one inside it, such as an active
+    .venv/bin. Hermes gets this list too, because it runs git and others.
+    """
+    return [entry for entry in os.environ.get("PATH", "").split(os.pathsep)
+            if os.path.isabs(entry) and not _is_inside(entry, workdir)]
+
+
 def _find_hermes(profile, workdir):
     """Full path of the hermes program.
 
     Looks in the Hermes folder first, then PATH. Never uses one inside the
-    work folder, such as an active .venv/bin: a build could leave a fake there.
+    work folder.
     """
     folders = [_main_folder(profile) / "bin"]
-    folders += [Path(entry) for entry in
-                os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(entry)]
+    folders += [Path(entry) for entry in _safe_path_folders(workdir)]
     names = ("hermes.exe", "hermes.cmd") if sys.platform == "win32" else ("hermes",)
     for folder in folders:
         for name in names:
@@ -74,29 +83,32 @@ def _find_hermes(profile, workdir):
 
 
 def _run_hermes(profile, workdir, request):
-    """Run ``hermes dvc-review`` for one profile; return what it printed."""
+    """Run ``hermes dvc-review``. Returns (what it printed, exit code)."""
     program = _find_hermes(profile, workdir)
     main_folder = _main_folder(profile)
     # Named even for the main folder: `hermes profile use` changes the default.
     name = "default" if profile == main_folder else profile.name
     # An empty folder, so that nothing in the project can change how it starts.
-    # The reply goes to a file: on Windows, a leftover child process could hold a
-    # pipe open, and the time limit would never end the wait.
+    # Files, not pipes: on Windows, a program that never reads its input, or a
+    # leftover child holding its output, could outlast the time limit.
     with tempfile.TemporaryDirectory(
             prefix="dvc-review-", ignore_cleanup_errors=True) as empty_folder, \
-            tempfile.TemporaryFile() as printed:
+            tempfile.TemporaryFile() as asked, tempfile.TemporaryFile() as printed:
+        asked.write(json.dumps(request).encode())
+        asked.seek(0)
         try:
-            subprocess.run(
+            done = subprocess.run(
                 [program, "-p", name, "dvc-review"],
-                input=json.dumps(request).encode(), cwd=empty_folder,
-                env={**os.environ, "HERMES_HOME": str(main_folder)},
+                stdin=asked, cwd=empty_folder,
+                env={**os.environ, "HERMES_HOME": str(main_folder),
+                     "PATH": os.pathsep.join(_safe_path_folders(workdir))},
                 stdout=printed, stderr=subprocess.DEVNULL,
                 timeout=TIMEOUT_SECONDS)
         except (OSError, subprocess.SubprocessError) as exc:
             raise HermesReviewError(
                 f"hermes dvc-review did not finish ({type(exc).__name__})") from None
         printed.seek(0)
-        return printed.read().decode("utf-8", errors="replace")
+        return printed.read().decode("utf-8", errors="replace"), done.returncode
 
 
 def ask(profile, workdir, system, user):
@@ -104,7 +116,7 @@ def ask(profile, workdir, system, user):
 
     Raises HermesReviewError when Hermes cannot be run or gives no reply.
     """
-    printed = _run_hermes(profile, workdir, {"system": system, "user": user})
+    printed, exit_code = _run_hermes(profile, workdir, {"system": system, "user": user})
     replies = [line[len(REPLY_MARK):] for line in printed.splitlines()
                if line.startswith(REPLY_MARK)]
     if len(replies) != 1:
@@ -117,6 +129,9 @@ def ask(profile, workdir, system, user):
             raise HermesReviewError(
                 f"the model call failed ({reply['error']}); check "
                 "auxiliary.dvc_reviewer in the Hermes settings, and `hermes logs`")
+        if exit_code != 0:
+            raise HermesReviewError(
+                f"hermes dvc-review ended with exit code {exit_code}")
         return (str(reply["text"] or ""), str(reply["model"]),
                 int(reply["tokens_in"] or 0), int(reply["tokens_out"] or 0))
     except (ValueError, KeyError, TypeError) as exc:
