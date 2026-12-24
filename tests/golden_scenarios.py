@@ -110,196 +110,196 @@ class Session:
 
 # ---------- the autonomous run ----------
 
-def run_success(s):
-    s.run()
+def run_success(session):
+    session.run()
 
 
-def run_not_built(s):
-    s.run(build="")
+def run_not_built(session):
+    session.run(build="")
 
 
-def run_build_fails_then_refused_then_fresh(s):
-    s.run(build="exit 3")
-    s.run()
-    s.run(extra=["--fresh"])
+def run_build_fails_then_refused_then_fresh(session):
+    session.run(build="exit 3")
+    session.run()
+    session.run(extra=["--fresh"])
 
 
-def run_build_timeout(s):
+def run_build_timeout(session):
     os.environ["DVC_BUILD_TIMEOUT"] = "1"
-    s.run(build=f'{PY} -c "import time; time.sleep(20)"')
+    session.run(build=f'{PY} -c "import time; time.sleep(20)"')
 
 
-def run_both_rounds_fail(s):
+def run_both_rounds_fail(session):
     os.environ["DVC_GOLDFISH_STUB"] = "F,F"
-    s.run()
+    session.run()
 
 
-def run_first_round_fails(s):
+def run_first_round_fails(session):
     os.environ["DVC_GOLDFISH_STUB"] = "F,P;P,F;F,P"
-    s.run()
+    session.run()
 
 
-def run_fail_is_not_asked_again(s):
+def run_fail_is_not_asked_again(session):
     os.environ["DVC_GOLDFISH_STUB"] = "F,P;P,P"
-    s.run()
+    session.run()
 
 
-def _reworking_loop(s, stub):
+def _reworking_loop(session, stub):
     """The review loop for a caller that changes the files between passes."""
     os.environ["DVC_GOLDFISH_STUB"] = stub
-    s.put(".pipeline/to-spec.md", "# To-spec\n\nJob: add a retry\n\nrung: micro-spec\n")
-    s.put(".pipeline/plans/01.md", "# Plan (micro)\n\n- a step\n")
-    s.put("out.txt", "built\n")
+    session.put(".pipeline/to-spec.md", "# To-spec\n\nJob: add a retry\n\nrung: micro-spec\n")
+    session.put(".pipeline/plans/01.md", "# Plan (micro)\n\n- a step\n")
+    session.put("out.txt", "built\n")
 
     def rework(round_name, objections):
-        text = (s.work / "out.txt").read_bytes().decode()
-        s.put("out.txt", text + f"answered {round_name}\n")
+        text = (session.work / "out.txt").read_bytes().decode()
+        session.put("out.txt", text + f"answered {round_name}\n")
         return f"reworked out.txt for {round_name}"
 
     def loop_then_report():
-        state = dvc_goldfish.run_loop(s.work, rework, "rework-probe",
+        state = dvc_goldfish.run_loop(session.work, rework, "rework-probe",
                                       test_mode=True)
         print("\n".join(dvc_report._section_responses(state)
                         + dvc_report._section_rounds(state)))
 
-    s.call(f"run_loop with rework, {stub}", loop_then_report)
+    session.call(f"run_loop with rework, {stub}", loop_then_report)
 
 
-def loop_same_round_stop(s):
-    _reworking_loop(s, "F,F")
+def loop_same_round_stop(session):
+    _reworking_loop(session, "F,F")
 
 
-def loop_total_cap_stop(s):
-    _reworking_loop(s, "F,P;P,F;F,P")
+def loop_total_cap_stop(session):
+    _reworking_loop(session, "F,P;P,F;F,P")
 
 
-def loop_objection_answered(s):
-    _reworking_loop(s, "F,P;P,P")
+def loop_objection_answered(session):
+    _reworking_loop(session, "F,P;P,P")
 
 
-def run_review_error(s):
+def run_review_error(session):
     with mock.patch.object(dvc_goldfish, "do_review_run",
                            side_effect=dvc_goldfish.DvcReviewError("no provider")):
-        s.run()
+        session.run()
 
 
-def run_undeclared_drift(s):
-    s.run(build=f"{PY} -c \"open('.pipeline/to-spec.md','ab').write(b'x')\"")
+def run_undeclared_drift(session):
+    session.run(build=f"{PY} -c \"open('.pipeline/to-spec.md','ab').write(b'x')\"")
 
 
-def run_self_declared_drift(s):
+def run_self_declared_drift(session):
     build = (f"{PY} -c \"open('.pipeline/to-spec.md','ab').write(b'x')\" && "
              f"{PY} \"{ROOT / 'spec_lock.py'}\" --workdir . declare "
              "--by builder --why convenient")
-    s.run(build=build)
+    session.run(build=build)
 
 
-def run_crash(s):
+def run_crash(session):
     with mock.patch.object(dvc_gates, "check_spec_locked",
                            side_effect=RuntimeError("boom")):
-        s.run()
+        session.run()
 
 
-def run_grill_parked(s):
-    s.put(".pipeline/grill/add-a-retry-round-1.md", "status: open\n")
-    s.put(".pipeline/grill/add-a-retry-round-2.md", "status: open\nstatus: answered\n")
-    s.run(extra=["--overwrite-grilled-spec"])
+def run_grill_parked(session):
+    session.put(".pipeline/grill/add-a-retry-round-1.md", "status: open\n")
+    session.put(".pipeline/grill/add-a-retry-round-2.md", "status: open\nstatus: answered\n")
+    session.run(extra=["--overwrite-grilled-spec"])
 
 
-def run_grill_answered_without_spec(s):
-    s.put(".pipeline/grill/add-a-retry-round-1.md", "status: answered\n")
-    s.put(".pipeline/grill/other-job-round-1.md", "status: open\n")
-    s.run()
+def run_grill_answered_without_spec(session):
+    session.put(".pipeline/grill/add-a-retry-round-1.md", "status: answered\n")
+    session.put(".pipeline/grill/other-job-round-1.md", "status: open\n")
+    session.run()
 
 
-def run_other_jobs_rounds_ignored(s):
-    s.put(".pipeline/grill/other-job-round-1.md", "status: open\n")
-    s.run()
+def run_other_jobs_rounds_ignored(session):
+    session.put(".pipeline/grill/other-job-round-1.md", "status: open\n")
+    session.run()
 
 
-def _grilled(s, body):
-    s.put(".pipeline/to-spec.md",
+def _grilled(session, body):
+    session.put(".pipeline/to-spec.md",
           f"# To-spec\ngrilled-by: grill-with-docs\n\n{body}")
 
 
-def run_grilled_out_of_scope(s):
-    _grilled(s, "Job: add a retry\n\nrung: full-spec\n")
-    s.run()
+def run_grilled_out_of_scope(session):
+    _grilled(session, "Job: add a retry\n\nrung: full-spec\n")
+    session.run()
 
 
-def run_grilled_fails_g1(s):
-    _grilled(s, "rung: micro-spec\n")
-    s.run()
+def run_grilled_fails_g1(session):
+    _grilled(session, "rung: micro-spec\n")
+    session.run()
 
 
-def run_grilled_fails_g2(s):
-    _grilled(s, "Job: add a retry\n\nrung: probe\n")
-    s.run()
+def run_grilled_fails_g2(session):
+    _grilled(session, "Job: add a retry\n\nrung: probe\n")
+    session.run()
 
 
-def run_fails_g3(s):
+def run_fails_g3(session):
     with mock.patch.object(dvc_gates, "check_plan_shaped",
                            return_value=(False, "no plan shape")):
-        s.run()
+        session.run()
 
 
-def run_overwrite_grilled(s):
-    _grilled(s, "Job: something else\n")
-    s.run(extra=["--overwrite-grilled-spec"])
+def run_overwrite_grilled(session):
+    _grilled(session, "Job: something else\n")
+    session.run(extra=["--overwrite-grilled-spec"])
 
 
-def run_tampered_history(s):
-    s.run()
-    for path in (s.root / "history").glob("*.json"):
+def run_tampered_history(session):
+    session.run()
+    for path in (session.root / "history").glob("*.json"):
         path.write_text("not json", encoding="utf-8")
-    s.run()
+    session.run()
 
 
 # ---------- the other commands ----------
 
-def cli_spec_lock(s):
-    w = str(s.work)
-    base = ["--workdir", w]
-    s.call("check, no lock", spec_lock.main, base + ["check"])
-    s.call("declare, no lock", spec_lock.main,
+def cli_spec_lock(session):
+    workdir = str(session.work)
+    base = ["--workdir", workdir]
+    session.call("check, no lock", spec_lock.main, base + ["check"])
+    session.call("declare, no lock", spec_lock.main,
            base + ["declare", "--by", "Brad", "--why", "w"])
-    s.call("lock, no spec", spec_lock.main, base + ["lock"])
-    s.put(".pipeline/to-spec.md", "one\n")
-    s.call("lock outside", spec_lock.main, base + ["lock", "--spec", "../x"])
-    s.call("lock", spec_lock.main, base + ["lock"])
-    s.call("check clean", spec_lock.main, base + ["check"])
-    s.put(".pipeline/to-spec.md", "two\n")
-    s.call("check drift", spec_lock.main, base + ["check"])
-    s.call("check outside", spec_lock.main, base + ["check", "--spec", "../x"])
-    s.call("declare outside", spec_lock.main,
+    session.call("lock, no spec", spec_lock.main, base + ["lock"])
+    session.put(".pipeline/to-spec.md", "one\n")
+    session.call("lock outside", spec_lock.main, base + ["lock", "--spec", "../x"])
+    session.call("lock", spec_lock.main, base + ["lock"])
+    session.call("check clean", spec_lock.main, base + ["check"])
+    session.put(".pipeline/to-spec.md", "two\n")
+    session.call("check drift", spec_lock.main, base + ["check"])
+    session.call("check outside", spec_lock.main, base + ["check", "--spec", "../x"])
+    session.call("declare outside", spec_lock.main,
            base + ["declare", "--spec", "../x", "--by", "B", "--why", "w"])
-    s.call("declare", spec_lock.main,
+    session.call("declare", spec_lock.main,
            base + ["declare", "--by", "Brad", "--why", "scope grew"])
-    s.call("check again", spec_lock.main, base + ["check"])
-    s.put(".pipeline/spec.lock", "{}")
-    s.call("check broken lock", spec_lock.main, base + ["check"])
+    session.call("check again", spec_lock.main, base + ["check"])
+    session.put(".pipeline/spec.lock", "{}")
+    session.call("check broken lock", spec_lock.main, base + ["check"])
 
 
-def cli_stage(s):
-    w = str(s.work)
+def cli_stage(session):
+    workdir = str(session.work)
 
     def stage(label, *argv):
-        s.call(label, dvc_stage.main, ["--workdir", w, *argv])
+        session.call(label, dvc_stage.main, ["--workdir", workdir, *argv])
 
     def log(name, gate, result, *more):
         stage(f"log {name} {result}", "log", "--stage", name, "--gate", gate,
               "--result", result, *more)
 
     stage("check, no log", "check")
-    s.put(dvc_stage.LOG_REL, "\n")
+    session.put(dvc_stage.LOG_REL, "\n")
     stage("check, empty log", "check")
-    s.put(dvc_stage.LOG_REL, "not json\n")
+    session.put(dvc_stage.LOG_REL, "not json\n")
     stage("check, bad line", "check")
-    s.put(dvc_stage.LOG_REL, '{"stage": "Nope"}\n')
+    session.put(dvc_stage.LOG_REL, '{"stage": "Nope"}\n')
     stage("check, bad stage", "check")
-    (s.work / dvc_stage.LOG_REL).unlink()
+    (session.work / dvc_stage.LOG_REL).unlink()
     log("Nope", "G1", "PASS")
-    s.call("log bad result", dvc_stage.log, w, "Define", "G1", "MAYBE")
+    session.call("log bad result", dvc_stage.log, workdir, "Define", "G1", "MAYBE")
     stage("bypass without reason", "bypass", "--stage", "Define", "--gate", "G1",
           "--by", " ", "--why", " ")
     log("Define", "G1", "PASS")
@@ -312,7 +312,7 @@ def cli_stage(s):
     log("Plan", "G3", "PASS")
     log("Build", "G5", "PASS")
     stage("check build without teardown", "check")
-    (s.work / dvc_stage.LOG_REL).unlink()
+    (session.work / dvc_stage.LOG_REL).unlink()
     for name, gate in (("Define", "G1"), ("Economy", "G2"), ("Plan", "G3")):
         log(name, gate, "PASS")
     stage("bypass teardown", "bypass", "--stage", "Teardown", "--gate", "G4",
@@ -326,20 +326,20 @@ def cli_stage(s):
     log("Plan", "G3", "PASS")
     log("Economy", "G2", "PASS")
     stage("check step back", "check")
-    s.put("plan.md", "# Plan\n\n- a\n")
+    session.put("plan.md", "# Plan\n\n- a\n")
     log("Teardown", "G4", "PASS", "--plan", "../nope.md")
     log("Teardown", "G4", "PASS", "--plan", "missing.md")
     log("Teardown", "G4", "PASS", "--plan", "plan.md")
 
 
-def cli_tickets(s):
-    w = str(s.work)
+def cli_tickets(session):
+    workdir = str(session.work)
 
     def tickets(label, *argv, ids="T1,T2"):
-        s.call(label, dvc_tickets.main, ["--workdir", w, "--tickets", ids, *argv])
+        session.call(label, dvc_tickets.main, ["--workdir", workdir, "--tickets", ids, *argv])
 
     tickets("check, no plan", "check")
-    s.put(".pipeline/plans/01.md", "# Plan\n\n- a\n")
+    session.put(".pipeline/plans/01.md", "# Plan\n\n- a\n")
     tickets("check, no approval", "check")
     tickets("check, no ids", "check", ids=" ")
     tickets("approve headless", "approve")
@@ -352,27 +352,27 @@ def cli_tickets(s):
     tickets("check plan missing", "--plan", "nope.md", "check")
     tickets("approve", "--interactive", "--by", "Brad", "approve")
     tickets("check, no teardown", "check")
-    s.call("teardown", dvc_stage.log, w, "Teardown", "G4", "PASS",
+    session.call("teardown", dvc_stage.log, workdir, "Teardown", "G4", "PASS",
            plan=".pipeline/plans/01.md")
     tickets("check ok", "check")
     tickets("check fewer tickets", "check", ids="T1")
     tickets("check more tickets", "check", ids="T1,T2,T3")
-    s.put(".pipeline/plans/01.md", "# Plan\n\n- b\n")
+    session.put(".pipeline/plans/01.md", "# Plan\n\n- b\n")
     tickets("check changed plan", "check")
-    s.put(".pipeline/plans/02.md", "# Plan\n")
+    session.put(".pipeline/plans/02.md", "# Plan\n")
     tickets("check two plans", "check")
-    s.put(dvc_tickets.APPROVALS_REL, "junk")
+    session.put(dvc_tickets.APPROVALS_REL, "junk")
     tickets("check junk approvals", "--plan", ".pipeline/plans/01.md", "check")
 
 
-def cli_goldfish_packet(s):
-    s.call("packet, no spec", dvc_goldfish.main,
-           ["packet", "--workdir", str(s.work)])
-    s.put(".pipeline/to-spec.md", "one\n")
-    s.put("out.txt", "built\n")
-    s.put("data.bin", "")
-    (s.work / "data.bin").write_bytes(b"\xff\xfe")
-    s.call("packet", dvc_goldfish.main, ["packet", "--workdir", str(s.work)])
+def cli_goldfish_packet(session):
+    session.call("packet, no spec", dvc_goldfish.main,
+           ["packet", "--workdir", str(session.work)])
+    session.put(".pipeline/to-spec.md", "one\n")
+    session.put("out.txt", "built\n")
+    session.put("data.bin", "")
+    (session.work / "data.bin").write_bytes(b"\xff\xfe")
+    session.call("packet", dvc_goldfish.main, ["packet", "--workdir", str(session.work)])
 
 
 SCENARIOS = {name: fn for name, fn in globals().items()

@@ -365,14 +365,14 @@ def _safe_read_bytes(root: Path, path: Path, rel: str) -> bytes:
             f"packet refuses escape: {rel} resolves outside the workdir; "
             f"failing closed")
     try:
-        fd = os.open(os.fspath(path),
+        file_descriptor = os.open(os.fspath(path),
                      os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     except OSError as exc:
         raise DvcReviewError(
             f"packet cannot open {rel} ({exc}); failing closed") from None
     try:
-        with os.fdopen(fd, "rb") as fh:
-            return fh.read()
+        with os.fdopen(file_descriptor, "rb") as file_handle:
+            return file_handle.read()
     except OSError as exc:
         raise DvcReviewError(
             f"packet cannot read {rel} ({exc}); failing closed") from None

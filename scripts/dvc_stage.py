@@ -79,8 +79,8 @@ def _append_entry(workdir, stage_entry):
     """Add one line to the stage log and return the entry."""
     path = _stage_log_path(workdir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(stage_entry, sort_keys=True) + "\n")
+    with path.open("a", encoding="utf-8") as file_handle:
+        file_handle.write(json.dumps(stage_entry, sort_keys=True) + "\n")
     return stage_entry
 
 

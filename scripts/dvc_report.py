@@ -135,8 +135,8 @@ def _short_hash(full_hash):
 
 def _file_sha256(path):
     digest = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
+    with open(path, "rb") as file_handle:
+        for chunk in iter(lambda: file_handle.read(65536), b""):
             digest.update(chunk)
     return digest.hexdigest()
 
@@ -493,9 +493,9 @@ def safe_write_bytes(workdir, target, data: bytes) -> Path:
     flags = (os.O_WRONLY | os.O_CREAT | os.O_TRUNC
              | getattr(os, "O_NOFOLLOW", 0)
              | getattr(os, "O_BINARY", 0))
-    fd = os.open(os.fspath(current_path), flags, 0o644)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(data)
+    file_descriptor = os.open(os.fspath(current_path), flags, 0o644)
+    with os.fdopen(file_descriptor, "wb") as file_handle:
+        file_handle.write(data)
     return current_path
 
 
