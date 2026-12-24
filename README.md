@@ -166,6 +166,9 @@ Pick a different model from the one that builds, because a model tends to miss
 its own mistakes. Each run prints the model that answered. If your choice fails,
 Hermes may use another one.
 
+This needs Hermes's default `plugins.isolation: in_process`. With `host`, the
+review cannot run, so the run stops and does not pass.
+
 **Outside Hermes,** set `DVC_GOLDFISH_API_KEY`. The default service is Google's
 Gemini; `DVC_GOLDFISH_BASE_URL` and `DVC_GOLDFISH_MODEL` change it.
 
