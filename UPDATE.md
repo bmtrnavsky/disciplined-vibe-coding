@@ -44,7 +44,8 @@ is by definition user-modified.
 
 Run it (manual checkouts only — catalog installs update with
 `hermes plugins update disciplined-vibe-coding`, because copying a tree
-over the install moves it off the reviewed pin): `sh scripts/update.sh --source <fresh-tree>` (preview: add `--check`; drop removed-upstream files: add `--prune`).
+over the install moves it off the reviewed pin; the catalog can lag behind this
+repo, and the Hermes command in `README.md` gets the current version): `sh scripts/update.sh --source <fresh-tree>` (preview: add `--check`; drop removed-upstream files: add `--prune`).
 `<fresh-tree>` is a fresh clone or export of the pack at the target version.
 The updater replaces itself (`scripts/update.sh`) as part of step 1 — it
 re-execs from a temp copy first, so one run is enough; no re-run needed.

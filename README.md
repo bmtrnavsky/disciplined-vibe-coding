@@ -13,6 +13,8 @@
 > reviewer API key to the wrong server if the review service redirects the
 > call. Version 0.4.0 fixes it. If you ran unattended reviews with
 > `DVC_GOLDFISH_BASE_URL` set to a custom address, replace that key too.
+> The Hermes catalog may still offer an old version; the Hermes command under
+> [Install](#install) gets the current one.
 
 ## What it does
 
@@ -82,7 +84,17 @@ as it goes, use this.
 
 ## Install
 
-Two ways in. Both are plain files; nothing to compile.
+Three ways in. All are plain files; nothing to compile.
+
+**Hermes:** run this, then restart Hermes. The same command updates an older
+copy. For one profile only, put `-p NAME` right after `hermes`.
+
+```bash
+hermes plugins install bmtrnavsky/disciplined-vibe-coding --force --enable
+```
+
+Hermes notes that this source is not from its catalog. That is expected: it
+comes straight from this repo.
 
 **Path A: Ask your agent.** Copy this line into your coding assistant:
 
@@ -134,6 +146,28 @@ Sibling project:
 [spec-driven-data-analysis](https://github.com/bmtrnavsky/spec-driven-data-analysis)
 applies the same discipline to data work: lock the spec before touching
 the data, verify every run.
+
+## Who reviews unattended runs
+
+The optional unattended runner (`scripts/dvc_run.py`) has a second model review
+each build. That model starts fresh, with no memory of the work. It receives the
+agreed spec, the plan and the build's text output.
+
+**In Hermes,** Hermes makes that call, so this pack needs no API key and any
+model your profile can use will work. Until you choose one, the profile's own
+model reviews. To choose, ask your agent to change the DVC reviewer model, or run:
+
+```bash
+hermes config set --force auxiliary.dvc_reviewer.provider PROVIDER
+hermes config set --force auxiliary.dvc_reviewer.model MODEL
+```
+
+Pick a different model from the one that builds, because a model tends to miss
+its own mistakes. Each run prints the model that answered. If your choice fails,
+Hermes may use another one.
+
+**Outside Hermes,** set `DVC_GOLDFISH_API_KEY`. The default service is Google's
+Gemini; `DVC_GOLDFISH_BASE_URL` and `DVC_GOLDFISH_MODEL` change it.
 
 ## What it won't do
 
