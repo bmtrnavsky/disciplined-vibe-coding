@@ -307,7 +307,7 @@ def _define_spec_bytes(workdir):
 
 def cmd_teardown_review(workdir, run_id, spec_at_define, test_mode=False,
                         changed=None, since=None, include=(), pending=(),
-                        allow_globs=(), cfg=None):
+                        allow_globs=(), cfg=None, pending_reasons=None):
     """Teardown stage: run the blind review of the build output.
 
     Returns the review state; its outcome is PASS or FAIL. Raises
@@ -329,7 +329,8 @@ def cmd_teardown_review(workdir, run_id, spec_at_define, test_mode=False,
                                   spec_at_define=spec_at_define,
                                   test_mode=test_mode, changed=changed,
                                   since=since, include=include, pending=pending,
-                                  allow_globs=allow_globs, cfg=cfg)
+                                  allow_globs=allow_globs, cfg=cfg,
+                                  pending_reasons=pending_reasons)
     return state
 
 
@@ -1009,7 +1010,8 @@ def _review_selection(args, workdir, cfg, run_record):
     return dvc_select.review_plan(
         workdir, changed=run_record["changed"], since=args.since,
         include=args.include, pending=dvc_report.load_pending(workdir),
-        allow_globs=allow), list(allow)
+        allow_globs=allow,
+        pending_reasons=dvc_report.load_pending_reasons(workdir)), list(allow)
 
 
 def _no_code_stop(args, workdir, run_record, selection, allow):
@@ -1042,6 +1044,20 @@ def _no_code_stop(args, workdir, run_record, selection, allow):
         "kept from an earlier review)." + advice + " Rerun with: " + command, 6)
 
 
+def _partial_pending_entries(selection):
+    """Paths and saved reasons for files withheld or left out as partial."""
+    paths = ([entry["path"] for entry in selection.get("withheld_code", [])]
+             + [entry["path"] for entry in selection.get("left_out", [])
+                if entry.get("partial")])
+    reasons = {entry["path"]: entry["why"]
+               for entry in selection.get("withheld_code", [])
+               if entry.get("why")}
+    reasons.update({entry["path"]: entry["why"]
+                    for entry in selection.get("left_out", [])
+                    if entry.get("partial") and entry.get("why")})
+    return paths, reasons
+
+
 def _stop_unless_review_passed(args, workdir, run_record, spec_at_define,
                                declared_during_build=(), cfg=None):
     """Teardown(review) stage and gate G4."""
@@ -1052,12 +1068,14 @@ def _stop_unless_review_passed(args, workdir, run_record, spec_at_define,
     # If the review never finishes, the report quotes the answers from here on.
     run_record["first_review_call"] = dvc_goldfish._next_call_number(workdir)
     pending = dvc_report.load_pending(workdir)
+    pending_reasons = dvc_report.load_pending_reasons(workdir)
     try:
         state = cmd_teardown_review(workdir, run_record["run_id"], spec_at_define,
                                     test_mode=args.test_mode,
                                     changed=run_record["changed"],
                                     since=args.since, include=args.include,
-                                    pending=pending, allow_globs=allow, cfg=cfg)
+                                    pending=pending, allow_globs=allow, cfg=cfg,
+                                    pending_reasons=pending_reasons)
     except dvc_consent.NeedsConsent as stop:
         return _park_for_consent(args, workdir, run_record, spec_at_define,
                                  declared_during_build, stop, cfg)
@@ -1068,14 +1086,12 @@ def _stop_unless_review_passed(args, workdir, run_record, spec_at_define,
         "withheld": list(sel.get("withheld_code", []))
                     + list(sel.get("withheld_other", [])),
         "left_out": list(sel.get("left_out", []))}
-    left_for_pending = ([entry["path"] for entry in sel.get("withheld_code", [])]
-                        + [entry["path"] for entry in sel.get("left_out", [])
-                           if entry.get("partial")])
+    left_for_pending, left_reasons = _partial_pending_entries(sel)
     stub_mark = " STUB — no model consulted" if state.get("stub") else ""
     if state["outcome"]["result"] == "PASS":
         if sel.get("partial"):
             run_record["partial"] = True
-            dvc_report.save_pending(workdir, left_for_pending)
+            dvc_report.save_pending(workdir, left_for_pending, left_reasons)
             gate_or_stop(workdir, run_record, "G4", "teardown/goldfish-pass", True,
                          f"goldfish loop PASS{stub_mark}, but "
                          f"{len(left_for_pending)} file(s) were not reviewed "
@@ -1088,7 +1104,7 @@ def _stop_unless_review_passed(args, workdir, run_record, spec_at_define,
                      "Verify")
         return None
     dvc_report.save_pending(
-        workdir, list(sel.get("sent_code", [])) + left_for_pending)
+        workdir, list(sel.get("sent_code", [])) + left_for_pending, left_reasons)
     gate_or_stop(workdir, run_record, "G4", "teardown/goldfish-pass", False,
                  f"goldfish loop ended in FAILURE{stub_mark} "
                  "(see objections above)",

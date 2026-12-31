@@ -377,7 +377,8 @@ def _safe_read_bytes(root: Path, path: Path, rel: str) -> bytes:
 
 
 def _assemble(workdir, spec_at_define=None, changed=None, since=None,
-              include=(), pending=(), allow_globs=(), review_mode=False):
+              include=(), pending=(), allow_globs=(), review_mode=False,
+              pending_reasons=None):
     """Build the packet entries and note every file not sent.
 
     Returns {"files": [(rel, bytes)], "inventory": [lines], "withheld_other":
@@ -386,6 +387,7 @@ def _assemble(workdir, spec_at_define=None, changed=None, since=None,
     or a review set whose every code file is withheld, raises NeedsConsent:
     the reviewer cannot see what it judges.
     """
+    # Long because: packet assembly validates spec, lock, plans, build log, and code in order.
     workdir = Path(workdir)
     root = workdir.resolve()
     files = []
@@ -452,7 +454,8 @@ def _assemble(workdir, spec_at_define=None, changed=None, since=None,
 
     plan = dvc_select.review_plan(workdir, changed=changed, since=since,
                                   include=include, pending=pending,
-                                  allow_globs=allow_globs)
+                                  allow_globs=allow_globs,
+                                  pending_reasons=pending_reasons)
     code = plan["code"]
     left_out = plan["left_out"]
     if review_mode and not code:
@@ -517,10 +520,10 @@ def _assemble(workdir, spec_at_define=None, changed=None, since=None,
 
 def _packet_files(workdir: Path, spec_at_define: bytes | None = None,
                   changed=None, since=None, include=(), pending=(),
-                  allow_globs=(), review_mode=False):
+                  allow_globs=(), review_mode=False, pending_reasons=None):
     """The packet entries as (relative path, bytes) pairs."""
     return _assemble(workdir, spec_at_define, changed, since, include, pending,
-                     allow_globs, review_mode)["files"]
+                     allow_globs, review_mode, pending_reasons)["files"]
 
 
 def _collect_outputs(workdir: Path, changed=None):
@@ -535,7 +538,8 @@ def _collect_outputs(workdir: Path, changed=None):
 
 def do_packet(workdir, spec_at_define: bytes | None = None,
               test_mode: bool = False, changed=None, since=None, include=(),
-              pending=(), allow_globs=(), review_mode=False) -> dict:
+              pending=(), allow_globs=(), review_mode=False,
+              pending_reasons=None) -> dict:
     """Assemble the fixed file set under .pipeline/packets/<hash>/.
 
     The directory name is the packet's own content hash, so the builder
@@ -547,7 +551,7 @@ def do_packet(workdir, spec_at_define: bytes | None = None,
     workdir = Path(workdir)
     cap = _max_tokens()
     assembled = _assemble(workdir, spec_at_define, changed, since, include,
-                          pending, allow_globs, review_mode)
+                          pending, allow_globs, review_mode, pending_reasons)
     files = assembled["files"]
     digest = hashlib.sha256(f"{FORMAT_PACKET}\n".encode())
     manifest_files = []
@@ -929,7 +933,8 @@ def do_review_run(workdir, rounds: list[str],
                   spec_at_define: bytes | None = None,
                   test_mode: bool = False, iteration: int = 0,
                   changed=None, since=None, include=(), pending=(),
-                  allow_globs=(), cfg=None, run_id=None) -> dict:
+                  allow_globs=(), cfg=None, run_id=None,
+                  pending_reasons=None) -> dict:
     """One packet, one model call PER ROUND. Returns the iteration's merged
     verdicts, the recorded calls, and the loose envelope facts.
 
@@ -944,12 +949,13 @@ def do_review_run(workdir, rounds: list[str],
     iteration selects the stub's per-iteration script; it never reaches the
     provider (a real call is identical on every iteration).
     """
+    # Long because: each round must re-check consent, audit, call, parse, and record in order.
     workdir = Path(workdir)
     cfg = cfg if cfg is not None else _config(test_mode=test_mode)
     packet = do_packet(workdir, spec_at_define, test_mode=test_mode,
                        changed=changed, since=since, include=include,
                        pending=pending, allow_globs=allow_globs,
-                       review_mode=True)
+                       review_mode=True, pending_reasons=pending_reasons)
     packet_dir = Path(packet["dir"])
     manifest = json.loads((packet_dir / "manifest.json").read_text(
         encoding="utf-8"))
@@ -1192,7 +1198,7 @@ def _apply_stop_rules(workdir, state, first_failed_round, can_rework):
 
 def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
              test_mode=False, changed=None, since=None, include=(),
-             pending=(), allow_globs=(), cfg=None):
+             pending=(), allow_globs=(), cfg=None, pending_reasons=None):
     """Run rounds until no objection (PASS) or a stop rule fires (FAIL).
 
     Each iteration assembles a fresh packet from the workdir and makes one
@@ -1210,6 +1216,7 @@ def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
     changed keeps every workdir file. Raises NeedsConsent when nothing may
     be sent; state["selection"] names what was reviewed and what was not.
     """
+    # Long because: the retry loop tracks iteration counts, verdicts, and stop rules together.
     workdir = Path(workdir)
     state = new_state(run_id)
     review_number = 0
@@ -1221,7 +1228,8 @@ def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
                                  test_mode=test_mode, iteration=iteration,
                                  changed=changed, since=since, include=include,
                                  pending=pending, allow_globs=allow_globs,
-                                 cfg=cfg, run_id=run_id)
+                                 cfg=cfg, run_id=run_id,
+                                 pending_reasons=pending_reasons)
         except DvcReviewError as exc:
             return _end_on_review_error(workdir, state, exc,
                                         review_number + 1)

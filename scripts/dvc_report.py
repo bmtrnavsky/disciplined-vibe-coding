@@ -91,11 +91,33 @@ def load_pending(workdir):
         return []
 
 
-def save_pending(workdir, paths):
-    """Keep these paths in the review set until a review passes."""
+def load_pending_reasons(workdir):
+    """Map of pending path to saved reason for why each file is pending."""
+    try:
+        data = json.loads(review_path_for(workdir).read_text(encoding="utf-8"))
+        pending_set = {entry for entry in data.get("pending", [])
+                       if isinstance(entry, str)}
+        raw_reasons = data.get("reasons", {})
+        if not isinstance(raw_reasons, dict):
+            return {}
+        return {str(path): str(reason) for path, reason in raw_reasons.items()
+                if path in pending_set and isinstance(reason, str) and reason}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def save_pending(workdir, paths, reasons=None):
+    """Keep these paths (and optional per-path reasons) until a review passes."""
+    sorted_paths = sorted(set(paths))
+    path_set = set(sorted_paths)
+    kept_reasons = {}
+    if isinstance(reasons, dict):
+        kept_reasons = {str(path): str(reason)
+                        for path, reason in reasons.items()
+                        if path in path_set and isinstance(reason, str) and reason}
     try:
         _atomic_write_json(review_path_for(workdir),
-                           {"pending": sorted(set(paths))})
+                           {"pending": sorted_paths, "reasons": kept_reasons})
     except OSError:
         pass
 
