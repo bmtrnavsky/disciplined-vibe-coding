@@ -120,7 +120,8 @@ class RunnerBaseCase(unittest.TestCase):
         )
         return consent.approve_request(request["id"], **LOCAL_APPROVAL)
 
-    def _run_pipeline(self, *flags, outputs=None, job="Add hello.py that prints hello"):
+    def _run_pipeline(self, *flags, outputs=None, job="Add hello.py that prints hello",
+                      allow_thin_spec=True):
         """Invoke dvc_run.main with a mocked build step and return (code, stdout)."""
         def fake_build(folder, command):
             for name, content in (outputs or {"hello.py": "print('hello')\n"}).items():
@@ -128,7 +129,10 @@ class RunnerBaseCase(unittest.TestCase):
             (folder / "build-log.txt").write_text("exit: 0\n", encoding="utf-8")
             return 0
 
-        argv = ["--workdir", str(self.repo), "--hermes-profile", str(self.profile), *flags]
+        argv = ["--workdir", str(self.repo), "--hermes-profile", str(self.profile)]
+        if allow_thin_spec and "--allow-thin-spec" not in flags and "--review-only" not in flags:
+            argv.append("--allow-thin-spec")
+        argv.extend(flags)
         if "--review-only" not in flags:
             argv.extend(["--job", job, "--build", "fixture"])
         buffer = io.StringIO()
@@ -278,6 +282,137 @@ class TestPendingSurvivesOutagesAndParking(RunnerBaseCase):
         self.assertTrue(self.calls)
         self.assertIn("extra.py", self.calls[0][1])
         self.assertIn("added.py", self.calls[0][1])
+
+
+class TestSpecSectionsCheck(RunnerBaseCase):
+    """Item 7: require filled Consequences and Alternatives considered sections."""
+
+    def _write_spec(self, content):
+        """Write .pipeline/to-spec.md in the isolated repo workdir."""
+        spec = self.repo / ".pipeline" / "to-spec.md"
+        spec.parent.mkdir(parents=True, exist_ok=True)
+        spec.write_text(content, encoding="utf-8")
+        return spec
+
+    def test_thin_spec_stops_setup_needed_with_template(self):
+        self._approve()
+        exit_code, output = self._run_pipeline(allow_thin_spec=False)
+        self.assertEqual(exit_code, 7)
+        self.assertIn("SETUP NEEDED", output)
+        self.assertIn("Consequences", output)
+        self.assertIn("Alternatives considered", output)
+        self.assertIn("## Consequences", output)
+        self.assertIn("## Alternatives considered", output)
+        self.assertFalse((self.repo / "hello.py").exists())
+        self.assertFalse(self.calls)
+        report_text = (self.repo / ".pipeline" / "run-report.md").read_text(encoding="utf-8")
+        self.assertIn("Result: SETUP NEEDED", report_text)
+        self.assertNotIn("Result: FAILED", report_text)
+
+    def test_partial_spec_names_only_missing_section(self):
+        self._approve()
+        self._write_spec(
+            "# To-spec (micro)\n\n"
+            "Job: Add hello.py that prints hello\n\n"
+            "rung: micro-spec\n\n"
+            "## Consequences\n"
+            "- Adds one new script with no existing caller impact.\n\n"
+            "## Alternatives considered\n"
+            "- [TODO]\n"
+        )
+        exit_code, output = self._run_pipeline(allow_thin_spec=False)
+        self.assertEqual(exit_code, 7)
+        self.assertIn("Alternatives considered", output)
+        self.assertNotIn("missing: Consequences", output)
+        self.assertFalse(self.calls)
+
+    def test_caller_spec_with_both_sections_kept_without_grilled_by(self):
+        self._approve()
+        original = (
+            "# To-spec (micro)\n\n"
+            "Job: Add hello.py that prints hello\n\n"
+            "rung: micro-spec\n\n"
+            "CALLER-SPEC-MARKER\n\n"
+            "## Consequences\n"
+            "- Adds hello.py; no existing files change.\n\n"
+            "## Alternatives considered\n"
+            "- Could print from an existing module, but a dedicated file is cleaner.\n"
+        )
+        spec = self._write_spec(original)
+        exit_code, _ = self._run_pipeline(allow_thin_spec=False)
+        self.assertEqual(exit_code, 0)
+        self.assertIn("CALLER-SPEC-MARKER", spec.read_text(encoding="utf-8"))
+        self.assertTrue(self.calls)
+
+    def test_caller_spec_with_both_sections_still_enforces_g1_job_match(self):
+        self._approve()
+        self._write_spec(
+            "# To-spec (micro)\n\n"
+            "Job: Different unrelated task\n\n"
+            "rung: micro-spec\n\n"
+            "## Consequences\n"
+            "- Adds hello.py.\n\n"
+            "## Alternatives considered\n"
+            "- Inline print instead of a file.\n"
+        )
+        exit_code, output = self._run_pipeline(allow_thin_spec=False)
+        self.assertEqual(exit_code, 1)
+        self.assertIn("G1", output)
+        self.assertFalse(self.calls)
+
+    def test_allow_thin_spec_restores_old_behavior(self):
+        self._approve()
+        exit_code, _ = self._run_pipeline("--allow-thin-spec")
+        self.assertEqual(exit_code, 0)
+        self.assertTrue(self.calls)
+
+
+class TestRunnerStageLogWithDoneHook(RunnerBaseCase):
+    """Item 11: runner logs real gate results so dvc_done allows passing jobs only."""
+
+    def _done_decision(self, task_id, started_at):
+        """Invoke hooks/dvc_done.decide for kanban_complete on this repo."""
+        import dvc_done
+        payload = {
+            "hook_event_name": "pre_tool_call",
+            "tool_name": "kanban_complete",
+            "cwd": str(self.repo),
+            "tool_input": {"task_id": task_id},
+        }
+        with patch.object(dvc_done, "_card_started_at", return_value=started_at), \
+                patch.object(dvc_done, "_which_git", return_value=None):
+            return dvc_done.decide(payload)
+
+    def test_passing_runner_job_completes_with_done_hook_on(self):
+        import time
+        started_at = time.time() - 2
+        self._approve()
+        exit_code, _ = self._run_pipeline("--allow-thin-spec")
+        self.assertEqual(exit_code, 0)
+        stage_log = self.repo / ".pipeline" / "stages.jsonl"
+        self.assertTrue(stage_log.is_file())
+        entries = [json.loads(line) for line in stage_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        stages_in_order = [entry["stage"] for entry in entries]
+        self.assertEqual(stages_in_order[:5], ["Define", "Economy", "Plan", "Build", "Teardown"])
+        self.assertEqual(stages_in_order[-1], "Verify")
+        self.assertTrue(all(entry["result"] == "PASS" for entry in entries))
+        decision = self._done_decision("card-pass", started_at)
+        self.assertEqual(decision, {})
+
+    def test_failing_runner_job_is_still_refused_by_done_hook(self):
+        import time
+        started_at = time.time() - 2
+        self._approve()
+        self.first_reply = "FAIL"
+        exit_code, _ = self._run_pipeline("--allow-thin-spec")
+        self.assertEqual(exit_code, 1)
+        stage_log = self.repo / ".pipeline" / "stages.jsonl"
+        self.assertTrue(stage_log.is_file())
+        entries = [json.loads(line) for line in stage_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertTrue(any(entry["stage"] == "Teardown" and entry["result"] == "FAIL" for entry in entries))
+        self.assertFalse(any(entry["stage"] == "Verify" and entry["result"] == "PASS" for entry in entries))
+        decision = self._done_decision("card-fail", started_at)
+        self.assertEqual(decision.get("action"), "block")
 
 
 if __name__ == "__main__":

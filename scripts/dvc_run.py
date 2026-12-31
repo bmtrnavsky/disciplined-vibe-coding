@@ -221,8 +221,9 @@ def grill_parked(workdir, job_description):
     return None
 
 
-def cmd_define(workdir, job_description, should_overwrite_grilled=False):
-    """Define stage: write the short spec (or keep a grilled one) and lock it.
+def cmd_define(workdir, job_description, should_overwrite_grilled=False,
+               allow_thin_spec=False):
+    """Define stage: write the short spec (or keep a caller/grilled one) and lock it.
 
     Returns the spec's hash, or None when it could not be locked.
     """
@@ -231,11 +232,22 @@ def cmd_define(workdir, job_description, should_overwrite_grilled=False):
     spec = workdir / spec_rel
     spec.parent.mkdir(parents=True, exist_ok=True)
     spec_is_grilled = _spec_is_grilled(spec)
+    caller_sections_ok, caller_missing, _ = (
+        dvc_gates.check_spec_sections(workdir)
+        if spec.is_file() else (False, list(dvc_gates.SPEC_REQUIRED_SECTIONS), "")
+    )
+    caller_partial = (
+        spec.is_file() and not allow_thin_spec
+        and len(caller_missing) < len(dvc_gates.SPEC_REQUIRED_SECTIONS)
+    )
     if spec_is_grilled and not should_overwrite_grilled:
         # The grilled spec is loaded and locked, not replaced: the gates then
         # grade it as the run's spec (a job it does not record still fails G1).
         print("spec: grilled spec loaded, not overwritten (grilled-by line "
               "found); pass --overwrite-grilled-spec to replace it", flush=True)
+    elif (caller_sections_ok or caller_partial) and not should_overwrite_grilled:
+        print("spec: existing spec loaded, not overwritten "
+              "(Consequences/Alternatives considered preserved)", flush=True)
     else:
         if spec_is_grilled:
             # The flag is the only way in, and the bypass is logged (an
@@ -657,6 +669,7 @@ def main(argv=None):
     or Ctrl-C still writes a FAILED report. One run per folder: the second
     caller exits at once with BUSY (exit 8) and is not FAILED.
     """
+    # Long because: CLI parsing, folder lock, refusal guard, and crash reporting stay together.
     parser = argparse.ArgumentParser(description="DVC autonomous run (no input)")
     parser.add_argument("--job", help="one-line job description")
     parser.add_argument("--workdir", default=".", help="build workdir")
@@ -667,6 +680,9 @@ def main(argv=None):
     parser.add_argument("--overwrite-grilled-spec", action="store_true",
                         help="replace a grilled .pipeline/to-spec.md with the "
                              "runner's micro template; the bypass is logged")
+    parser.add_argument("--allow-thin-spec", action="store_true",
+                        help="skip the check requiring filled Consequences and "
+                             "Alternatives considered sections in the spec")
     parser.add_argument("--review-only", action="store_true",
                         help="review the saved work of a NEEDS CONSENT run; "
                              "nothing is rebuilt")
@@ -784,8 +800,10 @@ def _stop_if_grill_parked(args, workdir, run_record):
 
 
 def _stop_unless_spec_defined(args, workdir, run_record):
-    """Define stage, then the runner's rung ceiling."""
-    locked_hash = cmd_define(workdir, args.job, args.overwrite_grilled_spec)
+    """Define stage, rung ceiling, and required spec sections check."""
+    locked_hash = cmd_define(
+        workdir, args.job, args.overwrite_grilled_spec,
+        allow_thin_spec=args.allow_thin_spec)
     if locked_hash is None:
         return _stop_run(workdir, run_record, "FAILED",
                          "The run failed at Define: the spec "
@@ -800,6 +818,18 @@ def _stop_unless_spec_defined(args, workdir, run_record):
         return _stop_run(workdir, run_record, "OUT OF SCOPE",
                          f"The run did not plan or build: {reason}. "
                          "The spec on disk was kept as written.", 5)
+    if not args.allow_thin_spec:
+        sections_ok, missing, section_reason = dvc_gates.check_spec_sections(workdir)
+        if not sections_ok:
+            template = dvc_gates.spec_sections_template(missing)
+            print(f"STOP: SETUP NEEDED — spec missing: {', '.join(missing)}",
+                  flush=True)
+            print(template, flush=True)
+            return _stop_run(
+                workdir, run_record, "SETUP NEEDED",
+                f"The run stopped before Build: {section_reason}. "
+                f"Fill these sections in {DEFAULT_SPEC} and rerun "
+                "(or pass --allow-thin-spec):\n\n" + template, 7)
     return None
 
 
