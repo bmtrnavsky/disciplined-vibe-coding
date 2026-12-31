@@ -1009,6 +1009,16 @@ def _add_unreviewed(workdir, job_description, changed):
                 changed.setdefault(rel, sha)
 
 
+def _matching_open_request_id(repo, where):
+    """Return the newest pending request id matching repo and destination, or None."""
+    target_fingerprint = dvc_consent.fingerprint(where)
+    matches = [
+        item for item in dvc_consent.open_requests()
+        if item.get("repo") == repo and item.get("fingerprint") == target_fingerprint
+    ]
+    return matches[-1]["id"] if matches else None
+
+
 def _park_for_consent(args, workdir, run_record, spec_at_define, declared, stop,
                       cfg=None):
     """End the run as NEEDS CONSENT (exit 4) and save what a review needs."""
@@ -1029,22 +1039,26 @@ def _park_for_consent(args, workdir, run_record, spec_at_define, declared, stop,
     run_record["not_sent"] = stop.not_sent
 
     scripts = Path(__file__).resolve().parent
-    where = f'--workdir "{workdir.resolve()}"'
-    review = f'python "{scripts / "dvc_run.py"}" --review-only {where}'
+    where_flag = f'--workdir "{workdir.resolve()}"'
+    review = f'python "{scripts / "dvc_run.py"}" --review-only {where_flag}'
     if args.hermes_profile:
         review += f' --hermes-profile "{args.hermes_profile}"'
     if stop.can_approve:
-        approve = f'python "{scripts / "dvc_consent.py"}" grant {where}'
-        if args.hermes_profile:
-            approve += f' --hermes-profile "{args.hermes_profile}"'
         cfg = cfg or dvc_goldfish._config(test_mode=args.test_mode,
                                           hermes_profile=args.hermes_profile)
-        if "hermes_profile" not in cfg:  # your terminal may be set up differently
-            approve += f' --base-url "{cfg["base_url"]}" --model "{cfg["model"]}"'
-        advice = (f"To approve, run this yourself in a terminal: {approve} "
-                  f"Then review the saved work: {review}")
-    else:
-        advice = "Fix that, then run the job again."
+        destination = cfg.get("destination") or dvc_consent.destination(cfg, workdir)
+        repo = dvc_consent.repo_path(workdir)
+        approve = dvc_consent.grant_command(
+            workdir, cfg, hermes_profile=args.hermes_profile)
+        matching_id = _matching_open_request_id(repo, destination)
+        block = dvc_consent.approval_message(
+            repo, destination, approve, request_id=matching_id, review_cmd=review)
+        print(f"{block}\nReason: {stop}", flush=True)
+        return _stop_run(
+            workdir, run_record, "NEEDS CONSENT",
+            f"The review is waiting, the run has not failed: {stop}. "
+            f"The build output and the review packet were kept.\n{block}", 4)
+    advice = "Fix that, then run the job again."
     print(f"STOP: NEEDS CONSENT — {stop}. {advice}", flush=True)
     return _stop_run(workdir, run_record, "NEEDS CONSENT",
                      f"The review is waiting, the run has not failed: {stop}. "

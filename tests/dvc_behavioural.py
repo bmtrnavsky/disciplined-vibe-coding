@@ -131,6 +131,8 @@ def run_job(work, build="", fresh=False, test_mode=True,
         argv += ["--fresh"]
     if test_mode:
         argv += ["--test-mode"]
+    if "--allow-thin-spec" not in extra and "--review-only" not in extra:
+        argv += ["--allow-thin-spec"]
     argv += list(extra)
     buf = io.StringIO()
     with redirect_stdout(buf), redirect_stderr(buf):
@@ -459,7 +461,7 @@ class TestFailIsAlwaysRecorded(unittest.TestCase):
                 redirect_stdout(stdout or io.StringIO()):
             try:
                 result = dvc_run.main(["--job", "probe", "--workdir", str(work),
-                                       "--build", PASS_BUILD])
+                                       "--build", PASS_BUILD, "--allow-thin-spec"])
             except KeyboardInterrupt as exc:
                 result = exc
         return result, provider.call_count
@@ -2848,9 +2850,10 @@ sys.exit(commands[sys.argv[-1]](None))
             self.set_hermes(answer)
         clean = {k: v for k, v in os.environ.items()
                  if not k.startswith(("DVC_", "HERMES"))}
+        thin = () if ("--review-only" in flags or "--allow-thin-spec" in flags) else ("--allow-thin-spec",)
         done = subprocess.run(
             [sys.executable, str(plugin / "scripts" / "dvc_run.py"), "--workdir",
-             str(work), *flags, *(["--build", build] if build else [])],
+             str(work), *flags, *thin, *(["--build", build] if build else [])],
             env={**clean, "DVC_HISTORY_DIR": str(self.home / "history"),
                  "HERMES_REAL_HOME": CONSENT_HOME,
                  "PYTHONIOENCODING": "utf-8", **env}, cwd=work,
@@ -3664,10 +3667,11 @@ class DirectCase(unittest.TestCase):
                     "DVC_GOLDFISH_MODEL": "", "DVC_TEST_MODE": "",
                     "DVC_GOLDFISH_STUB": "", **env}
         out = io.StringIO()
+        thin = () if ("--review-only" in flags or "--allow-thin-spec" in flags) else ("--allow-thin-spec",)
         with mock.patch.dict(os.environ, settings), \
                 mock.patch.object(gf, "_provider_call", self.reviewer), \
                 redirect_stdout(out), redirect_stderr(out):
-            code = dvc_run.main([*job, "--workdir", str(work), *build, *flags])
+            code = dvc_run.main([*job, "--workdir", str(work), *build, *thin, *flags])
         report = work / ".pipeline" / "run-report.md"
         return code, out.getvalue(), (report.read_text(encoding="utf-8")
                                       if report.is_file() else "")
@@ -3916,6 +3920,7 @@ class TestGrantCommand(DirectCase):
         from unittest import mock
         out = io.StringIO()
         with mock.patch.object(dvc_consent, "_at_a_terminal", return_value=terminal), \
+                mock.patch.object(dvc_env, "agent_program", return_value=None), \
                 mock.patch("builtins.input", return_value=answer), \
                 redirect_stdout(out), redirect_stderr(out):
             code = dvc_consent.main(["grant", "--workdir", str(self.work), *flags])
@@ -3924,9 +3929,17 @@ class TestGrantCommand(DirectCase):
     def test_refuses_without_a_terminal(self):
         command = [sys.executable, str(ROOT / "scripts" / "dvc_consent.py"),
                    "grant", "--workdir", str(self.work)]
+        clean_env = {
+            k: v for k, v in os.environ.items()
+            if not k.startswith("ANTIGRAVITY_")
+            and k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_CI",
+                          "CODEX_THREAD_ID", "CODEX_TOOL_CALL_ID", "CODEX_SANDBOX",
+                          "HERMES_AGENT", "_HERMES_GATEWAY", "AI_AGENT")
+        }
         for stdin in ({"input": "approve\n"}, {"stdin": subprocess.DEVNULL}):
             with self.subTest(stdin=stdin):
-                done = subprocess.run(command, capture_output=True, text=True, **stdin)
+                done = subprocess.run(
+                    command, capture_output=True, text=True, env=clean_env, **stdin)
                 self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
                 self.assertIn("person typing at a terminal", done.stderr)
                 self.assertIsNone(dvc_consent.load_grant(self.work))
@@ -4271,8 +4284,9 @@ class TestNamedProfileAndSetup(unittest.TestCase):
         clean.update({"HERMES_REAL_HOME": CONSENT_HOME,
                       "DVC_HISTORY_DIR": str(self.home / "history"),
                       "PYTHONIOENCODING": "utf-8", **(env or {})})
+        thin = () if ("--review-only" in flags or "--allow-thin-spec" in flags) else ("--allow-thin-spec",)
         done = subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "dvc_run.py"), *flags],
+            [sys.executable, str(ROOT / "scripts" / "dvc_run.py"), *flags, *thin],
             env=clean, cwd=work, stdin=subprocess.DEVNULL,
             capture_output=True, text=True, encoding="utf-8")
         return done.returncode, done.stdout + done.stderr
@@ -5135,9 +5149,10 @@ class TestOneRunPerFolder(unittest.TestCase):
         return env
 
     def cmd(self, work, build, extra=()):
+        thin = () if "--allow-thin-spec" in extra else ("--allow-thin-spec",)
         return [sys.executable, str(ROOT / "scripts" / "dvc_run.py"),
                 "--job", "lock probe", "--workdir", str(work),
-                "--build", build, "--test-mode", *extra]
+                "--build", build, "--test-mode", *thin, *extra]
 
     def helper_build(self, work, body):
         path = work / "slow_helper.py"
@@ -6781,7 +6796,16 @@ class DesktopPrompt(ConsentCase):
         self.addCleanup(server.shutdown)
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         try:
-            conn.request("POST", f"/{nonce}/approve-all", body=b"")
+            conn.request("GET", f"/{nonce}/")
+            page_resp = conn.getresponse()
+            page_html = page_resp.read().decode("utf-8", "replace")
+            self.assertEqual(page_resp.status, 200, page_html)
+            token_match = re.search(
+                r"name=['\"]snapshot['\"]\s+value=['\"]([^'\"]+)['\"]", page_html)
+            self.assertIsNotNone(token_match, page_html)
+            form_body = f"snapshot={token_match.group(1)}".encode("utf-8")
+            conn.request("POST", f"/{nonce}/approve-all", body=form_body,
+                         headers={"Content-Type": "application/x-www-form-urlencoded"})
             response = conn.getresponse()
             body = response.read().decode("utf-8", "replace")
             self.assertEqual(response.status, 200, body)
@@ -6803,6 +6827,14 @@ class DesktopPrompt(ConsentCase):
         self.assertTrue(opened)
         self.assertIn("127.0.0.1:", out.getvalue())
         self.assertIn(opened[0].split("/")[3], out.getvalue())
+
+
+def load_tests(loader, tests, pattern):
+    """Wire the split 0.5.1 test modules into the normal behavioural suite."""
+    suite = unittest.TestSuite([tests])
+    for module_name in ("test_consent_051", "test_runner_051", "test_desktop_051"):
+        suite.addTests(loader.loadTestsFromName(module_name))
+    return suite
 
 
 if __name__ == "__main__":
