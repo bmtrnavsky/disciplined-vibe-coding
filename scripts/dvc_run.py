@@ -1009,9 +1009,9 @@ def _add_unreviewed(workdir, job_description, changed):
                 changed.setdefault(rel, sha)
 
 
-def _matching_open_request_id(repo, where):
-    """Return the newest pending request id matching repo and destination, or None."""
-    match = dvc_consent.find_open_request(repo, where)
+def _matching_open_request_id(repo, where, allow=()):
+    """Return the newest pending request id matching repo, destination, and allow patterns."""
+    match = dvc_consent.find_open_request(repo, where, allow)
     return match["id"] if match else None
 
 
@@ -1049,7 +1049,7 @@ def _park_for_consent(args, workdir, run_record, spec_at_define, declared, stop,
         approve = dvc_consent.grant_command(
             workdir, cfg, allow, hermes_profile=args.hermes_profile)
         with dvc_consent._request_lock():
-            matching_id = _matching_open_request_id(repo, destination)
+            matching_id = _matching_open_request_id(repo, destination, allow)
             if matching_id is None:
                 request = dvc_consent.write_request(
                     workdir, cfg, destination, allow, dvc_env.agent_program())

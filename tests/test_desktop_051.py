@@ -528,6 +528,7 @@ class DesktopPluginJsTests(unittest.TestCase):
         self.assertTrue(out["intervalsCleared"])
 
     def test_consents_rpc_passes_timeout_above_clarify_timeout(self):
+        """Ensure /consents RPC sends a timeout above clarify_timeout and handles slow replies."""
         req_a = {"id": "9090909090909090", "repo": "C:/repos/slow", "reviewer": "openai/gpt-5"}
         out = _run_plugin({
             "initialDoc": {"hidden": True, "visibilityState": "hidden", "focused": False},
@@ -546,6 +547,7 @@ class DesktopPluginJsTests(unittest.TestCase):
         self.assertEqual(out["hostCalls"][0]["message"], "Approved C:/repos/slow")
 
     def test_consents_rpc_notifies_each_returned_result_string(self):
+        """Ensure host.notify displays each /consents outcome string returned by slash.exec."""
         req_a = {"id": "9191919191919191", "repo": "C:/repos/result", "reviewer": "openai/gpt-5"}
         results = [
             "Approved C:/repos/result",

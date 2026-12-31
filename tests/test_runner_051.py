@@ -599,6 +599,53 @@ class TestAutoFiledAndDeduplicatedConsentRequests(RunnerBaseCase):
         self.assertEqual(code_three, 4)
         self.assertEqual(len(consent.open_requests()), 2)
 
+    def test_find_and_request_require_matching_allow_patterns(self):
+        """Matching open request reuse requires normalized allow patterns to match."""
+        where = consent.destination(self.cfg, self.repo)
+        repo = consent.repo_path(self.repo)
+        first = consent.write_request(self.repo, self.cfg, where, ["src/*.py"], "test")
+        self.assertIsNone(consent.find_open_request(repo, where, []))
+        self.assertIsNone(consent.find_open_request(repo, where, ["docs/*.md"]))
+        matched = consent.find_open_request(repo, where, ["src\\*.py", "src/*.py"])
+        self.assertIsNotNone(matched)
+        self.assertEqual(matched["id"], first["id"])
+
+        # CLI request with a different allow list must write a new request, not reuse first.
+        buf_diff = io.StringIO()
+        with contextlib.redirect_stdout(buf_diff):
+            code_diff = consent.main([
+                "request", "--workdir", str(self.repo),
+                "--hermes-profile", str(self.profile),
+                "--allow", "docs/*.md",
+            ])
+        self.assertEqual(code_diff, 4)
+        waiting_after_diff = consent.open_requests()
+        self.assertEqual(len(waiting_after_diff), 2)
+        second = [item for item in waiting_after_diff if item["id"] != first["id"]][0]
+        self.assertEqual(second["allow"], ["docs/*.md"])
+
+        # CLI request with empty allow list must not reuse either patterned request.
+        buf_empty = io.StringIO()
+        with contextlib.redirect_stdout(buf_empty):
+            code_empty = consent.main([
+                "request", "--workdir", str(self.repo),
+                "--hermes-profile", str(self.profile),
+            ])
+        self.assertEqual(code_empty, 4)
+        self.assertEqual(len(consent.open_requests()), 3)
+
+        # CLI request with normalized-equivalent allow list reuses first.
+        buf_same = io.StringIO()
+        with contextlib.redirect_stdout(buf_same):
+            code_same = consent.main([
+                "request", "--workdir", str(self.repo),
+                "--hermes-profile", str(self.profile),
+                "--allow", "src\\*.py",
+            ])
+        self.assertEqual(code_same, 4)
+        self.assertEqual(len(consent.open_requests()), 3)
+        self.assertIn(f"Request: {first['id']}", buf_same.getvalue())
+
     def test_needs_consent_run_preserves_existing_grant_allow_patterns(self):
         """An expired grant's allow patterns carry into the waiting request filed by dvc_run."""
         where = consent.destination(self.cfg, self.repo)
@@ -617,7 +664,6 @@ class TestAutoFiledAndDeduplicatedConsentRequests(RunnerBaseCase):
         import asyncio
         import time
         from types import SimpleNamespace
-        from unittest.mock import Mock
         import dvc_consent_cards as cards
         import dvc_consent_desktop as desktop_page
         import dvc_desktop_routes as desktop_routes
@@ -626,9 +672,11 @@ class TestAutoFiledAndDeduplicatedConsentRequests(RunnerBaseCase):
             """In-memory Telegram bot recording sent approval cards."""
 
             def __init__(self):
+                """Initialize the empty list of sent messages."""
                 self.sent = []
 
             async def send_message(self, **message):
+                """Record one sent message and return a synthetic message id."""
                 self.sent.append(message)
                 return SimpleNamespace(message_id=len(self.sent))
 
@@ -636,6 +684,7 @@ class TestAutoFiledAndDeduplicatedConsentRequests(RunnerBaseCase):
             """Minimal Telegram adapter allowing the test user id."""
 
             def _is_callback_user_authorized(self, *args, **kwargs):
+                """Allow callback interactions in this isolated test."""
                 return True
 
         exit_code, output = self._run_pipeline("--allow-thin-spec")
@@ -668,6 +717,7 @@ class TestAutoFiledAndDeduplicatedConsentRequests(RunnerBaseCase):
         seen_questions = []
 
         def fake_ask(question, _choices):
+            """Record the prompt text and approve it."""
             seen_questions.append(question)
             return "approve"
 
@@ -681,7 +731,6 @@ class TestAutoFiledAndDeduplicatedConsentRequests(RunnerBaseCase):
         resumed_code, resumed_output = self._run_pipeline("--review-only")
         self.assertEqual(resumed_code, 0, resumed_output)
         self.assertTrue(self.calls)
-
 
 
 class TestInstalledProfileConsentRequest(unittest.TestCase):

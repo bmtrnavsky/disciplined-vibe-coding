@@ -537,14 +537,16 @@ def open_requests():
     return found
 
 
-def find_open_request(repo, where):
-    """Return the newest waiting request matching repo and destination, or None."""
+def find_open_request(repo, where, allow=()):
+    """Return the newest waiting request matching repo, destination, and allow patterns, or None."""
     target_fingerprint = fingerprint(where)
     repo_key = os.path.normcase(repo)
+    target_allow = normalize_allow(allow)
     matches = [
         item for item in open_requests()
         if os.path.normcase(item.get("repo", "")) == repo_key
         and item.get("fingerprint") == target_fingerprint
+        and normalize_allow(item.get("allow", [])) == target_allow
     ]
     return matches[-1] if matches else None
 
@@ -1047,7 +1049,7 @@ def _cmd_request(args):
         print(f"Already approved for {repo}: {describe(where)}", flush=True)
         return 0
     with _request_lock():
-        request = find_open_request(repo, where)
+        request = find_open_request(repo, where, normalize_allow(globs))
         reused = request is not None
         if request is None:
             request = write_request(workdir, cfg, where, globs, dvc_env.agent_program())
