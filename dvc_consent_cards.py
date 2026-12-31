@@ -1124,9 +1124,11 @@ def _consents_actor(source):
 
 
 def _command_allowed(platform_name, source):
-    """Re-check the gateway allowlist and home chat for any non-local platform."""
+    """Re-check the Telegram allowlist and home chat for any non-local platform."""
     if platform_name in LOCAL_PLATFORMS:
         return True
+    if platform_name != "telegram":
+        return False
     if source is None or not getattr(source, "user_id", None) or _BRIDGE is None:
         return False
     chat_id = getattr(source, "chat_id", None)

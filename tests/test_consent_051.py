@@ -419,6 +419,16 @@ class Consent051Tests(unittest.TestCase):
         self.assertEqual([item["id"] for item in consent.open_requests()], [request["id"]])
         self.assertIn("Hermes didn't answer", reply)
 
+    def test_item9_consents_rejects_non_telegram_remote_platform(self):
+        self.make_request()
+        ask = Mock(return_value="approve")
+        cards._CTX = SimpleNamespace(ask_choice=ask)
+        source = SimpleNamespace(user_id="1", chat_id="1", chat_type="dm", thread_id=None)
+        reply = cards._cmd_consents("", platform="discord", source=source)
+        self.assertEqual(reply, "You are not allowed to view DVC approvals here.")
+        ask.assert_not_called()
+        self.assertIsNone(consent.load_grant(self.repo))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
