@@ -55,7 +55,7 @@ function formatSummary(items) {
     const reviewer = item.reviewer ? ' (' + item.reviewer + ')' : ''
     return {
       title: 'DVC approval waiting',
-      body: label + reviewer + ' — click to open /consents'
+      body: label + reviewer + ' — Click to review, or type /consents in chat.'
     }
   }
   const names = items.map(function (item) {
@@ -63,7 +63,7 @@ function formatSummary(items) {
   })
   return {
     title: items.length + ' DVC approvals waiting',
-    body: names.join(', ') + ' — click to open /consents'
+    body: names.join(', ') + ' — Click to review, or type /consents in chat.'
   }
 }
 

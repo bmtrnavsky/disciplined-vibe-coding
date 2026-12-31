@@ -544,9 +544,11 @@ class DesktopPluginJsTests(unittest.TestCase):
         self.assertEqual(out["hostCalls"], [])
         self.assertEqual(len(out["osCalls"]), 2)
         self.assertIn("alpha", out["osCalls"][0]["body"])
+        self.assertIn("Click to review, or type /consents in chat.", out["osCalls"][0]["body"])
         self.assertTrue(out["osCalls"][0]["hasOnActivate"])
         self.assertEqual(out["osCalls"][0]["actionsCount"], 0)
         self.assertIn("beta", out["osCalls"][1]["body"])
+        self.assertIn("Click to review, or type /consents in chat.", out["osCalls"][1]["body"])
         self.assertNotIn("alpha", out["osCalls"][1]["body"])
 
     def test_foreground_uses_host_notify_once_and_no_repeat(self):
@@ -562,6 +564,7 @@ class DesktopPluginJsTests(unittest.TestCase):
         self.assertEqual(out["osCalls"], [])
         self.assertEqual(len(out["hostCalls"]), 1)
         self.assertIn("gamma", out["hostCalls"][0]["message"])
+        self.assertIn("Click to review, or type /consents in chat.", out["hostCalls"][0]["message"])
         self.assertTrue(out["hostCalls"][0]["hasAction"])
 
     def test_clicking_notifications_invokes_consents_without_args(self):
@@ -613,6 +616,7 @@ class DesktopPluginJsTests(unittest.TestCase):
         self.assertEqual(len(out["osCalls"]), 1)
         self.assertIn("one", out["osCalls"][0]["body"])
         self.assertIn("two", out["osCalls"][0]["body"])
+        self.assertIn("Click to review, or type /consents in chat.", out["osCalls"][0]["body"])
 
     def test_backend_error_is_silent_and_keeps_seen_ids(self):
         req_a = {"id": "5656565656565656", "repo": "C:/repos/eta", "reviewer": "openai/gpt-5"}
