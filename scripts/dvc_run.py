@@ -64,11 +64,13 @@ packet kept. `--review-only` then reviews that saved work without rebuilding.
 Exit codes: 0 SUCCEEDED, 1 FAILED, 2 NOT BUILT, 3 REFUSED (the workdir
 holds a FAILED run, which `--fresh` overrides; or `--review-only` has no
 saved work to review), 4 NEEDS INPUT (a parked grill) or NEEDS CONSENT,
-5 OUT OF SCOPE (the spec's rung is above the runner's ceiling).
+5 OUT OF SCOPE (the spec's rung is above the runner's ceiling), 6 NO CODE
+(nothing to review), 7 SETUP NEEDED (stopped before Build), 8 BUSY (another
+run holds this folder), 9 PARTLY REVIEWED (some code was not sent).
 
-Report: exits 0, 1, 2, 4 and 5 write `.pipeline/run-report.md` via
+Report: exits 0, 1, 2, 4, 5, 6, 7 and 9 write `.pipeline/run-report.md` via
 `dvc_report.py` and print `report: <path>` as the last line (a refusal,
-exit 3, and a command-line usage error write none), so Brad can find what happened
+exit 3, BUSY, exit 8, and a command-line usage error write none), so Brad can find what happened
 without having watched. A stopped run says FAILED or NOT BUILT in
 plain words, never "completed with notes".
 
