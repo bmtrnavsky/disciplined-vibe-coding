@@ -563,14 +563,6 @@ def _read_destination(cfg, workdir, cache=None):
         raise LookupUnavailable(HERMES_UNAVAILABLE_TEXT) from exc
 
 
-def _where_or_none(cfg, workdir, cache=None):
-    """Compute destination or return None when settings cannot be read."""
-    try:
-        return _read_destination(cfg, workdir, cache)
-    except LookupUnavailable:
-        return None
-
-
 def normalize_allow(globs):
     """Normalized, deduplicated, sorted list of --allow glob patterns."""
     return sorted({str(glob).replace("\\", "/") for glob in (globs or [])
