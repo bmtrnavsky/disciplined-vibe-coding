@@ -2792,6 +2792,9 @@ class Context:
 print("a line Hermes itself prints")
 if FAKE_ANSWER == "off":
     sys.exit(2)
+os.environ["HERMES_REAL_HOME"] = str(home)
+os.environ["HOME"] = str(home)
+os.environ["USERPROFILE"] = str(home)
 spec = importlib.util.spec_from_file_location("plugin", profile / "plugins/dvc/__init__.py")
 plugin = importlib.util.module_from_spec(spec); spec.loader.exec_module(plugin)
 plugin.register(Context())
@@ -2801,8 +2804,12 @@ sys.exit(commands[sys.argv[-1]](None))
 """
 
     def setUp(self):
+        """Create a temp Hermes home and verify real ~/.dvc stays unchanged."""
         self.home = Path(tempfile.mkdtemp(prefix="dvc-hermes-"))
         self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
+        real_dvc = _os_dvc_dir()
+        before = _snapshot_dvc_tree(real_dvc)
+        self.addCleanup(_assert_real_dvc_unchanged, self, real_dvc, before)
 
     def install(self, profile="turing"):
         """This pack as a plugin of that profile; returns its folder."""
@@ -3043,6 +3050,21 @@ sys.exit(commands[sys.argv[-1]](None))
                      "import dvc_hermes; print(dvc_hermes.installed_in())",
                      str(scripts)], capture_output=True, text=True)
                 self.assertEqual(asked.stdout.strip(), str(expected), asked.stderr)
+
+    def test_hermes_standin_does_not_write_to_real_dvc_home(self):
+        """Stand-in plugin registration must not touch the caller's real ~/.dvc."""
+        self.add_hermes()
+        plugin = self.install()
+        fake_real = self.home / "fake-real-home"
+        fake_real.mkdir()
+        env_patch = {"USERPROFILE": str(fake_real), "HOME": str(fake_real)}
+        with mock.patch.dict(os.environ, env_patch):
+            dvc_hermes.ask(plugin.parent.parent, self.home / "job", "sys", "usr")
+        self.assertFalse((fake_real / ".dvc").exists(),
+                         "stand-in plugin.register wrote into simulated real ~/.dvc")
+        status_file = self.home / ".dvc" / "consent" / "adapter-status.json"
+        self.assertTrue(status_file.is_file(),
+                        "expected stand-in adapter-status.json under temp home")
 
     def test_an_older_hermes_still_gets_the_skills(self):
         from unittest import mock
@@ -4275,8 +4297,12 @@ class TestNamedProfileAndSetup(unittest.TestCase):
     HERMES = TestHermesReviewer.HERMES
 
     def setUp(self):
+        """Create a temp Hermes home and verify real ~/.dvc stays unchanged."""
         self.home = Path(tempfile.mkdtemp(prefix="dvc-hermes-"))
         self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
+        real_dvc = _os_dvc_dir()
+        before = _snapshot_dvc_tree(real_dvc)
+        self.addCleanup(_assert_real_dvc_unchanged, self, real_dvc, before)
 
     def clone(self, work, flags, env=None):
         clean = {k: v for k, v in os.environ.items()
@@ -6829,6 +6855,76 @@ class DesktopPrompt(ConsentCase):
         self.assertIn(opened[0].split("/")[3], out.getvalue())
 
 
+def _os_dvc_dir():
+    """Return the account's real ~/.dvc path ignoring HERMES_REAL_HOME."""
+    if os.name == "nt":
+        user_home = os.environ.get("USERPROFILE", "").strip()
+        if user_home:
+            return Path(user_home) / ".dvc"
+    else:
+        try:
+            import pwd
+            user_home = pwd.getpwuid(os.getuid()).pw_dir
+            if user_home:
+                return Path(user_home) / ".dvc"
+        except (ImportError, KeyError, OSError):
+            pass
+    return Path.home() / ".dvc"
+
+
+def _snapshot_dvc_tree(folder):
+    """Return a read-only map of relative paths to (is_dir, size, mtime_ns), or None."""
+    if not folder.exists():
+        return None
+    root_stat = folder.lstat()
+    snapshot = {".": (folder.is_dir(), root_stat.st_size, root_stat.st_mtime_ns)}
+    for entry in sorted(folder.rglob("*")):
+        rel_path = entry.relative_to(folder).as_posix()
+        stat = entry.lstat()
+        snapshot[rel_path] = (entry.is_dir(), stat.st_size, stat.st_mtime_ns)
+    return snapshot
+
+
+def _diff_dvc_snapshots(before, after):
+    """Return a sorted list of created, deleted, or modified entries between snapshots."""
+    if before is None and after is None:
+        return []
+    if before is None:
+        return ["created " + name for name in sorted(after)]
+    if after is None:
+        return ["deleted " + name for name in sorted(before)]
+    changes = []
+    for name in sorted(set(before) | set(after)):
+        if name not in before:
+            changes.append("created " + name)
+        elif name not in after:
+            changes.append("deleted " + name)
+        elif before[name] != after[name]:
+            changes.append("modified " + name)
+    return changes
+
+
+def _assert_real_dvc_unchanged(case, real_dvc, before):
+    """Fail the test case if anything in the real ~/.dvc folder changed."""
+    after = _snapshot_dvc_tree(real_dvc)
+    changes = _diff_dvc_snapshots(before, after)
+    case.assertEqual(changes, [], f"real {real_dvc} changed: {changes}")
+
+
+def _run_suite_checking_real_dvc():
+    """Run the unittest suite and fail if the real ~/.dvc directory changed."""
+    real_dvc = _os_dvc_dir()
+    before = _snapshot_dvc_tree(real_dvc)
+    result = unittest.main(verbosity=2, exit=False).result
+    after = _snapshot_dvc_tree(real_dvc)
+    changes = _diff_dvc_snapshots(before, after)
+    if changes:
+        print(f"FAIL: real {real_dvc} changed during test run: {changes}",
+              file=sys.stderr)
+        return 1
+    return 0 if result.wasSuccessful() else 1
+
+
 def load_tests(loader, tests, pattern):
     """Wire the split 0.5.1 test modules into the normal behavioural suite."""
     suite = unittest.TestSuite([tests])
@@ -6838,4 +6934,4 @@ def load_tests(loader, tests, pattern):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    sys.exit(_run_suite_checking_real_dvc())
