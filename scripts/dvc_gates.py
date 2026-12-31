@@ -202,14 +202,19 @@ SPEC_SECTION_PROMPTS = {
     "Consequences": "What changes or could break if we build exactly this?",
     "Alternatives considered": "What else solves this, and why is this option stronger?",
 }
+_SPEC_PROMPT_TEXTS = frozenset(
+    " ".join(prompt.split()).casefold() for prompt in SPEC_SECTION_PROMPTS.values()
+)
 
 
 def _is_spec_section_content(line):
-    """True when a line carries real spec prose, not a blank or placeholder."""
+    """True when a line carries real spec prose, not a blank, placeholder, or template prompt."""
     if not _is_plan_content(line):
         return False
     cleaned = BULLET_RE.sub("", line.strip()).strip()
-    return not PLACEHOLDER_RE.match(cleaned)
+    if PLACEHOLDER_RE.match(cleaned):
+        return False
+    return " ".join(cleaned.split()).casefold() not in _SPEC_PROMPT_TEXTS
 
 
 def check_spec_sections(workdir):

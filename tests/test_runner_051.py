@@ -404,6 +404,40 @@ class TestSpecSectionsCheck(RunnerBaseCase):
         self.assertEqual(exit_code, 0)
         self.assertTrue(self.calls)
 
+    def test_pasted_template_prompts_still_stop_setup_needed(self):
+        """Pasting spec_sections_template unchanged must still stop with exit 7 (SETUP NEEDED)."""
+        import dvc_gates
+        self._approve()
+        template = dvc_gates.spec_sections_template()
+        self._write_spec(
+            "# To-spec (micro)\n\n"
+            "Job: Add hello.py that prints hello\n\n"
+            "rung: micro-spec\n\n"
+            + template + "\n"
+        )
+        exit_code, output = self._run_pipeline(allow_thin_spec=False)
+        self.assertEqual(exit_code, 7, output)
+        self.assertIn("SETUP NEEDED", output)
+        self.assertIn("Consequences", output)
+        self.assertIn("Alternatives considered", output)
+        self.assertFalse(self.calls)
+
+        # Single section containing only the prompt (different spacing/case) also fails.
+        self._write_spec(
+            "# To-spec (micro)\n\n"
+            "Job: Add hello.py that prints hello\n\n"
+            "rung: micro-spec\n\n"
+            "## Consequences\n"
+            "- Adds hello.py with no impact on existing callers.\n\n"
+            "## Alternatives considered\n"
+            "*   WHAT ELSE solves this, and why is this option stronger?  \n"
+        )
+        partial_code, partial_output = self._run_pipeline(allow_thin_spec=False)
+        self.assertEqual(partial_code, 7, partial_output)
+        self.assertIn("Alternatives considered", partial_output)
+        self.assertNotIn("missing: Consequences", partial_output)
+        self.assertFalse(self.calls)
+
 
 class TestRunnerStageLogWithDoneHook(RunnerBaseCase):
     """Item 11: runner logs real gate results so dvc_done allows passing jobs only."""
