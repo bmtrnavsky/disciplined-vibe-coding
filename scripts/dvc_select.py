@@ -27,6 +27,7 @@ DENIED_NAMES = (".env*", "*.pem", "*.key", "id_rsa*", "*.pfx", ".npmrc",
 
 WITHHELD = "withheld: looks like a secret"
 NEEDS_ALLOW_REASON = "not covered by an approved --allow pattern"
+NEEDS_OPT_IN_REASON = "new untracked file needs an approved --allow pattern"
 
 SECRET_PATTERNS = tuple(re.compile(pattern) for pattern in (
     rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----",
@@ -211,7 +212,7 @@ def _review_sources(workdir, changed, since, include, pending, pending_reasons):
     for rel in sorted(changed):
         sources.append((rel, False))
     for rel in sorted(pending or ()):
-        if rel not in changed_set and reasons_map.get(rel) == NEEDS_ALLOW_REASON:
+        if rel not in changed_set and reasons_map.get(rel) == NEEDS_OPT_IN_REASON:
             held_back_pending.add(rel)
         sources.append((rel, False))
     if since:
@@ -238,7 +239,7 @@ def review_plan(workdir, changed=None, since=None, include=(), pending=(),
     adds untracked files matching its globs, but only when a pattern the user
     approved in the grant (``allow_globs``) matches the file. ``pending`` are
     files an earlier review did not pass, kept until one passes; entries whose
-    ``pending_reasons`` value is ``NEEDS_ALLOW_REASON`` stay held back until an
+    ``pending_reasons`` value is ``NEEDS_OPT_IN_REASON`` stay held back until an
     approved ``allow_globs`` pattern covers them or a later build changes them.
 
     Ignored, skipped and nested-repository files never enter the set, whatever
@@ -276,7 +277,7 @@ def review_plan(workdir, changed=None, since=None, include=(), pending=(),
                 not allow_globs or not allowed(rel, allow_globs)):
             if rel not in left_out_paths:
                 left_out_paths.add(rel)
-                left_out.append({"path": rel, "why": NEEDS_ALLOW_REASON,
+                left_out.append({"path": rel, "why": NEEDS_OPT_IN_REASON,
                                  "partial": True})
             continue
         if allow_globs and not allowed(rel, allow_globs):

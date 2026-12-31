@@ -244,10 +244,12 @@ def _is_headless_loop(loop):
 def _check_loop(loop, required, stage_limit=None, before=None):
     """Return (loop_is_clean, reason). The rule order is deliberate."""
     if _is_headless_loop(loop):
-        reason = (_stage_ran_early(loop, stage_limit, before, HEADLESS_STAGES)
+        active_limit = HEADLESS_STAGES.index(before) if before else None
+        active_required = HEADLESS_STAGES[:active_limit] if before else HEADLESS_STAGES
+        reason = (_stage_ran_early(loop, active_limit, before, HEADLESS_STAGES)
                   or _step_back_without_fail(loop, HEADLESS_STAGES)
-                  or _fail_never_cleared(loop, stage_limit, HEADLESS_STAGES)
-                  or _stage_never_logged(loop, required, before))
+                  or _fail_never_cleared(loop, active_limit, HEADLESS_STAGES)
+                  or _stage_never_logged(loop, active_required, before))
     else:
         reason = (_stage_ran_early(loop, stage_limit, before)
                   or _build_without_teardown(loop)
@@ -293,8 +295,10 @@ def check(workdir, before=None):
         return False, (f"loop {loop_count} of {loop_count}: {reason}" if loop_count > 1 else reason)
 
     bypasses = sum(1 for r in records if r.get("result") == "BYPASS")
+    active_stages = HEADLESS_STAGES if _is_headless_loop(loops[-1]) else STAGES
+    active_required = active_stages[:active_stages.index(before)] if before else active_stages
     scope = f"before {before}" if before else "whole pipeline"
-    return True, (f"{scope}: {len(required)} stage(s) passed or bypassed "
+    return True, (f"{scope}: {len(active_required)} stage(s) passed or bypassed "
                   f"({bypasses} logged bypass(es)); {loop_count} loop(s)")
 
 

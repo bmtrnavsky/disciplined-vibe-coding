@@ -1107,31 +1107,43 @@ def _partial_pending_entries(selection):
     return paths, reasons
 
 
+PENDING_REVIEW_REASON = "review not yet passed"
+FAILED_REVIEW_REASON = "review failed"
+
+
 def _planned_pending_entries(selection, pending, pending_reasons, changed):
     """Paths and reasons to persist before the first model call."""
     planned_paths = set(pending) | set(selection.get("code", ()))
     changed_set = set(changed or ())
     planned_reasons = {
         path: reason for path, reason in (pending_reasons or {}).items()
-        if not (path in changed_set and reason == dvc_select.NEEDS_ALLOW_REASON)
+        if not (path in changed_set and reason == dvc_select.NEEDS_OPT_IN_REASON)
     }
     for entry in selection.get("left_out", []):
         if entry.get("partial"):
             planned_paths.add(entry["path"])
             if entry.get("why"):
                 planned_reasons[entry["path"]] = entry["why"]
+    for path in planned_paths:
+        if path in changed_set and planned_reasons.get(path) == dvc_select.NEEDS_OPT_IN_REASON:
+            planned_reasons[path] = PENDING_REVIEW_REASON
+        planned_reasons.setdefault(path, PENDING_REVIEW_REASON)
     return planned_paths, planned_reasons
 
 
-def _save_review_pending(workdir, planned_paths, planned_reasons, selection):
-    """Persist planned, sent, and partial files when review does not pass."""
+def _save_review_pending(workdir, planned_paths, planned_reasons, selection, outcome):
+    """Persist planned, sent, and partial files with a reason for each path."""
+    sent_code = set(selection.get("sent_code", ()))
     left_for_pending, left_reasons = _partial_pending_entries(selection)
+    all_paths = planned_paths | sent_code | set(left_for_pending)
     kept_reasons = dict(planned_reasons)
+    if outcome.get("rule") != "review-error":
+        for path in sent_code:
+            kept_reasons[path] = FAILED_REVIEW_REASON
     kept_reasons.update(left_reasons)
-    dvc_report.save_pending(
-        workdir,
-        planned_paths | set(selection.get("sent_code", [])) | set(left_for_pending),
-        kept_reasons)
+    for path in all_paths:
+        kept_reasons.setdefault(path, PENDING_REVIEW_REASON)
+    dvc_report.save_pending(workdir, all_paths, kept_reasons)
 
 
 def _stop_unless_review_passed(args, workdir, run_record, spec_at_define,
@@ -1184,7 +1196,8 @@ def _stop_unless_review_passed(args, workdir, run_record, spec_at_define,
                      f"goldfish loop PASS{stub_mark}, no standing objection",
                      "Verify")
         return None
-    _save_review_pending(workdir, planned_paths, planned_reasons, sel)
+    _save_review_pending(workdir, planned_paths, planned_reasons, sel,
+                         state.get("outcome") or {})
     gate_or_stop(workdir, run_record, "G4", "teardown/goldfish-pass", False,
                  f"goldfish loop ended in FAILURE{stub_mark} "
                  "(see objections above)",

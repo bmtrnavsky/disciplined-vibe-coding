@@ -156,7 +156,7 @@ class TestPendingOptInReasons(RunnerBaseCase):
         self.assertTrue(all("draft.py" not in files for _, files in self.calls))
         reasons = report.load_pending_reasons(self.repo)
         self.assertIn("draft.py", reasons)
-        self.assertEqual(reasons["draft.py"], selection.NEEDS_ALLOW_REASON)
+        self.assertEqual(reasons["draft.py"], selection.NEEDS_OPT_IN_REASON)
         self.calls.clear()
         second_code, _ = self._run_pipeline(outputs={"other.py": "print(3)\n"})
         self.assertEqual(second_code, 9)
@@ -165,7 +165,7 @@ class TestPendingOptInReasons(RunnerBaseCase):
         self.assertIn("draft.py", report.load_pending(self.repo))
         self.assertEqual(
             report.load_pending_reasons(self.repo).get("draft.py"),
-            selection.NEEDS_ALLOW_REASON,
+            selection.NEEDS_OPT_IN_REASON,
         )
 
     def test_held_back_file_is_sent_once_allow_pattern_covers_it(self):
@@ -189,6 +189,24 @@ class TestPendingOptInReasons(RunnerBaseCase):
         exit_code, _ = self._run_pipeline(outputs={"draft.py": "print('updated')\n"})
         self.assertEqual(exit_code, 0)
         self.assertTrue(all("draft.py" in files for _, files in self.calls))
+        self.assertEqual(report.load_pending(self.repo), [])
+
+    def test_tracked_since_file_excluded_by_narrow_allow_runs_under_repo_wide_grant(self):
+        self._approve(patterns=["app.py"])
+        (self.repo / "tracked.py").write_text("print(2)\n", encoding="utf-8")
+        selection.git_changed_since.return_value = ["tracked.py"]
+        first_code, _ = self._run_pipeline("--since", "HEAD", outputs={"app.py": "print(1)\n"})
+        self.assertEqual(first_code, 9)
+        self.assertEqual(
+            report.load_pending_reasons(self.repo).get("tracked.py"),
+            selection.NEEDS_ALLOW_REASON,
+        )
+        selection.git_changed_since.return_value = []
+        self._approve(patterns=())
+        self.calls.clear()
+        second_code, _ = self._run_pipeline(outputs={"app.py": "print(3)\n"})
+        self.assertEqual(second_code, 0)
+        self.assertTrue(all("tracked.py" in files for _, files in self.calls))
         self.assertEqual(report.load_pending(self.repo), [])
 
 
@@ -221,6 +239,10 @@ class TestPendingSurvivesOutagesAndParking(RunnerBaseCase):
         exit_code, _ = self._run_pipeline()
         self.assertEqual(exit_code, 1)
         self.assertIn("hello.py", report.load_pending(self.repo))
+        self.assertEqual(
+            report.load_pending_reasons(self.repo).get("hello.py"),
+            runner.PENDING_REVIEW_REASON,
+        )
 
     def test_round_two_outage_preserves_round_one_rejection(self):
         self._approve()
@@ -229,6 +251,21 @@ class TestPendingSurvivesOutagesAndParking(RunnerBaseCase):
         exit_code, _ = self._run_pipeline()
         self.assertEqual(exit_code, 1)
         self.assertIn("hello.py", report.load_pending(self.repo))
+        self.assertEqual(
+            report.load_pending_reasons(self.repo).get("hello.py"),
+            runner.PENDING_REVIEW_REASON,
+        )
+
+    def test_review_failure_records_failed_reason(self):
+        self._approve()
+        self.first_reply = "FAIL"
+        exit_code, _ = self._run_pipeline()
+        self.assertEqual(exit_code, 1)
+        self.assertIn("hello.py", report.load_pending(self.repo))
+        self.assertEqual(
+            report.load_pending_reasons(self.repo).get("hello.py"),
+            runner.FAILED_REVIEW_REASON,
+        )
 
     def test_older_pending_file_survives_round_one_outage(self):
         self._approve()
@@ -431,6 +468,24 @@ class TestRunnerStageLogWithDoneHook(RunnerBaseCase):
         spoof_passed, spoof_reason = dvc_stage.check(spoof_dir)
         self.assertFalse(spoof_passed)
         self.assertIn("pre-build gate", spoof_reason)
+
+    def test_headless_check_before_uses_headless_stage_order(self):
+        import dvc_stage
+        headless_dir = self._make_folder("headless-before")
+        for stage, gate in (("Define", "G1"), ("Economy", "G2"), ("Plan", "G3")):
+            dvc_stage.log(headless_dir, stage, gate, "PASS", "ok",
+                          mode="headless", run_id="run-1")
+        passed, reason = dvc_stage.check(headless_dir, before="Build")
+        self.assertTrue(passed, reason)
+        self.assertIn("3 stage(s)", reason)
+        teardown_ok, teardown_reason = dvc_stage.check(headless_dir, before="Teardown")
+        self.assertFalse(teardown_ok)
+        self.assertIn("Build", teardown_reason)
+        dvc_stage.log(headless_dir, "Build", "G5", "PASS", "built",
+                      mode="headless", run_id="run-1")
+        teardown_ok, teardown_reason = dvc_stage.check(headless_dir, before="Teardown")
+        self.assertTrue(teardown_ok, teardown_reason)
+        self.assertIn("4 stage(s)", teardown_reason)
 
 
 if __name__ == "__main__":
