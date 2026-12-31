@@ -222,7 +222,7 @@ def grill_parked(workdir, job_description):
 
 
 def cmd_define(workdir, job_description, should_overwrite_grilled=False,
-               allow_thin_spec=False):
+               allow_thin_spec=False, run_id=None):
     """Define stage: write the short spec (or keep a caller/grilled one) and lock it.
 
     Returns the spec's hash, or None when it could not be locked.
@@ -254,7 +254,8 @@ def cmd_define(workdir, job_description, should_overwrite_grilled=False,
             # unlogged bypass is a pipeline defect).
             dvc_stage.log(workdir, "Define", "G1", "BYPASS",
                           "operator flag replaced a grilled spec",
-                          by="operator", bypass_reason="--overwrite-grilled-spec")
+                          by="operator", bypass_reason="--overwrite-grilled-spec",
+                          mode="headless" if run_id else None, run_id=run_id)
             print("spec: BYPASS — operator flag replaced a grilled spec; "
                   "logged in .pipeline/stages.jsonl", flush=True)
         spec.write_text(
@@ -346,6 +347,17 @@ def cmd_teardown_review(workdir, run_id, spec_at_define, test_mode=False,
     return state
 
 
+GATE_TO_STAGE = {
+    "G1": "Define",
+    "G2": "Economy",
+    "G3": "Plan",
+    "G4": "Teardown",
+    "G5": "Build",
+    "G6": "Verify",
+    "G7": "Verify",
+}
+
+
 def gate_or_stop(workdir, run_record, gate_id, name, gate_passed, reason, next_stage,
                  should_record=True):
     """Evaluate one gate: pass records PASS, fail records FAIL.
@@ -355,11 +367,16 @@ def gate_or_stop(workdir, run_record, gate_id, name, gate_passed, reason, next_s
     should_record=False prints the line without touching the report record --
     for Verify's own mapping line, which main() already recorded.
     """
+    result = "PASS" if gate_passed else "FAIL"
     if should_record:
         run_record["gates"].append({"id": gate_id, "name": name,
-                                   "outcome": "PASS" if gate_passed else "FAIL",
+                                   "outcome": result,
                                    "reason": reason})
-    dvc_gates.wayfinder_append(workdir, gate_id, "PASS" if gate_passed else "FAIL", reason)
+        stage_name = GATE_TO_STAGE.get(gate_id)
+        if stage_name and run_record.get("run_id"):
+            dvc_stage.log(workdir, stage_name, gate_id, result, reason,
+                          mode="headless", run_id=run_record["run_id"])
+    dvc_gates.wayfinder_append(workdir, gate_id, result, reason)
     if gate_passed:
         print(f"GATE PASS: {gate_id} {name} — {reason}.", flush=True)
         return True
@@ -799,11 +816,11 @@ def _stop_if_grill_parked(args, workdir, run_record):
                      "written and nothing was built.", 4)
 
 
-def _stop_unless_spec_defined(args, workdir, run_record):
+def _stop_unless_spec_defined(args, workdir, run_record, run_id=None):
     """Define stage, rung ceiling, and required spec sections check."""
     locked_hash = cmd_define(
         workdir, args.job, args.overwrite_grilled_spec,
-        allow_thin_spec=args.allow_thin_spec)
+        allow_thin_spec=args.allow_thin_spec, run_id=run_id)
     if locked_hash is None:
         return _stop_run(workdir, run_record, "FAILED",
                          "The run failed at Define: the spec "
@@ -1246,10 +1263,10 @@ def _run_pipeline(args, workdir, run_record, start_time):
     exit_code = _stop_if_grill_parked(args, workdir, run_record)
     if exit_code is not None:
         return exit_code
-    exit_code = _stop_unless_spec_defined(args, workdir, run_record)
+    run_id = dvc_goldfish.make_run_id()
+    exit_code = _stop_unless_spec_defined(args, workdir, run_record, run_id=run_id)
     if exit_code is not None:
         return exit_code
-    run_id = dvc_goldfish.make_run_id()
     run_record["run_id"] = run_id
     print(f"run: {run_id}", flush=True)
     exit_code = _stop_unless_plan_ready(args, workdir, run_record)

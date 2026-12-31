@@ -414,6 +414,24 @@ class TestRunnerStageLogWithDoneHook(RunnerBaseCase):
         decision = self._done_decision("card-fail", started_at)
         self.assertEqual(decision.get("action"), "block")
 
+    def test_interactive_and_missing_run_id_still_require_pre_build_teardown(self):
+        import dvc_stage
+        interactive_dir = self._make_folder("interactive")
+        for stage, gate in (("Define", "G1"), ("Economy", "G2"), ("Plan", "G3"),
+                            ("Build", "G5"), ("Teardown", "G4"), ("Verify", "G7")):
+            dvc_stage.log(interactive_dir, stage, gate, "PASS", "out of order")
+        passed, reason = dvc_stage.check(interactive_dir)
+        self.assertFalse(passed)
+        self.assertIn("pre-build gate", reason)
+
+        spoof_dir = self._make_folder("spoof")
+        for stage, gate in (("Define", "G1"), ("Economy", "G2"), ("Plan", "G3"),
+                            ("Build", "G5"), ("Teardown", "G4"), ("Verify", "G7")):
+            dvc_stage.log(spoof_dir, stage, gate, "PASS", "no run id", mode="headless")
+        spoof_passed, spoof_reason = dvc_stage.check(spoof_dir)
+        self.assertFalse(spoof_passed)
+        self.assertIn("pre-build gate", spoof_reason)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
