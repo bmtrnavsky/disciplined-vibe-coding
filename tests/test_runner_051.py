@@ -732,6 +732,66 @@ class TestAutoFiledAndDeduplicatedConsentRequests(RunnerBaseCase):
         self.assertEqual(resumed_code, 0, resumed_output)
         self.assertTrue(self.calls)
 
+    def _assert_park_fallback_recovers_on_review_only(self, error_patch_target, error):
+        """Verify parking survives a find-or-file error and --review-only skips rebuild."""
+        with patch(error_patch_target, side_effect=error):
+            exit_code, output = self._run_pipeline("--allow-thin-spec")
+        self.assertEqual(exit_code, 4, output)
+        parked_path = runner._parked_path(self.repo)
+        self.assertTrue(parked_path.is_file(), f"missing parked file: {parked_path}")
+        parked = runner._load_parked(self.repo)
+        self.assertIsNotNone(parked)
+        self.assertEqual(parked["job"], "Add hello.py that prints hello")
+        self.assertIn("hello.py", parked["changed"])
+        self.assertIn("STOP: NEEDS CONSENT — waiting for approval.", output)
+        self.assertIn(f"Repo: {consent.repo_path(self.repo)}", output)
+        self.assertIn('dvc_consent.py" grant --workdir', output)
+        self.assertIn("--review-only", output)
+        self.assertIsNone(re.search(r"^Request:\s+", output, re.M), output)
+        fallback_lines = [
+            line for line in output.splitlines()
+            if "could not be filed" in line
+        ]
+        self.assertEqual(len(fallback_lines), 1, output)
+        self.assertIn("dvc_consent.py", fallback_lines[0])
+        self.assertIn("request", fallback_lines[0])
+        self.assertIn(str(self.repo.resolve()), fallback_lines[0])
+        self.assertFalse(self.calls)
+
+        self._approve()
+        build_calls = []
+
+        def forbid_build(folder, command):
+            build_calls.append(command)
+            raise AssertionError("build command must not re-run during --review-only")
+
+        buffer = io.StringIO()
+        with patch.object(runner, "cmd_build", forbid_build), \
+                contextlib.redirect_stdout(buffer):
+            resumed_code = runner.main([
+                "--workdir", str(self.repo),
+                "--hermes-profile", str(self.profile),
+                "--review-only",
+            ])
+        resumed_output = buffer.getvalue()
+        self.assertEqual(resumed_code, 0, resumed_output)
+        self.assertEqual(build_calls, [])
+        self.assertTrue(self.calls)
+
+    def test_park_for_consent_fallback_on_oserror(self):
+        """An OSError while finding the waiting request still parks and resumes cleanly."""
+        self._assert_park_fallback_recovers_on_review_only(
+            "dvc_consent.find_open_request",
+            OSError("disk full reading pending requests"),
+        )
+
+    def test_park_for_consent_fallback_on_hermes_review_error(self):
+        """A HermesReviewError while filing the waiting request still parks and resumes cleanly."""
+        self._assert_park_fallback_recovers_on_review_only(
+            "dvc_consent.write_request",
+            hermes.HermesReviewError("hermes config lookup failed"),
+        )
+
 
 class TestInstalledProfileConsentRequest(unittest.TestCase):
     """Item 14: installed Hermes profile config is JSON-serializable for requests."""

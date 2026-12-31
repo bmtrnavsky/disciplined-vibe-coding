@@ -1048,14 +1048,31 @@ def _park_for_consent(args, workdir, run_record, spec_at_define, declared, stop,
         allow = grant["allow"] if grant else ()
         approve = dvc_consent.grant_command(
             workdir, cfg, allow, hermes_profile=args.hermes_profile)
-        with dvc_consent._request_lock():
-            matching_id = _matching_open_request_id(repo, destination, allow)
-            if matching_id is None:
-                request = dvc_consent.write_request(
-                    workdir, cfg, destination, allow, dvc_env.agent_program())
-                matching_id = request["id"]
+        matching_id = None
+        filing_error = None
+        try:
+            with dvc_consent._request_lock():
+                matching_id = _matching_open_request_id(repo, destination, allow)
+                if matching_id is None:
+                    request = dvc_consent.write_request(
+                        workdir, cfg, destination, allow, dvc_env.agent_program())
+                    matching_id = request["id"]
+        except (OSError, dvc_hermes.HermesReviewError) as exc:
+            matching_id = None
+            filing_error = " ".join(str(exc).split())
         block = dvc_consent.approval_message(
             repo, destination, approve, request_id=matching_id, review_cmd=review)
+        if filing_error is not None:
+            request_cmd = f'python "{scripts / "dvc_consent.py"}" request {where_flag}'
+            for glob in allow:
+                request_cmd += f' --allow "{glob}"'
+            if args.hermes_profile:
+                request_cmd += f' --hermes-profile "{args.hermes_profile}"'
+            elif "hermes_profile" not in cfg:
+                request_cmd += f' --base-url "{cfg["base_url"]}" --model "{cfg["model"]}"'
+            detail = f" ({filing_error})" if filing_error else ""
+            block += (f"\nNote: the waiting request could not be filed{detail}; "
+                      f"run {request_cmd}")
         print(f"{block}\nReason: {stop}", flush=True)
         return _stop_run(
             workdir, run_record, "NEEDS CONSENT",
