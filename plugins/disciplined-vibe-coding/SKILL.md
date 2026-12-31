@@ -188,7 +188,7 @@ the card: it writes a waiting request and exits NEEDS CONSENT (4). Never run
 `dvc_consent.py grant` yourself; the approval is the user's. A run that ends
 NEEDS CONSENT (exit 4) has not failed: block the card for input and give the
 user the commands the run printed (the phone card appears when the Hermes
-gateway is running; otherwise run the terminal grant).
+gateway is running; otherwise the user runs the terminal grant).
 
 **Which model reviews (Hermes).** Hermes makes the unattended review call, so any
 model this profile can use will do and DVC needs no key. Never ask for one. With

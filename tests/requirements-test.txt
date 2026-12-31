@@ -1,3 +1,6 @@
-# Test-only dependency for tests/dvc_behavioural.py property tests.
-# Runtime scripts stay standard-library only.
+# Test-only dependencies for tests/dvc_behavioural.py: property tests
+# (hypothesis) and the phone approval cards (python-telegram-bot).
+# Runtime scripts stay standard-library only; Hermes supplies its own
+# Telegram library to the approval cards.
 hypothesis>=6.100,<7
+python-telegram-bot>=22

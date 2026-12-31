@@ -43,7 +43,9 @@ and artifacts: `plugins/disciplined-vibe-coding/SKILL.md`. Using another
 agent? See `READERS.md`.
 
 What the loop refuses is covered by `tests/dvc_behavioural.py` (324/324
-green; run it with `python tests/dvc_behavioural.py`): no building before
+green; install the test packages once with
+`python -m pip install -r tests/requirements-test.txt`, then run
+`python tests/dvc_behavioural.py`): no building before
 done is written down, no shipping past a failed check, no claiming success
 because a command did not error, no committing secrets, no rounding a
 near-miss up to good enough.

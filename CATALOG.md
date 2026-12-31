@@ -37,7 +37,7 @@ capabilities:
 
 ## Disclosure lines for the PR description (rule 13)
 
-- Skill content is Markdown: ten stage skills under `skills/`, a pipeline
+- Skill content is Markdown: thirteen skills under `skills/`, a pipeline
   overlay under `plugins/disciplined-vibe-coding/`. No binaries, no
   runtime dependencies, no background processes, no telemetry.
 - Network use from this pack's own code is only in the optional unattended

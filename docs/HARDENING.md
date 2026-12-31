@@ -35,11 +35,12 @@ lacks the host internals the adapter logs an ERROR, writes
 
 ## Behavior-to-test table (fixes A–G and N1–N8)
 
-Every row is covered by `tests/dvc_behavioural.py` (324/324 green; run it
-with `python tests/dvc_behavioural.py`). Fix details live in
+Every row is covered by `tests/dvc_behavioural.py` (324/324 green; install
+`tests/requirements-test.txt` once, then run
+`python tests/dvc_behavioural.py`). Fix details live in
 `plugins/disciplined-vibe-coding/CHANGELOG.md` (fixes A–G, SHAs
 b6668c8/75c31a0/adf1718/64841c0/2a6694c/e1146dd/74b6ca9; the N1–N8 round
-is under `## Unreleased`).
+is under `## 0.3.3`).
 
 | Built behavior | Test |
 |---|---|
@@ -146,7 +147,7 @@ is under `## Unreleased`).
   FAIL could reroll into a PASS — accepted to 2026-11-16.
 - Corrupt or deleted `runs.json` erases the FAIL record — accepted to
   2026-11-30.
-- Verdict-grammar strip, workdir lock, Windows PID reuse — accepted to
+- Verdict-grammar strip, Windows PID reuse — accepted to
   2026-12-01.
 - LOW-3 (`spec_lock.py` accepts an arbitrary `--spec` path): not worth
   fixing.
