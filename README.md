@@ -255,7 +255,10 @@ while nothing is waiting and notifies once per new request (`ctx.os.notify`
 when Hermes is in the background, `host.notify` when Hermes is in front).
 **Windows OS notifications have no action buttons**; click the notification
 body (or **Open `/consents`** on the in-app toast) to open the `/consents`
-prompt in your focused chat.
+prompt in your focused chat. The plugin also registers a **Settings → Plugins**
+page titled **Disciplined Vibe Coding** showing **Approving DVC jobs** guidance
+and a **Review waiting approvals** button that opens `/consents`; the page
+never approves, denies, or revokes anything.
 
 No bot token is stored in this pack: phone cards use Hermes's own gateway bot.
 If Hermes lacks the internals the adapter needs, it logs an error, `request`

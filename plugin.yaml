@@ -1,6 +1,6 @@
 name: disciplined-vibe-coding
 version: 0.5.0
-description: Define/Plan/Build/Verify pipeline with five folded-in practices, for non-engineer builders
+description: Define/Plan/Build/Verify pipeline with five folded-in practices, for non-engineer builders. Approve jobs with /consents.
 author: Brad Trnavsky
 license: MIT
 homepage: https://github.com/bmtrnavsky/disciplined-vibe-coding

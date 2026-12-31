@@ -46,9 +46,85 @@ const rpcCalls = []
 const rpcTimeouts = []
 const pendingRpcs = []
 const paletteItems = []
+const settingsPages = []
+let settingsPagesRegistered = 0
 const intervals = []
 const disposers = []
 const store = Object.assign({}, scenario.initialStorage || {})
+
+function collectText(node) {
+  if (node === null || node === undefined || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(collectText).join('')
+  if (typeof node === 'object') {
+    if (typeof node._fn === 'function' && node._fn !== mockButton && node._fn !== mockListRow) {
+      return collectText(node._fn(node.props || {}))
+    }
+    if (node.props) return collectText(node.props.children)
+  }
+  return ''
+}
+
+function createElement(type, props, key) {
+  return {
+    type: typeof type === 'function' ? (type.displayName || type.name || 'Component') : type,
+    _fn: typeof type === 'function' ? type : null,
+    props: props || {},
+    key: key === undefined ? null : key,
+  }
+}
+
+const mockButton = function Button() {}
+mockButton.displayName = 'Button'
+const mockListRow = function ListRow() {}
+mockListRow.displayName = 'ListRow'
+
+function serializeNode(node) {
+  if (node === null || node === undefined || typeof node === 'boolean') return null
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(serializeNode)
+  if (typeof node === 'object') {
+    if (typeof node._fn === 'function' && node._fn !== mockButton && node._fn !== mockListRow) {
+      return serializeNode(node._fn(node.props || {}))
+    }
+    const props = {}
+    for (const [k, v] of Object.entries(node.props || {})) {
+      if (k === 'onClick') {
+        props.hasOnClick = typeof v === 'function'
+      } else if (k === 'children' || k === 'title' || k === 'description' || k === 'below' || k === 'action' || k === 'hint') {
+        props[k] = serializeNode(v)
+      } else {
+        props[k] = v
+      }
+    }
+    return { type: node.type, props }
+  }
+  return String(node)
+}
+
+function findButton(node, label) {
+  if (!node || typeof node !== 'object') return null
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const hit = findButton(item, label)
+      if (hit) return hit
+    }
+    return null
+  }
+  if (node._fn === mockButton) {
+    const text = collectText(node.props && node.props.children).trim()
+    if (!label || text === label) return node
+  }
+  if (typeof node._fn === 'function' && node._fn !== mockButton && node._fn !== mockListRow) {
+    return findButton(node._fn(node.props || {}), label)
+  }
+  const props = node.props || {}
+  for (const k of ['children', 'title', 'description', 'below', 'action', 'hint']) {
+    const hit = findButton(props[k], label)
+    if (hit) return hit
+  }
+  return null
+}
 
 let docState = Object.assign(
   { hidden: false, visibilityState: 'visible', focused: true },
@@ -123,6 +199,23 @@ const mockCtx = {
     paletteItems.push(contrib)
     return () => {}
   },
+  registerSettingsPage: (page) => {
+    const entry = {
+      id: page.id,
+      title: page.title,
+      icon: page.icon ?? null,
+      order: page.order ?? null,
+      render: page.render,
+    }
+    settingsPages.push(entry)
+    settingsPagesRegistered += 1
+    const dispose = () => {
+      const idx = settingsPages.indexOf(entry)
+      if (idx !== -1) settingsPages.splice(idx, 1)
+    }
+    disposers.push(dispose)
+    return dispose
+  },
   onDispose: (fn) => { disposers.push(fn) },
 }
 
@@ -130,6 +223,10 @@ const sandbox = {
   globalThis: null,
   host: mockHost,
   gatewayActivationEpoch: () => currentEpoch,
+  Button: mockButton,
+  ListRow: mockListRow,
+  jsx: createElement,
+  jsxs: createElement,
   document: {
     get hidden() { return Boolean(docState.hidden) },
     get visibilityState() { return docState.visibilityState || 'visible' },
@@ -183,6 +280,21 @@ async function run() {
         }
         await Promise.allSettled(pendingRpcs)
         await flush()
+      } else if (step.type === 'clickSettingsButton') {
+        const page = step.pageId
+          ? settingsPages.find((p) => p.id === step.pageId)
+          : settingsPages[0]
+        if (!page || typeof page.render !== 'function') {
+          throw new Error('Settings page not registered: ' + (step.pageId || '<first>'))
+        }
+        const tree = page.render()
+        const btn = findButton(tree, step.label)
+        if (!btn || !btn.props || typeof btn.props.onClick !== 'function') {
+          throw new Error('Settings button not found: ' + (step.label || '<any>'))
+        }
+        await btn.props.onClick()
+        await Promise.allSettled(pendingRpcs)
+        await flush()
       } else if (step.type === 'dispose') {
         for (const fn of disposers) fn()
       }
@@ -214,6 +326,14 @@ async function run() {
     intervalsCleared: intervals.every((e) => e.cleared),
     storage: store,
     paletteCount: paletteItems.length,
+    settingsPagesRegistered,
+    settingsPages: settingsPages.map((p) => ({
+      id: p.id,
+      title: p.title,
+      icon: p.icon,
+      order: p.order,
+      tree: typeof p.render === 'function' ? serializeNode(p.render()) : null,
+    })),
   }
   process.stdout.write(JSON.stringify(out))
 }
@@ -568,6 +688,90 @@ class DesktopPluginJsTests(unittest.TestCase):
                 self.assertEqual(out["rpcTimeouts"][0], 0)
                 self.assertEqual(len(out["hostCalls"]), 1)
                 self.assertEqual(out["hostCalls"][0]["message"], expected)
+
+    def test_settings_page_registers_and_renders_exact_guidance(self):
+        expected_heading = "Approving DVC jobs"
+        expected_bullets = [
+            "DVC asks before it sends your code to the reviewer model, once per project.",
+            "To approve: type /consents in any Hermes chat, or click the button below.",
+            "Telegram connected? Tap Approve on the card.",
+            "Prefer a terminal? Run the command DVC prints in the chat.",
+            "To see or undo approvals: type /consents when nothing is waiting. To undo one, type /consents revoke and its ID.",
+            "Windows notifications have no buttons. Click one to open the approval prompt.",
+        ]
+        expected_button = "Review waiting approvals"
+
+        def walk(node):
+            if isinstance(node, list):
+                for item in node:
+                    yield from walk(item)
+            elif isinstance(node, dict):
+                yield node
+                props = node.get("props", {})
+                for key in ("title", "description", "below", "action", "hint", "children"):
+                    if key in props:
+                        yield from walk(props[key])
+
+        def text_of(node):
+            if isinstance(node, str):
+                return node
+            if isinstance(node, list):
+                return "".join(text_of(item) for item in node)
+            if isinstance(node, dict):
+                return text_of(node.get("props", {}).get("children"))
+            return ""
+
+        out = _run_plugin({"pollResponses": [{"requests": []}]})
+        self.assertEqual(len(out["settingsPages"]), 1)
+        page = out["settingsPages"][0]
+        self.assertEqual(page["id"], "settings")
+        self.assertEqual(page["title"], "Disciplined Vibe Coding")
+
+        nodes = list(walk(page["tree"]))
+        list_rows = [n for n in nodes if n.get("type") == "ListRow"]
+        buttons = [n for n in nodes if n.get("type") == "Button"]
+        list_items = [n for n in nodes if n.get("type") == "li"]
+
+        self.assertGreaterEqual(len(list_rows), 1)
+        self.assertIn(expected_heading, [text_of(r["props"].get("title")) for r in list_rows])
+        self.assertEqual([text_of(li) for li in list_items], expected_bullets)
+        self.assertEqual(len(buttons), 1)
+        self.assertEqual(text_of(buttons[0]), expected_button)
+        self.assertTrue(buttons[0]["props"].get("hasOnClick"))
+        for node in nodes:
+            self.assertNotIn("className", node.get("props", {}))
+
+    def test_settings_button_opens_consents_once_and_does_nothing_else(self):
+        out = _run_plugin({
+            "focusedSessionId": "sess-settings",
+            "pollResponses": [{"requests": []}],
+            "steps": [{
+                "type": "clickSettingsButton",
+                "pageId": "settings",
+                "label": "Review waiting approvals",
+            }],
+        })
+        self.assertEqual(out["rpcCalls"], [
+            {"method": "slash.exec", "params": {"session_id": "sess-settings", "command": "/consents"}},
+        ])
+        self.assertEqual(out["rpcTimeouts"], [0])
+        self.assertTrue(all(
+            call["opts"] is None or call["opts"].get("method", "GET") == "GET"
+            for call in out["restCalls"]
+        ))
+        for call in out["restCalls"]:
+            lower_path = call["path"].lower()
+            for forbidden in ("approve", "deny", "revoke", "grant"):
+                self.assertNotIn(forbidden, lower_path)
+
+    def test_settings_page_removed_on_dispose(self):
+        out = _run_plugin({
+            "pollResponses": [{"requests": []}],
+            "steps": [{"type": "dispose"}],
+        })
+        self.assertEqual(out["settingsPagesRegistered"], 1)
+        self.assertEqual(out["settingsPages"], [])
+        self.assertTrue(out["intervalsCleared"])
 
 
 if __name__ == "__main__":

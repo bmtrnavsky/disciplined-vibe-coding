@@ -1,11 +1,21 @@
 // DVC desktop notifier — opt-in plugin that watches waiting consent requests
 // via the read-only GET /api/plugins/disciplined-vibe-coding/requests endpoint.
 // Never approves, denies, or revokes anything; clicking opens /consents.
-import { gatewayActivationEpoch, host } from '@hermes/plugin-sdk'
+import { Button, gatewayActivationEpoch, host, ListRow } from '@hermes/plugin-sdk'
+import { jsx } from 'react/jsx-runtime'
 
 const PLUGIN_ID = 'disciplined-vibe-coding'
 const STORAGE_KEY = 'notifiedRequestIds'
 const POLL_INTERVAL_MS = 10000
+const APPROVAL_GUIDANCE_HEADING = 'Approving DVC jobs'
+const APPROVAL_GUIDANCE_BULLETS = [
+  'DVC asks before it sends your code to the reviewer model, once per project.',
+  'To approve: type /consents in any Hermes chat, or click the button below.',
+  'Telegram connected? Tap Approve on the card.',
+  'Prefer a terminal? Run the command DVC prints in the chat.',
+  'To see or undo approvals: type /consents when nothing is waiting. To undo one, type /consents revoke and its ID.',
+  'Windows notifications have no buttons. Click one to open the approval prompt.'
+]
 // 0 = no deadline (client.ts requestDeadline maps <= 0 to Infinity);
 // agent.clarify_timeout can be hours or unlimited.
 const CONSENTS_TIMEOUT_MS = 0
@@ -121,6 +131,32 @@ function notifyWaiting(ctx, items) {
   })
 }
 
+function ApprovalsSettingsPage() {
+  return jsx('div', {
+    children: jsx(ListRow, {
+      wide: true,
+      title: APPROVAL_GUIDANCE_HEADING,
+      description: jsx('ul', {
+        style: { margin: '0.25rem 0 0', paddingLeft: '1.25rem', listStyleType: 'disc' },
+        children: APPROVAL_GUIDANCE_BULLETS.map(function (line, index) {
+          return jsx('li', {
+            style: { marginTop: index === 0 ? 0 : '0.25rem' },
+            children: line
+          }, index)
+        })
+      }),
+      below: jsx('div', {
+        style: { marginTop: '0.75rem' },
+        children: jsx(Button, {
+          type: 'button',
+          onClick: function () { void openConsentsPrompt() },
+          children: 'Review waiting approvals'
+        })
+      })
+    })
+  })
+}
+
 export default {
   id: PLUGIN_ID,
   name: 'Disciplined Vibe Coding',
@@ -180,6 +216,13 @@ export default {
         if (typeof stopPolling === 'function') stopPolling()
       })
     }
+    ctx.registerSettingsPage?.({
+      id: 'settings',
+      title: 'Disciplined Vibe Coding',
+      render: function () {
+        return jsx(ApprovalsSettingsPage, {})
+      }
+    })
     poll()
   }
 }
