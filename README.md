@@ -161,7 +161,8 @@ the data, verify every run.
 
 The optional unattended runner (`scripts/dvc_run.py`) has a second model review
 each build. That model starts fresh, with no memory of the work. It sends nothing
-until you approve the repo; see
+until you approve the repo: in Hermes chat, type `/consents` to review a waiting
+approval or see existing approvals. Details are in
 [What leaves your machine](#what-leaves-your-machine).
 
 **In Hermes,** Hermes makes that call, so this pack needs no API key and any
