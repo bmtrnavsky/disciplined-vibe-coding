@@ -964,15 +964,22 @@ def do_review_run(workdir, rounds: list[str],
     results = {}
     for i, round_name in enumerate(rounds):
         try:
-            grant = dvc_consent.check(cfg, workdir)
-            where = cfg["destination"]
+            round_cfg = {key: value for key, value in cfg.items()
+                         if key != "destination"}
+            where = dvc_consent.destination(round_cfg, workdir)
+            round_cfg["destination"] = where
+            grant = dvc_consent.check(round_cfg, workdir)
             dvc_consent.audit(grant, run_id, round_name, where, manifest["files"])
         except dvc_consent.NeedsConsent as stop:
-            if any(verdict != "PASS" for verdict, _ in results.values()):
+            if any(entry.get("verdict") != "pass" for entry in results.values()):
                 raise DvcReviewError(
                     f"round '{round_name}': approval was taken back after an "
                     f"objection was heard ({stop})") from None
             raise
+        except dvc_hermes.HermesReviewError as exc:
+            raise DvcReviewError(
+                f"round '{round_name}': could not read reviewer setting "
+                f"({exc}); failing closed") from None
         except OSError as exc:
             raise DvcReviewError(
                 f"round '{round_name}': the send log could not be written "
@@ -983,7 +990,7 @@ def do_review_run(workdir, rounds: list[str],
         if stub_script is not None:
             stub = stub_script[i] if i < len(stub_script) else "P"
         text, response_id, input_tokens, output_tokens, model = _ask_reviewer(
-            cfg, workdir, brief, round_name, packet_dir, manifest, stub, test_mode)
+            round_cfg, workdir, brief, round_name, packet_dir, manifest, stub, test_mode)
         request_hash = _request_hash(model, brief, packet_dir, manifest)
         try:
             verdicts = parse_verdicts(text, [round_name])
