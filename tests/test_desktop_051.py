@@ -43,6 +43,8 @@ const osCalls = []
 const hostCalls = []
 const restCalls = []
 const rpcCalls = []
+const rpcTimeouts = []
+const pendingRpcs = []
 const paletteItems = []
 const intervals = []
 const disposers = []
@@ -72,12 +74,21 @@ const mockHost = {
     gateway: { get: () => scenario.gatewayState || 'open' },
   },
   notify: (payload) => { hostCalls.push(payload) },
-  request: (method, params) => {
+  request: (method, params, timeoutMs) => {
     rpcCalls.push({ method, params })
+    rpcTimeouts.push(timeoutMs === undefined ? null : timeoutMs)
     if (scenario.rpcReject) {
       return Promise.reject(new Error('rpc failed'))
     }
-    return Promise.resolve({ output: 'ok' })
+    const output = Array.isArray(scenario.rpcOutputs) && scenario.rpcOutputs.length > 0
+      ? scenario.rpcOutputs[Math.min(rpcCalls.length - 1, scenario.rpcOutputs.length - 1)]
+      : (Object.prototype.hasOwnProperty.call(scenario, 'rpcOutput') ? scenario.rpcOutput : 'ok')
+    const delayMs = Number(scenario.rpcDelayMs || 0)
+    const resultPromise = delayMs > 0
+      ? new Promise((resolve) => setTimeout(() => resolve({ output }), delayMs))
+      : Promise.resolve({ output })
+    pendingRpcs.push(resultPromise)
+    return resultPromise
   },
 }
 
@@ -163,12 +174,14 @@ async function run() {
         if (target && typeof target.onActivate === 'function') {
           await target.onActivate()
         }
+        await Promise.allSettled(pendingRpcs)
         await flush()
       } else if (step.type === 'clickToast') {
         const target = hostCalls[step.index ?? hostCalls.length - 1]
         if (target && target.action && typeof target.action.onClick === 'function') {
           await target.action.onClick()
         }
+        await Promise.allSettled(pendingRpcs)
         await flush()
       } else if (step.type === 'dispose') {
         for (const fn of disposers) fn()
@@ -196,6 +209,7 @@ async function run() {
     })),
     restCalls,
     rpcCalls,
+    rpcTimeouts,
     intervalsCount: intervals.length,
     intervalsCleared: intervals.every((e) => e.cleared),
     storage: store,
@@ -444,13 +458,14 @@ class DesktopPluginJsTests(unittest.TestCase):
                 {"type": "clickOs", "index": 0},
                 {"type": "doc", "value": {"hidden": False, "visibilityState": "visible", "focused": True}},
                 {"type": "poll"},
-                {"type": "clickToast", "index": 0},
+                {"type": "clickToast", "index": 1},
             ],
         })
         self.assertEqual(out["rpcCalls"], [
             {"method": "slash.exec", "params": {"session_id": "sess-xyz", "command": "/consents"}},
             {"method": "slash.exec", "params": {"session_id": "sess-xyz", "command": "/consents"}},
         ])
+        self.assertEqual(out["rpcTimeouts"], [120000, 120000])
 
     def test_click_without_session_shows_guidance_toast(self):
         req_a = {"id": "ffffffffffffffff", "repo": "C:/repos/zeta", "reviewer": "openai/gpt-5"}
@@ -511,6 +526,45 @@ class DesktopPluginJsTests(unittest.TestCase):
         })
         self.assertGreaterEqual(out["intervalsCount"], 1)
         self.assertTrue(out["intervalsCleared"])
+
+    def test_consents_rpc_passes_timeout_above_clarify_timeout(self):
+        req_a = {"id": "9090909090909090", "repo": "C:/repos/slow", "reviewer": "openai/gpt-5"}
+        out = _run_plugin({
+            "initialDoc": {"hidden": True, "visibilityState": "hidden", "focused": False},
+            "focusedSessionId": "sess-slow",
+            "rpcDelayMs": 80,
+            "rpcOutput": "Approved C:/repos/slow",
+            "pollResponses": [{"requests": [req_a]}],
+            "steps": [{"type": "clickOs", "index": 0}],
+        })
+        self.assertEqual(len(out["rpcCalls"]), 1)
+        self.assertEqual(len(out["rpcTimeouts"]), 1)
+        self.assertIsInstance(out["rpcTimeouts"][0], int)
+        # Hermes default agent.clarify_timeout is 90s (socket default is 30s).
+        self.assertGreater(out["rpcTimeouts"][0], 90000)
+        self.assertEqual(len(out["hostCalls"]), 1)
+        self.assertEqual(out["hostCalls"][0]["message"], "Approved C:/repos/slow")
+
+    def test_consents_rpc_notifies_each_returned_result_string(self):
+        req_a = {"id": "9191919191919191", "repo": "C:/repos/result", "reviewer": "openai/gpt-5"}
+        results = [
+            "Approved C:/repos/result",
+            "Denied C:/repos/result",
+            "Left waiting: C:/repos/result",
+            'Waiting for approval: C:/repos/result\nRun this yourself in a terminal: python "dvc_consent.py" grant --workdir "C:/repos/result"',
+        ]
+        for expected in results:
+            with self.subTest(expected=expected):
+                out = _run_plugin({
+                    "initialDoc": {"hidden": True, "visibilityState": "hidden", "focused": False},
+                    "focusedSessionId": "sess-res",
+                    "rpcOutput": expected,
+                    "pollResponses": [{"requests": [req_a]}],
+                    "steps": [{"type": "clickOs", "index": 0}],
+                })
+                self.assertGreater(out["rpcTimeouts"][0], 90000)
+                self.assertEqual(len(out["hostCalls"]), 1)
+                self.assertEqual(out["hostCalls"][0]["message"], expected)
 
 
 if __name__ == "__main__":

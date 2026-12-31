@@ -6,6 +6,8 @@ import { gatewayActivationEpoch, host } from '@hermes/plugin-sdk'
 const PLUGIN_ID = 'disciplined-vibe-coding'
 const STORAGE_KEY = 'notifiedRequestIds'
 const POLL_INTERVAL_MS = 10000
+// Longer than both Hermes's 30s RPC default and 90s default agent.clarify_timeout.
+const CONSENTS_TIMEOUT_MS = 120000
 
 function isBackgrounded() {
   if (typeof document === 'undefined') return false
@@ -54,6 +56,7 @@ function formatSummary(items) {
   }
 }
 
+/** Run /consents in the focused chat with an extended deadline and notify the returned text. */
 function openConsentsPrompt() {
   const sessionId =
     host.state && host.state.focusedSessionId
@@ -70,8 +73,20 @@ function openConsentsPrompt() {
   return host.request('slash.exec', {
     session_id: sessionId,
     command: '/consents'
-  }).then(
-    function () { return true },
+  }, CONSENTS_TIMEOUT_MS).then(
+    function (result) {
+      const output = result && typeof result.output === 'string'
+        ? result.output.trim()
+        : (typeof result === 'string' ? result.trim() : '')
+      if (output) {
+        host.notify({
+          kind: 'info',
+          title: 'DVC /consents',
+          message: output
+        })
+      }
+      return true
+    },
     function () {
       host.notify({
         kind: 'warning',
