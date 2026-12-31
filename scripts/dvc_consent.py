@@ -45,6 +45,7 @@ CARD_PREFIX = "dvcconsent"
 REQUEST_ID_RE = re.compile(r"^[0-9a-f]{16}$")
 BATCH_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 GRANT_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+CARD_WAIT_SECONDS = 12
 HERMES_UNAVAILABLE_TEXT = "Hermes didn't answer, tap again."
 
 
@@ -910,18 +911,107 @@ def _cmd_grant(args):
     return 0
 
 
-def _grant_command(args, cfg, workdir, globs):
-    """The terminal grant command that reproduces this route and its patterns."""
+def reviewer_model_text(where):
+    """Short reviewer model label from a destination dictionary."""
+    if where["route"] == "direct":
+        return str(where["model"])
+    reviewer = where["reviewer"]
+    if reviewer != UNSET:
+        return str(reviewer)
+    return f"{where.get('main') or UNSET} (profile default)"
+
+
+def grant_command(workdir, cfg, globs=(), hermes_profile=None):
+    """The exact terminal grant command for this workdir, route, and patterns."""
     scripts = Path(__file__).resolve().parent
     parts = [f'python "{scripts / "dvc_consent.py"}" grant '
-             f'--workdir "{workdir.resolve()}"']
+             f'--workdir "{Path(workdir).resolve()}"']
     for glob in globs:
         parts.append(f'--allow "{glob}"')
-    if getattr(args, "hermes_profile", None):
-        parts.append(f'--hermes-profile "{args.hermes_profile}"')
+    if hermes_profile:
+        parts.append(f'--hermes-profile "{hermes_profile}"')
     elif "hermes_profile" not in cfg:
         parts.append(f'--base-url "{cfg["base_url"]}" --model "{cfg["model"]}"')
     return " ".join(parts)
+
+
+def card_sent_for_request(request_id):
+    """True when events.log records a card_sent event containing request_id."""
+    if not request_id_valid(request_id):
+        return False
+    events_path = consent_dir() / "events.log"
+    if not events_path.is_file():
+        return False
+    try:
+        lines = events_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    for line in reversed(lines):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(event, dict)
+                and event.get("kind") == "card_sent"
+                and request_id in (event.get("request_ids") or ())):
+            return True
+    return False
+
+
+def wait_for_card_sent(request_id, timeout=None, poll_interval=0.2):
+    """Wait briefly for a card_sent event covering request_id when adapter is up."""
+    if not request_id_valid(request_id):
+        return False
+    if card_sent_for_request(request_id):
+        return True
+    status = adapter_status()
+    if status is None or status.get("available") is not True:
+        return False
+    budget = CARD_WAIT_SECONDS if timeout is None else max(0.0, float(timeout))
+    if budget <= 0:
+        return False
+    deadline = time.monotonic() + budget
+    while time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
+        time.sleep(min(poll_interval, max(0.0, remaining)))
+        if card_sent_for_request(request_id):
+            return True
+    return False
+
+
+def approval_message(repo, where, grant_cmd, *, request_id=None,
+                     review_cmd=None, wait_seconds=None,
+                     consents_available=None):
+    """Build the shared waiting-for-consent block with truthful card status."""
+    status = adapter_status()
+    card_was_sent = (wait_for_card_sent(request_id, timeout=wait_seconds)
+                     if request_id else False)
+    if consents_available is None:
+        consents_available = bool(status and status.get("available") is True)
+    lines = ["STOP: NEEDS CONSENT — waiting for approval."]
+    if request_id:
+        lines.append(f"Request: {request_id}")
+    lines.append(f"Repo: {repo}")
+    lines.append(f"Reviewer model: {reviewer_model_text(where)}")
+    if status is not None and status.get("available") is False:
+        reason = status.get("reason") or "the Hermes gateway did not attach"
+        lines.append(f"Warning: phone approval is not available ({reason}); "
+                     "the terminal grant below still works.")
+    if card_was_sent:
+        lines.append(f"Tap Approve in Telegram, or run this yourself in a terminal: {grant_cmd}")
+    else:
+        lines.append(f"Run this yourself in a terminal: {grant_cmd}")
+    if review_cmd:
+        lines.append(f"Then review the saved work: {review_cmd}")
+    if consents_available:
+        lines.append("Or run /consents in Hermes chat to review and approve or deny.")
+    return "\n".join(lines)
+
+
+def _grant_command(args, cfg, workdir, globs):
+    """Compatibility wrapper around grant_command for parsed CLI arguments."""
+    return grant_command(workdir, cfg, globs,
+                         hermes_profile=getattr(args, "hermes_profile", None))
 
 
 def _cmd_request(args):
@@ -953,15 +1043,8 @@ def _cmd_request(args):
     print(text, flush=True)
     print("", flush=True)
     print(f"Request {request['id']} is waiting for approval.", flush=True)
-    status = adapter_status()
-    if status is not None and status.get("available") is False:
-        reason = status.get("reason") or "the Hermes gateway did not attach"
-        print(f"Warning: phone approval is not available ({reason}); "
-              "the terminal grant below still works.", flush=True)
     approve = _grant_command(args, cfg, workdir, globs)
-    print("STOP: NEEDS CONSENT — approval requested (phone card sent when the "
-          "Hermes gateway is running).\n"
-          f"If no card appears, run this yourself in a terminal: {approve}",
+    print(approval_message(repo, where, approve, request_id=request["id"]),
           flush=True)
     return 4
 

@@ -515,12 +515,17 @@ async def _try_send_batch(bridge, batch, resent, now):
     batch["sent_at"] = int(now)
     batch["last_boot_id"] = bridge.boot_id
     _save_batch(batch)
-    request_count = sum(len(group.get("request_ids", []))
-                       for group in batch.get("groups", []))
+    request_ids = sorted(
+        request_id
+        for group in batch.get("groups", [])
+        for request_id in group.get("request_ids", [])
+        if isinstance(request_id, str)
+    )
+    request_count = len(request_ids)
     dvc_consent.record_event(
         "card_sent", batch=batch["id"], repos=len(batch.get("groups", [])),
-        requests=request_count, message_id=message_id,
-        boot_id=bridge.boot_id, resent=bool(resent))
+        requests=request_count, request_ids=request_ids,
+        message_id=message_id, boot_id=bridge.boot_id, resent=bool(resent))
     logger.info("dvc_consent_card sent batch=%s repos=%s requests=%s message=%s resent=%s",
                 batch["id"], len(batch.get("groups", [])), request_count,
                 message_id, bool(resent))
