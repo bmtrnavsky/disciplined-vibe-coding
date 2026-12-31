@@ -1,4 +1,4 @@
-"""Regression tests for DVC 0.5.1 consent items (1, 4, 6, 8, 9).
+"""Regression tests for consent approvals, cards, desktop prompt, and /consents.
 
 Run from the repo root:
     python -B tests/test_consent_051.py -v
@@ -135,7 +135,7 @@ class Consent051Tests(unittest.TestCase):
         asyncio.run(cards._watch_once(
             self.bridge, now=(time.time() + 20 if now is None else now)))
 
-    # ---------- Item 1: Desktop page snapshot ----------
+    # ---------- Desktop page snapshot ----------
 
     def test_item1_approve_all_covers_only_displayed_requests_and_terms(self):
         first = self.make_request(self.repo, patterns=("src/*.py",))
@@ -171,7 +171,7 @@ class Consent051Tests(unittest.TestCase):
         self.assertEqual(page._send.call_args[0][0], 409)
         self.assertEqual(len(consent.open_requests()), 2)
 
-    # ---------- Item 4: Card edit failure after approval saved ----------
+    # ---------- Card edit failure after approval saved ----------
 
     def test_item4_persistent_edit_failure_retries_only_card_update(self):
         self.make_request()
@@ -216,7 +216,7 @@ class Consent051Tests(unittest.TestCase):
         self.assertIsNotNone(consent.load_grant(self.repo))
         self.assertNotEqual(self.bot.screens[int(review_msg_id)], cards.DID_NOT_SAVE_TEXT)
 
-    # ---------- Item 6: Transient Hermes settings failure ----------
+    # ---------- Transient Hermes settings failure ----------
 
     def test_item6_transient_lookup_retries_with_growing_delay_and_keeps_request(self):
         request = self.make_request()
@@ -289,7 +289,7 @@ class Consent051Tests(unittest.TestCase):
         self.assertEqual([item["id"] for item in consent.open_requests()], [request["id"]])
         self.assertFalse((consent.used_dir() / f"{request['id']}.json").exists())
 
-    # ---------- Item 8: Shared approval message ----------
+    # ---------- Shared approval message ----------
 
     def test_item8_approval_message_gates_card_sent_and_consents(self):
         request = self.make_request()
@@ -344,7 +344,7 @@ class Consent051Tests(unittest.TestCase):
         self.assertNotIn("Tap Approve in Telegram, or", text)
         self.assertNotIn("phone card sent", text.lower())
 
-    # ---------- Item 9: /consents interactive choice ----------
+    # ---------- /consents interactive choice ----------
 
     def test_item9_consents_typed_approve_is_always_refused(self):
         request = self.make_request()
@@ -429,7 +429,7 @@ class Consent051Tests(unittest.TestCase):
         ask.assert_not_called()
         self.assertIsNone(consent.load_grant(self.repo))
 
-    # ---------- Fix round 2 item 3: /consents mention gated on Hermes install ----------
+    # ---------- /consents mention gated on Hermes install ----------
 
     def test_approval_message_mentions_consents_in_hermes_without_adapter_status(self):
         """When installed in Hermes with no adapter-status.json, /consents is still mentioned."""

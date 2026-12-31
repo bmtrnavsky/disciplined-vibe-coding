@@ -1,4 +1,4 @@
-"""Regression tests for DVC 0.5.1 runner fixes (items 2, 3, 5, 7, 11)."""
+"""Regression tests for unattended runner consent, review, and gate behavior."""
 
 import contextlib
 import io
@@ -146,7 +146,7 @@ class RunnerBaseCase(unittest.TestCase):
 
 
 class TestPendingOptInReasons(RunnerBaseCase):
-    """Item 2: files held back for lack of an approved --allow pattern stay held back."""
+    """Files held back for lack of an approved --allow pattern stay held back."""
 
     def test_excluded_untracked_file_stays_held_back_with_saved_reason(self):
         self._approve()
@@ -212,7 +212,7 @@ class TestPendingOptInReasons(RunnerBaseCase):
 
 
 class TestReviewerChangeBeforeRound(RunnerBaseCase):
-    """Item 3: re-read reviewer setting before every review round."""
+    """Re-read reviewer setting before every review round."""
 
     def test_reviewer_change_mid_review_stops_second_send_and_keeps_grant(self):
         grant = self._approve()
@@ -232,7 +232,7 @@ class TestReviewerChangeBeforeRound(RunnerBaseCase):
 
 
 class TestPendingSurvivesOutagesAndParking(RunnerBaseCase):
-    """Item 5: pending review files are saved before calls and survive outages."""
+    """Pending review files are saved before calls and survive outages."""
 
     def test_round_one_outage_keeps_pending_list(self):
         self._approve()
@@ -323,7 +323,7 @@ class TestPendingSurvivesOutagesAndParking(RunnerBaseCase):
 
 
 class TestSpecSectionsCheck(RunnerBaseCase):
-    """Item 7: require filled Consequences and Alternatives considered sections."""
+    """Require filled Consequences and Alternatives considered sections."""
 
     def _write_spec(self, content):
         """Write .pipeline/to-spec.md in the isolated repo workdir."""
@@ -440,7 +440,7 @@ class TestSpecSectionsCheck(RunnerBaseCase):
 
 
 class TestRunnerStageLogWithDoneHook(RunnerBaseCase):
-    """Item 11: runner logs real gate results so dvc_done allows passing jobs only."""
+    """Runner logs real gate results so dvc_done allows passing jobs only."""
 
     def _done_decision(self, task_id, started_at):
         """Invoke hooks/dvc_done.decide for kanban_complete on this repo."""
@@ -543,7 +543,7 @@ class TestRunnerStageLogWithDoneHook(RunnerBaseCase):
 
 
 class TestAutoFiledAndDeduplicatedConsentRequests(RunnerBaseCase):
-    """Fix round 2 item 1: unapproved runs file one waiting request and reuse duplicates."""
+    """Unapproved runs file one waiting request and reuse duplicates."""
 
     def test_needs_consent_run_files_one_waiting_request_and_reuses_it(self):
         """An unapproved run writes exactly one pending request, no grant, and reuses it."""
@@ -794,7 +794,7 @@ class TestAutoFiledAndDeduplicatedConsentRequests(RunnerBaseCase):
 
 
 class TestInstalledProfileConsentRequest(unittest.TestCase):
-    """Item 14: installed Hermes profile config is JSON-serializable for requests."""
+    """Installed Hermes profile config is JSON-serializable for requests."""
 
     def _build_installed_env(self):
         """Create an isolated temp home, plugin copy, workdir, and fake hermes CLI."""
