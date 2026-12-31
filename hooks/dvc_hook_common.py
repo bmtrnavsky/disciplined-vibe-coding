@@ -40,8 +40,8 @@ def _kanban_db():
         candidates.append(Path(os.environ["HERMES_KANBAN_DB"]))
     home = os.environ.get("HERMES_HOME", "").strip()
     if home:
-        p = Path(home)
-        root = p.parent.parent if p.parent.name == "profiles" else p
+        hermes_home_path = Path(home)
+        root = hermes_home_path.parent.parent if hermes_home_path.parent.name == "profiles" else hermes_home_path
         candidates.append(root / "kanban.db")
     candidates.append(_real_home() / ".hermes-home" / "kanban.db")
     for path in candidates:

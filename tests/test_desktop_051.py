@@ -694,6 +694,7 @@ class DesktopPluginJsTests(unittest.TestCase):
                 self.assertEqual(out["hostCalls"][0]["message"], expected)
 
     def test_settings_page_registers_and_renders_exact_guidance(self):
+        # Long because: it walks the whole serialized settings page tree and checks heading, larger line, button order, bullets, and no className in one place.
         expected_heading = "Approving DVC jobs"
         expected_primary = "To approve a job, type /consents in any Hermes chat."
         removed_bullet = "To approve: type /consents in any Hermes chat, or click the button below."

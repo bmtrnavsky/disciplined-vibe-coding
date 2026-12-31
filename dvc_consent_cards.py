@@ -122,6 +122,7 @@ def register_consent_cards(ctx):
 
 def _wire(native, adapter, ctx=None):
     """Called by the Telegram adapter at every connect/rebuild."""
+    # Long because: one ordered attach check validates context, bot, chat, allowlist, and Telegram SDK, then builds the bridge and spawns one watcher while recording adapter status on each refusal.
     global _BRIDGE, _WATCH_TASK
     ctx = ctx or _CTX
     if ctx is None:
