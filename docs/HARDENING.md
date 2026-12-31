@@ -26,12 +26,27 @@ Telegram bot through `register_platform_handler`, `register_sdk_button` and
 `/consents`; taps are allowlist-checked by the gateway and re-checked in the
 handler against the stored adapter and batch chat id. All ids, batches, used
 requests, grants and events live on disk, so a restart neither loses a button
-nor repeats a decided request. `scripts/dvc_consent_desktop.py` serves the
-same pending requests on a loopback-only page with a random one-time path, Host
-and Origin checks, and POST-only decisions; it holds no bot token. When Hermes
-lacks the host internals the adapter logs an ERROR, writes
-`~/.dvc/consent/adapter-status.json` with `available: false`, and the terminal
-`grant` remains the fallback. No bot token is stored in DVC.
+nor repeats a decided request. `scripts/dvc_consent_desktop.py` serves the same pending requests on a
+loopback-only page with a random one-time path, Host and Origin checks,
+POST-only decisions, and snapshot-bound **Approve all** (covering only the
+requests and terms shown on that rendered page; later arrivals wait for a
+refresh); it holds no bot token. `/consents` in Hermes chat uses
+`ctx.ask_choice` to review waiting requests one repo at a time with full terms
+(reusing the same approve/deny and sender checks; no typed argument may
+approve; returning `None` changes nothing and prints the terminal command).
+The optional Hermes Desktop notifier (`desktop/plugin.js`, `defaultEnabled:
+false` — off until the user turns it on in **Hermes Market → Plugins** or
+**Capabilities → Plugins**) polls only the read-only route
+`GET /api/plugins/disciplined-vibe-coding/requests` (`dvc_desktop_routes.py`,
+`dashboard/plugin_api.py`; no route can approve, deny, or revoke), notifies
+once per new request (`ctx.os.notify` when backgrounded, `host.notify` when in
+front; Windows notifications have no action buttons), and clicking opens
+`/consents`. When Hermes lacks the host internals the adapter logs an ERROR,
+writes `~/.dvc/consent/adapter-status.json` with `available: false`, and the
+terminal `grant` remains the fallback. No bot token is stored in DVC.
+Additional 0.5.1 regression tests live in `tests/test_consent_051.py`,
+`tests/test_runner_051.py`, and `tests/test_desktop_051.py` (wired into
+`tests/dvc_behavioural.py`).
 
 ## Behavior-to-test table (fixes A–G and N1–N8)
 

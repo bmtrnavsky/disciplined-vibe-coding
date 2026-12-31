@@ -64,5 +64,13 @@ card re-sent once after a restart, and a revoke command. Today
 `dvc_consent_cards.py` reaches for `native.bot`, `adapter.config.home_channel`,
 `register_sdk_button` and `register_platform_handler`, and fails loudly (logs
 an ERROR, writes `adapter-status.json`, leaves terminal `grant` as the
-fallback) when those internals are missing. That adapter is explicitly a
-temporary bridge; a supported API replaces it.
+fallback) when those internals are missing. For in-chat decisions, `/consents`
+already uses Hermes's `ctx.ask_choice` picker (one repo at a time, full terms,
+no typed approve argument). On Hermes Desktop, `desktop/plugin.js` ships off by
+default (`defaultEnabled: false`, enabled by the user under **Hermes Market →
+Plugins** / **Capabilities → Plugins**), polls only the read-only
+`GET /api/plugins/disciplined-vibe-coding/requests` route, and uses
+`ctx.os.notify` (background, body click only because Windows notifications have
+no action buttons) / `host.notify` (focused) to open `/consents`. That Telegram
+adapter is explicitly a temporary bridge; a supported approval-card API
+replaces it.

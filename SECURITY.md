@@ -19,6 +19,16 @@ You can expect an acknowledgement within 3 business days and an initial assessme
 
 ## Scope
 
-In scope: the plugin code, the DVC consent store and approval cards, reviewer packet selection and withholding, the local desktop approval prompt, and the optional start/done hooks in this repository.
+In scope: the plugin code, the DVC consent store, approval cards, `/consents`
+picker, the opt-in Hermes Desktop notifier (`desktop/plugin.js`) and its
+read-only waiting-requests route (`dvc_desktop_routes.py`, which cannot approve,
+deny, or revoke), reviewer packet selection and withholding, the local desktop
+approval prompt, and the optional start/done hooks in this repository.
+
+Notes on the desktop notifier: `desktop/plugin.js` ships disabled by default
+(`defaultEnabled: false`) until the user enables it in Hermes Desktop
+(**Hermes Market → Plugins** or **Capabilities → Plugins**). Windows OS
+notifications have no action buttons; clicking the notification opens the
+`/consents` prompt in the focused chat rather than approving directly.
 
 Out of scope: vulnerabilities in third-party dependencies or reviewer model providers, and attacks that require the user's own machine or accounts to already be compromised.
