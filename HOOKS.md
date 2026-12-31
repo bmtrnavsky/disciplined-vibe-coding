@@ -5,7 +5,11 @@ Skills are advisory — hooks and the small stdlib gate scripts in `scripts/`
 hook systems
 (gateway HOOK.yaml+handler.py, plugin ctx.register_hook(), shell hooks declared
 under `hooks:` in a profile's config.yaml, plus outbound webhooks which are
-notify-only and cannot steer the agent). This pack ships one shell hook.
+notify-only and cannot steer the agent). This pack ships three optional hooks,
+all switched off and none registered by the plugin:
+`hooks/readcheck.sh` (shell) and `hooks/dvc_start.py`, `hooks/dvc_done.py`
+(stdlib Python, Windows and Linux). CATALOG declares `provides_hooks: []`;
+enabling a profile's `hooks:` config is the only way they run.
 
 ## Real constraint, read this before adding more
 
@@ -86,3 +90,60 @@ python spec_lock.py declare --by NAME --why REASON    # record a change
 - Missing/unreadable lock or spec fails gate G7 at Verify, never a warning.
 - Declared drift re-hashes, appending who/when/why plus old/new hashes —
   the record is visible in the lock, never silent; it stays advisory.
+
+## 3. DVC START and DONE (optional Python hooks; switched off)
+
+These two hooks make DVC start by itself when the plugin is enabled but the
+agent never loads DVC. They are a separate change from the consent fix: they
+ship in `hooks/` only, the plugin never registers them, and nothing runs until a
+profile's `config.yaml` names them. Both are standard-library Python and work on
+Windows and Linux.
+
+```yaml
+# Windows example (use python3 and POSIX paths on Linux/macOS)
+hooks:
+  pre_llm_call:
+    - command: "python C:/path/to/pack/hooks/dvc_start.py"
+      timeout: 10
+  pre_tool_call:
+    - command: "python C:/path/to/pack/hooks/dvc_done.py"
+      matcher: "kanban_complete"
+      timeout: 20
+```
+
+Approve each hook once in an interactive `hermes` session when prompted; for
+unattended sessions opt in once with `hooks_auto_accept: true`,
+`--accept-hooks` or `HERMES_ACCEPT_HOOKS=1` (that switch applies to every shell
+hook in the profile). Editing a hook script needs no re-approval;
+`hermes hooks doctor` flags mtime drift.
+
+**START (`pre_llm_call`, `dvc_start.py`).** On a coding job — a Kanban coding card
+or a direct chat that asks for code in a code folder — it injects one line
+telling the agent to load the full `disciplined-vibe-coding:disciplined-vibe-coding`
+main skill before writing code. It goes quiet once that skill's text is already
+in the conversation history, and on questions or non-code work. It never blocks
+anything.
+
+**DONE (`pre_tool_call` on `kanban_complete`, `dvc_done.py`).** When a card calls
+`kanban_complete` after changing code (a source file changed, added, deleted or
+renamed since the card started; screenshots, JSON, CSV, HTML reports, logs and
+notes such as `.md` and `.txt` do not count; files already uncommitted before it
+do not count), it runs `scripts/dvc_stage.py check` over only the stage entries
+logged since this card started (from the Kanban database's run start time; if
+the card is unknown it uses its own first sighting). If the check fails, it
+refuses the call with `{"action": "block", "message": ...}`, naming the missing
+stage and telling the agent to do that stage, then log it with
+`scripts/dvc_stage.py log` — never a ready-made PASS command. Work done by
+Codex, Antigravity or Claude Code counts, because the lead agent logs each stage
+when it happens; a log finished before this card started does not count. Cards
+that change only non-code files (notes, data, reports, logs, screenshots) or
+that change no code (including one started in a folder with uncommitted
+changes) complete normally.
+
+- After three refusals it tells the agent to call `kanban_block` with the reason,
+  so the card goes to normal stopped-card triage — it never waits for a person.
+- Agents must log stages when they happen, never afterward to get past this hook.
+- If a hook crashes it writes the error to `~/.dvc/hooks/errors.log` and prints
+  `{}`, so work continues.
+- Refusal counts live in `~/.dvc/hooks/done/<task-id>.json` and clear on a pass
+  or when the card changes no code.

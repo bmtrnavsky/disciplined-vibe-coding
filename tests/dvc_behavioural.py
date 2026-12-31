@@ -4800,6 +4800,283 @@ class TestStateFolderBlocked(DirectCase):
         self.assertFalse((self.work / "out.txt").exists())
 
 
+class TestOptionalHooks(unittest.TestCase):
+    """The two optional hooks in hooks/ (stdlib Python, switched off)."""
+
+    def setUp(self):
+        import sqlite3
+        self.home = Path(tempfile.mkdtemp(prefix="dvc-hook-home-"))
+        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
+        self.work = self.home / "work"
+        self.work.mkdir()
+        self.db = self.home / "kanban.db"
+        con = sqlite3.connect(self.db)
+        con.execute("create table tasks (id text primary key, title text, "
+                    "body text, current_run_id integer, started_at real)")
+        con.execute("create table task_runs (id integer primary key, "
+                    "started_at real)")
+        con.commit()
+        con.close()
+
+    def card(self, task_id, title, body, started_at):
+        import sqlite3
+        con = sqlite3.connect(self.db)
+        con.execute("insert into tasks values (?,?,?,?,?)",
+                    (task_id, title, body, None, started_at))
+        con.commit()
+        con.close()
+
+    def hook(self, script, payload, env=None):
+        clean = {k: v for k, v in os.environ.items()
+                 if not k.startswith(("DVC_", "HERMES"))}
+        clean.update({"HERMES_REAL_HOME": str(self.home),
+                      "HERMES_KANBAN_DB": str(self.db),
+                      "PYTHONIOENCODING": "utf-8", **(env or {})})
+        done = subprocess.run(
+            [sys.executable, str(ROOT / "hooks" / script)],
+            input=json.dumps(payload), env=clean, capture_output=True,
+            text=True, encoding="utf-8")
+        try:
+            return json.loads(done.stdout or "{}"), done
+        except ValueError:
+            return None, done
+
+    def touch(self, rel, when=None):
+        path = self.work / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x = 1\n", encoding="utf-8")
+        if when is not None:
+            os.utime(path, (when, when))
+        return path
+
+    def stage_log(self, entries):
+        path = self.work / ".pipeline" / "stages.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = []
+        for stage, gate, result, when in entries:
+            lines.append(json.dumps({
+                "format": "dvc-stage-v1",
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(when)),
+                "stage": stage, "gate": gate, "result": result,
+                "reason": "hook test"}))
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    FULL = (("Define", "G1"), ("Economy", "G2"), ("Plan", "G3"),
+            ("Teardown", "G4"), ("Build", "G5"), ("Verify", "G7"))
+
+    def start_payload(self, **extra):
+        base = {"hook_event_name": "pre_llm_call", "cwd": str(self.work),
+                "session_id": "s", "extra": {"conversation_history": []}}
+        base["extra"].update(extra)
+        return base
+
+    def done_payload(self, task_id):
+        return {"hook_event_name": "pre_tool_call",
+                "tool_name": "kanban_complete", "cwd": str(self.work),
+                "tool_input": {"task_id": task_id, "summary": "done"},
+                "extra": {"kanban_task_id": task_id, "task_id": "call"}}
+
+    def test_start_nudges_a_coding_card_and_goes_quiet_when_loaded(self):
+        self.card("t_code", "Fix the bug in app.py", "Fix the bug", time.time())
+        self.touch("app.py")
+        out, _ = self.hook("dvc_start.py", self.start_payload(kanban_task_id="t_code"))
+        self.assertIn("disciplined-vibe-coding:disciplined-vibe-coding",
+                      out.get("context", ""))
+        skill_text = (ROOT / "plugins" / "disciplined-vibe-coding"
+                      / "SKILL.md").read_text(encoding="utf-8")
+        loaded = self.start_payload(kanban_task_id="t_code")
+        loaded["extra"]["conversation_history"] = [
+            {"role": "tool", "content": skill_text}]
+        out, _ = self.hook("dvc_start.py", loaded)
+        self.assertEqual(out, {})
+
+    def test_start_covers_direct_chats_and_skips_questions_or_non_code(self):
+        chat = self.home / "chat"
+        chat.mkdir()
+        (chat / "app.py").write_text("x = 1\n", encoding="utf-8")
+        payload = self.start_payload(user_message="fix the bug in app.py")
+        payload["cwd"] = str(chat)
+        out, _ = self.hook("dvc_start.py", payload)
+        self.assertIn("disciplined-vibe-coding:disciplined-vibe-coding",
+                      out.get("context", ""))
+        for message in ("what does app.py do?", "explain this error"):
+            payload["extra"]["user_message"] = message
+            out, _ = self.hook("dvc_start.py", payload)
+            self.assertEqual(out, {}, message)
+        self.card("t_tweet", "Write a tweet", "Draft a tweet about coffee", time.time())
+        out, _ = self.hook("dvc_start.py", self.start_payload(kanban_task_id="t_tweet"))
+        self.assertEqual(out, {})
+
+    def test_done_refuses_a_coding_card_with_no_dvc(self):
+        started = time.time() - 100
+        self.card("t_bad", "Fix app", "Fix app", started)
+        self.touch("app.py")
+        out, done = self.hook("dvc_done.py", self.done_payload("t_bad"))
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(out.get("action"), "block")
+        message = out.get("message", "")
+        self.assertIn("dvc_stage.py", message)
+        self.assertIn("Define", message)
+        self.assertIn("Do the missing stage", message)
+        self.assertIn("then log", message)
+        self.assertNotIn("--result PASS", message)
+        self.assertNotIn("dvc_stage.py log --", message)
+
+    def test_done_passes_all_stages_and_a_farmed_out_job(self):
+        started = time.time() - 100
+        self.card("t_good", "Fix app", "Fix app", started)
+        (self.work / "outside.py").write_text(
+            "import pathlib\npathlib.Path('app.py').write_text('x = 2\\n')\n",
+            encoding="utf-8")
+        subprocess.run([sys.executable, str(self.work / "outside.py")],
+                       cwd=self.work, check=True)
+        for stage, gate in self.FULL:
+            subprocess.run([sys.executable, str(ROOT / "scripts" / "dvc_stage.py"),
+                            "--workdir", str(self.work), "log", "--stage", stage,
+                            "--gate", gate, "--result", "PASS",
+                            "--reason", "farmed out"], check=True,
+                           capture_output=True)
+        out, _ = self.hook("dvc_done.py", self.done_payload("t_good"))
+        self.assertEqual(out, {})
+
+    def test_done_refuses_a_stale_finished_log(self):
+        started = time.time() - 10
+        self.card("t_stale", "Fix app", "Fix app", started)
+        self.touch("app.py")
+        self.stage_log([(stage, gate, "PASS", started - 100)
+                        for stage, gate in self.FULL])
+        out, _ = self.hook("dvc_done.py", self.done_payload("t_stale"))
+        self.assertEqual(out.get("action"), "block")
+        self.assertIn("since this card started", out.get("message", ""))
+
+    def test_done_lets_a_no_code_card_complete(self):
+        started = time.time()
+        self.card("t_docs", "Document coffee", "Write docs", started)
+        self.touch("notes.md", when=started - 100)
+        out, _ = self.hook("dvc_done.py", self.done_payload("t_docs"))
+        self.assertEqual(out, {})
+
+    def test_done_lets_a_card_that_only_wrote_notes_and_docs_complete(self):
+        started = time.time() - 100
+        self.card("t_write_docs", "Document coffee", "Write docs", started)
+        self.touch("notes.md")
+        self.touch("notes.txt")
+        out, _ = self.hook("dvc_done.py", self.done_payload("t_write_docs"))
+        self.assertEqual(out, {})
+
+    def test_done_ignores_screenshots_data_reports_logs_and_notes(self):
+        started = time.time() - 100
+        self.card("t_outputs", "Write reports", "Write reports", started)
+        for rel in ("shot.png", "data.json", "table.csv", "report.html",
+                    "run.log", "notes.md", "notes.txt"):
+            self.touch(rel)
+        out, _ = self.hook("dvc_done.py", self.done_payload("t_outputs"))
+        self.assertEqual(out, {})
+
+    def test_done_ignores_a_dirty_code_file_from_before_the_card(self):
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        git = ["git", "-C", str(self.work), "-c", "user.name=t",
+               "-c", "user.email=t@example.invalid"]
+        path = self.touch("app.py", when=time.time() - 500)
+        for args in (["init", "-q"], ["add", "app.py"],
+                     ["commit", "-q", "-m", "old"]):
+            subprocess.run(git + args, check=True, capture_output=True)
+        path.write_text("x = 2\\n", encoding="utf-8")
+        before = time.time() - 300
+        os.utime(path, (before, before))
+        self.card("t_dirty_code", "Document coffee", "Write docs", time.time())
+        out, _ = self.hook("dvc_done.py", self.done_payload("t_dirty_code"))
+        self.assertEqual(out, {})
+
+    def test_done_ignores_a_dirty_tree_from_before_the_card(self):
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        git = ["git", "-C", str(self.work), "-c", "user.name=t",
+               "-c", "user.email=t@example.invalid"]
+        old = self.touch("old.md", when=time.time() - 500)
+        for args in (["init", "-q"], ["add", "old.md"],
+                     ["commit", "-q", "-m", "old"]):
+            subprocess.run(git + args, check=True, capture_output=True)
+        old.write_text("edited before this card\n", encoding="utf-8")
+        before = time.time() - 300
+        os.utime(old, (before, before))
+        self.card("t_dirty", "Document coffee", "Write docs", time.time())
+        out, _ = self.hook("dvc_done.py", self.done_payload("t_dirty"))
+        self.assertEqual(out, {})
+
+    def test_done_refuses_a_file_deleted_during_the_card(self):
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        git = ["git", "-C", str(self.work), "-c", "user.name=t",
+               "-c", "user.email=t@example.invalid"]
+        path = self.touch("gone.py", when=time.time() - 500)
+        for args in (["init", "-q"], ["add", "gone.py"],
+                     ["commit", "-q", "-m", "old"]):
+            subprocess.run(git + args, check=True, capture_output=True)
+        started = time.time() - 1
+        self.card("t_del", "Fix app", "Fix app", started)
+        path.unlink()
+        out, _ = self.hook("dvc_done.py", self.done_payload("t_del"))
+        self.assertEqual(out.get("action"), "block")
+
+    def test_done_ignores_a_non_code_file_deleted_during_the_card(self):
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        git = ["git", "-C", str(self.work), "-c", "user.name=t",
+               "-c", "user.email=t@example.invalid"]
+        path = self.touch("gone.md", when=time.time() - 500)
+        for args in (["init", "-q"], ["add", "gone.md"],
+                     ["commit", "-q", "-m", "old"]):
+            subprocess.run(git + args, check=True, capture_output=True)
+        started = time.time() - 1
+        self.card("t_del_doc", "Fix app", "Fix app", started)
+        path.unlink()
+        out, _ = self.hook("dvc_done.py", self.done_payload("t_del_doc"))
+        self.assertEqual(out, {})
+
+    def test_done_refuses_a_file_renamed_during_the_card(self):
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        git = ["git", "-C", str(self.work), "-c", "user.name=t",
+               "-c", "user.email=t@example.invalid"]
+        self.touch("old name.py", when=time.time() - 500)
+        for args in (["init", "-q"], ["add", "old name.py"],
+                     ["commit", "-q", "-m", "old"]):
+            subprocess.run(git + args, check=True, capture_output=True)
+        started = time.time() - 1
+        self.card("t_ren", "Fix app", "Fix app", started)
+        subprocess.run(git + ["mv", "old name.py", "new name.py"],
+                       check=True, capture_output=True)
+        out, _ = self.hook("dvc_done.py", self.done_payload("t_ren"))
+        self.assertEqual(out.get("action"), "block")
+
+    def test_done_third_refusal_tells_the_agent_to_block_the_card(self):
+        started = time.time() - 100
+        self.card("t_three", "Fix app", "Fix app", started)
+        self.touch("app.py")
+        messages = []
+        for _ in range(3):
+            out, _ = self.hook("dvc_done.py", self.done_payload("t_three"))
+            self.assertEqual(out.get("action"), "block")
+            messages.append(out.get("message", ""))
+        self.assertIn("Refused (1 of 3)", messages[0])
+        self.assertIn("Refused (2 of 3)", messages[1])
+        self.assertIn("kanban_block", messages[2])
+        self.assertIn("Block the card", messages[2])
+
+    def test_done_crash_logs_and_lets_work_continue(self):
+        blocked = self.home / "blocked-file"
+        blocked.write_text("file", encoding="utf-8")
+        started = time.time() - 100
+        self.card("t_crash", "Fix app", "Fix app", started)
+        self.touch("app.py")
+        out, done = self.hook("dvc_done.py", self.done_payload("t_crash"),
+                              env={"HERMES_REAL_HOME": str(blocked)})
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(out, {})
+
+
 class TestOneRunPerFolder(unittest.TestCase):
     """Real processes: one run per folder, killed lock release, parallel worktrees."""
 
