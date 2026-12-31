@@ -974,6 +974,8 @@ def _park_for_consent(args, workdir, run_record, spec_at_define, declared, stop,
     parked["spec"] = base64.b64encode(spec_at_define or b"").decode("ascii")
     parked["declared_during_build"] = declared
     parked["program"] = dvc_env.agent_program()
+    parked["since"] = args.since
+    parked["include"] = list(args.include or ())
     parked["kept"] = {rel: _current_hash(workdir, rel) for rel in kept}
     path = _parked_path(workdir)
     dvc_report._atomic_write_json(path, parked)
@@ -1058,9 +1060,37 @@ def _partial_pending_entries(selection):
     return paths, reasons
 
 
+def _planned_pending_entries(selection, pending, pending_reasons, changed):
+    """Paths and reasons to persist before the first model call."""
+    planned_paths = set(pending) | set(selection.get("code", ()))
+    changed_set = set(changed or ())
+    planned_reasons = {
+        path: reason for path, reason in (pending_reasons or {}).items()
+        if not (path in changed_set and reason == dvc_select.NEEDS_ALLOW_REASON)
+    }
+    for entry in selection.get("left_out", []):
+        if entry.get("partial"):
+            planned_paths.add(entry["path"])
+            if entry.get("why"):
+                planned_reasons[entry["path"]] = entry["why"]
+    return planned_paths, planned_reasons
+
+
+def _save_review_pending(workdir, planned_paths, planned_reasons, selection):
+    """Persist planned, sent, and partial files when review does not pass."""
+    left_for_pending, left_reasons = _partial_pending_entries(selection)
+    kept_reasons = dict(planned_reasons)
+    kept_reasons.update(left_reasons)
+    dvc_report.save_pending(
+        workdir,
+        planned_paths | set(selection.get("sent_code", [])) | set(left_for_pending),
+        kept_reasons)
+
+
 def _stop_unless_review_passed(args, workdir, run_record, spec_at_define,
                                declared_during_build=(), cfg=None):
     """Teardown(review) stage and gate G4."""
+    # Long because: selects, persists pending, runs review, handles consent park, and records G4.
     selection, allow = _review_selection(args, workdir, cfg, run_record)
     run_record["not_sent"] = {"withheld": [], "left_out": selection["left_out"]}
     if not selection["code"]:
@@ -1069,6 +1099,10 @@ def _stop_unless_review_passed(args, workdir, run_record, spec_at_define,
     run_record["first_review_call"] = dvc_goldfish._next_call_number(workdir)
     pending = dvc_report.load_pending(workdir)
     pending_reasons = dvc_report.load_pending_reasons(workdir)
+    planned_paths, planned_reasons = _planned_pending_entries(
+        selection, pending, pending_reasons, run_record["changed"])
+    # Save the review set before the first model call so no outage drops it.
+    dvc_report.save_pending(workdir, planned_paths, planned_reasons)
     try:
         state = cmd_teardown_review(workdir, run_record["run_id"], spec_at_define,
                                     test_mode=args.test_mode,
@@ -1103,8 +1137,7 @@ def _stop_unless_review_passed(args, workdir, run_record, spec_at_define,
                      f"goldfish loop PASS{stub_mark}, no standing objection",
                      "Verify")
         return None
-    dvc_report.save_pending(
-        workdir, list(sel.get("sent_code", [])) + left_for_pending, left_reasons)
+    _save_review_pending(workdir, planned_paths, planned_reasons, sel)
     gate_or_stop(workdir, run_record, "G4", "teardown/goldfish-pass", False,
                  f"goldfish loop ended in FAILURE{stub_mark} "
                  "(see objections above)",
@@ -1161,6 +1194,10 @@ def _review_saved_work(args, workdir, run_record, parked, start_time):
     for key in ("run_id", "gates", "build_cmd", "build_rc", "locked_hash",
                 "clean_code", "changed"):
         run_record[key] = parked[key]
+    if args.since is None:
+        args.since = parked.get("since")
+    if not args.include:
+        args.include = list(parked.get("include") or ())
     declared = tuple(tuple(pair) for pair in parked["declared_during_build"])
     print(f"review only: run {parked['run_id']}; nothing is rebuilt", flush=True)
     exit_code, cfg = _preflight(args, workdir, run_record)
