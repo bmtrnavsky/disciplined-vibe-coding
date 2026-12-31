@@ -33,6 +33,9 @@ BATCH_MAX_WAIT_SECONDS = 10
 MAX_REPO_LINES = 12
 MAX_CARD_TEXT = 4096
 LOCAL_PLATFORMS = {"", "local", "cli", "tui", "desktop"}
+CHECKING_TEXT = "Checking..."
+STILL_WORKING_TEXT = "Still working on your last tap. Check the card."
+DID_NOT_SAVE_TEXT = "That didn’t save. Tap again."
 
 _BOOT_ID = os.urandom(4).hex()
 _BRIDGE = None
@@ -640,12 +643,22 @@ def _run_on_gateway_loop(bridge, awaitable):
     return asyncio.run(awaitable)
 
 
-def _edit_safely(bridge, message_id, text, keyboard):
+def _try_edit(bridge, message_id, text, keyboard):
+    """Edit one card on the gateway loop; True only when the edit landed."""
     try:
-        _run_on_gateway_loop(bridge, _edit_message(bridge, message_id, text, keyboard))
+        result = _run_on_gateway_loop(
+            bridge, _edit_message(bridge, message_id, text, keyboard))
     except Exception as exc:
         logger.warning("dvc_consent_card edit failed message=%s: %s",
                        message_id, type(exc).__name__)
+        return False
+    return bool(result)
+
+
+def _edit_or_raise(bridge, message_id, text, keyboard):
+    """Edit a card for a tap result; raise so the tap can roll back."""
+    if not _try_edit(bridge, message_id, text, keyboard):
+        raise RuntimeError("card edit failed")
 
 
 def _send_review_safely(bridge, text, keyboard):
@@ -706,12 +719,25 @@ def _join_taps(timeout=10):
         thread.join(timeout)
 
 
-def _spawn_tap(key, work):
-    """Run one tap's slow work off the caller's thread; False if it is in flight."""
+def _release_tap(key):
+    with _TAP_LOCK:
+        _TAP_IN_FLIGHT.discard(key)
+
+
+def _start_tap(bridge, key, message_id, restore_keyboard, work):
+    """Claim the card, show Checking..., run work off-thread, roll back on failure."""
     with _TAP_LOCK:
         if key in _TAP_IN_FLIGHT:
-            return False
+            return STILL_WORKING_TEXT
         _TAP_IN_FLIGHT.add(key)
+
+    def restore():
+        _try_edit(bridge, message_id, DID_NOT_SAVE_TEXT, restore_keyboard)
+
+    if not _try_edit(bridge, message_id, CHECKING_TEXT, None):
+        restore()
+        _release_tap(key)
+        return DID_NOT_SAVE_TEXT
 
     def run():
         try:
@@ -719,23 +745,25 @@ def _spawn_tap(key, work):
         except Exception as exc:
             logger.warning("dvc_consent_card tap work error: %s",
                            type(exc).__name__)
+            restore()
         finally:
-            with _TAP_LOCK:
-                _TAP_IN_FLIGHT.discard(key)
+            _release_tap(key)
 
     thread = threading.Thread(target=run, name="dvc-consent-tap", daemon=True)
     with _TAP_LOCK:
         _TAP_THREADS[:] = [item for item in _TAP_THREADS if item.is_alive()]
         _TAP_THREADS.append(thread)
         thread.start()
-    return True
+    return CHECKING_TEXT
 
 
 def _tap_all(bridge, batch, user_id):
     """Approve every group, then edit the card only after the grants are saved."""
     grants, refused = [], []
+    cache = {}
     for group in batch.get("groups", []):
-        result = dvc_consent.approve_group(group, actor=user_id, via="telegram")
+        result = dvc_consent.approve_group(group, actor=user_id, via="telegram",
+                                           cache=cache)
         if result.get("grant") is not None:
             grants.append(result["grant"])
         refused.extend(result.get("refused", []))
@@ -754,7 +782,7 @@ def _tap_all(bridge, batch, user_id):
     batch["state"] = _derive_state(batch)
     _save_batch(batch)
     for message_id in batch.get("message_ids", []):
-        _edit_safely(bridge, message_id, text, keyboard)
+        _edit_or_raise(bridge, message_id, text, keyboard)
 
 
 def _tap_deny(bridge, batch, user_id):
@@ -764,7 +792,7 @@ def _tap_deny(bridge, batch, user_id):
     batch["state"] = _derive_state(batch)
     _save_batch(batch)
     for message_id in batch.get("message_ids", []):
-        _edit_safely(bridge, message_id, "Denied; nothing was approved", None)
+        _edit_or_raise(bridge, message_id, "Denied; nothing was approved", None)
     count = len(batch.get("groups", []))
     logger.info("dvc_consent_card denied batch=%s repos=%s", batch["id"], count)
 
@@ -786,11 +814,12 @@ def _tap_each(bridge, batch):
                 batch["id"], sent_count)
 
 
-def _tap_group(bridge, batch, action, index, user_id):
+def _tap_group(bridge, batch, action, index, user_id, message_id=None):
     """Approve or deny one review-card group and edit that review card."""
     group = batch.get("groups", [])[index]
     if action == "ar":
-        result = dvc_consent.approve_group(group, actor=user_id, via="telegram")
+        result = dvc_consent.approve_group(group, actor=user_id, via="telegram",
+                                           cache={})
         grant = result.get("grant")
         if grant is not None:
             text = f"Approved {group.get('repo', '')}"
@@ -808,8 +837,10 @@ def _tap_group(bridge, batch, action, index, user_id):
     batch["state"] = _derive_state(batch)
     _save_batch(batch)
     review_message_id = batch.get("review_message_ids", {}).get(str(index))
+    if review_message_id is None:
+        review_message_id = message_id
     if review_message_id is not None:
-        _edit_safely(bridge, review_message_id, text, keyboard)
+        _edit_or_raise(bridge, review_message_id, text, keyboard)
 
 
 def _tap_revoke(bridge, batch, tap, target, user_id):
@@ -817,7 +848,7 @@ def _tap_revoke(bridge, batch, tap, target, user_id):
     victim = _grant_by_id(target)
     removed = dvc_consent.revoke_grant_by_id(target, actor=user_id, via="telegram")
     text, keyboard = _approved_text_keyboard(_batch_grants(batch))
-    _edit_safely(bridge, tap.message_id, text, keyboard)
+    _edit_or_raise(bridge, tap.message_id, text, keyboard)
     if removed:
         logger.info("dvc_consent_card revoked grant=%s repo=%s", target,
                     victim.get("repo", "") if victim else "")
@@ -826,7 +857,7 @@ def _tap_revoke(bridge, batch, tap, target, user_id):
 def _on_tap(tap, bridge=None):
     """Handle one allowlist-checked Telegram button tap from disk state."""
     # Long because: it is the single validation gate for every card button,
-    # then each action hands its slow work to _spawn_tap and answers at once.
+    # then each action hands its slow work to _start_tap and answers at once.
     bridge = bridge or _BRIDGE
     payload = getattr(tap, "payload", "")
     parsed = _parse_payload(payload)
@@ -856,13 +887,15 @@ def _on_tap(tap, bridge=None):
                 action, batch_ref, tap.user_id)
     user_id = str(tap.user_id)
 
+    message_id = getattr(tap, "message_id", None)
     if action == "revoke":
-        batch = _find_batch_for_message(getattr(tap, "message_id", None))
+        batch = _find_batch_for_message(message_id)
         if batch is None or str(tap.chat_id) != str(batch.get("chat_id")):
             return "This approval button is not for this chat."
-        _spawn_tap(("revoke", batch["id"]),
-                   lambda: _tap_revoke(bridge, batch, tap, target, user_id))
-        return "Checking..."
+        _text, restore_keyboard = _approved_text_keyboard(_batch_grants(batch))
+        return _start_tap(
+            bridge, ("revoke", batch["id"]), message_id, restore_keyboard,
+            lambda: _tap_revoke(bridge, batch, tap, target, user_id))
 
     batch = _get_batch(target)
     if batch is None:
@@ -875,19 +908,28 @@ def _on_tap(tap, bridge=None):
             return "This button is not valid."
         if not _group_has_pending(groups[index]):
             return "This approval request is already answered."
-        work = lambda: _tap_group(bridge, batch, action, index, user_id)
+        restore_keyboard = _review_keyboard(batch["id"], index)
+        work = lambda: _tap_group(bridge, batch, action, index, user_id,
+                                  message_id=message_id)
     elif action == "each":
-        work = lambda: _tap_each(bridge, batch)
+        original_text = _batch_text(batch)
+        restore_keyboard = _batch_keyboard(batch["id"])
+
+        def work():
+            _tap_each(bridge, batch)
+            _edit_or_raise(bridge, message_id, original_text, restore_keyboard)
     elif (not _batch_has_pending(batch)
           and batch.get("state") in ("approved", "denied", "partly")):
         return "This approval request is already answered."
-    elif action == "all":
-        work = lambda: _tap_all(bridge, batch, user_id)
     else:
-        work = lambda: _tap_deny(bridge, batch, user_id)
+        restore_keyboard = _batch_keyboard(batch["id"])
+        if action == "all":
+            work = lambda: _tap_all(bridge, batch, user_id)
+        else:
+            work = lambda: _tap_deny(bridge, batch, user_id)
     # One in-flight key per batch so overlapping taps never race the card.
-    _spawn_tap(("batch", target), work)
-    return "Checking..."
+    return _start_tap(bridge, ("batch", target), message_id,
+                      restore_keyboard, work)
 
 
 # ---------- /consents ----------

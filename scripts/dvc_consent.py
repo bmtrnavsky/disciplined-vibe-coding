@@ -654,12 +654,13 @@ def deny_request(request_id, *, actor, via):
         return used
 
 
-def approve_group(group, *, actor, via):
+def approve_group(group, *, actor, via, cache=None):
     """Approve every still-valid request in one batch group; one grant.
 
     Recomputes the real folder, destination and combined --allow patterns from
     each pending request and refuses (marking them stale) if anything differs
-    from the group snapshot shown on the card.
+    from the group snapshot shown on the card. A tap passes one cache so each
+    profile setting is read once across the requests in that tap.
     """
     refused, claimed = [], []
     expected_repo = str(group.get("repo") or "")
@@ -690,7 +691,7 @@ def approve_group(group, *, actor, via):
                 refused.append({"request": request_id,
                                 "reason": "the folder changed; run request again"})
                 continue
-            where = _where_or_none(request["cfg"], request["workdir"])
+            where = _where_or_none(request["cfg"], request["workdir"], cache)
             if (where is None
                     or fingerprint(where) != request["fingerprint"]
                     or request["fingerprint"] != expected_fp):

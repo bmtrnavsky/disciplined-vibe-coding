@@ -5704,7 +5704,8 @@ class CardBehavior(ConsentCase):
         self.assertEqual(used[0]["used"]["outcome"], "stale")
         self.assertEqual(self.pending(), [])
         self.assertGreater(len(calls), calls_before)
-        self.assertEqual(len(bridge.bot.edited), edits_before + 1)
+        self.assertEqual(len(bridge.bot.edited), edits_before + 2)
+        self.assertEqual(bridge.bot.edited[-2]["text"], "Checking...")
         edit = bridge.bot.edited[-1]
         self.assertIn("destination changed", edit["text"])
         self.assertNotIn("Approved", edit["text"])
@@ -5714,9 +5715,9 @@ class CardBehavior(ConsentCase):
         real_destination = dvc_consent.destination
         gate = threading.Event()
 
-        def slow_destination(cfg, workdir):
+        def slow_destination(cfg, workdir, cache=None):
             gate.wait(2)
-            return real_destination(cfg, workdir)
+            return real_destination(cfg, workdir, cache)
 
         payload = f"all:{batch['id']}"
         message_id = str(batch["message_ids"][0])
@@ -5729,13 +5730,15 @@ class CardBehavior(ConsentCase):
                 fake_tap(f"deny:{batch['id']}", message_id=message_id), bridge=bridge)
             gate.set()
             self.assertEqual(first, "Checking...")
-            self.assertEqual(second, "Checking...")
-            self.assertEqual(overlapping, "Checking...")
+            self.assertEqual(second, "Still working on your last tap. Check the card.")
+            self.assertEqual(overlapping, "Still working on your last tap. Check the card.")
             self.cards._join_taps(10)
         self.assertEqual(len(self.grants()), 1)
         approved = [edit for edit in bridge.bot.edited
                     if edit["text"].startswith("Approved")]
         self.assertEqual(len(approved), 1)
+        self.assertEqual(len([edit for edit in bridge.bot.edited
+                              if edit["text"] == "Checking..."]), 1)
         self.assertFalse([edit for edit in bridge.bot.edited
                           if edit["text"].startswith("Denied")])
         self.assertEqual(self.batch()["state"], "approved")
@@ -5746,6 +5749,133 @@ class CardBehavior(ConsentCase):
         self.assertNotEqual(again, "Checking...")
         self.assertEqual(len(bridge.bot.edited), edits_before)
         self.assertTrue(bridge.bot.edited[-1]["text"].startswith("Approved"))
+
+    def test_tap_shows_checking_card_without_buttons_then_result(self):
+        bridge, _, batch = self.staged_batch(repos=("repoA",), counts=(1,))
+        real_destination = dvc_consent.destination
+        entered = threading.Event()
+        gate = threading.Event()
+
+        def slow_destination(cfg, workdir, cache=None):
+            entered.set()
+            gate.wait(2)
+            return real_destination(cfg, workdir, cache)
+
+        message_id = str(batch["message_ids"][0])
+        with mock.patch.object(dvc_consent, "destination", slow_destination):
+            reply = self.cards._on_tap(
+                fake_tap(f"all:{batch['id']}", message_id=message_id), bridge=bridge)
+            self.assertEqual(reply, "Checking...")
+            self.assertTrue(entered.wait(2), "tap work never started")
+            checking = bridge.bot.edited[0]
+            self.assertEqual(checking["text"], "Checking...")
+            self.assertEqual(button_list(checking["reply_markup"]), [])
+            gate.set()
+            self.cards._join_taps(10)
+        last = bridge.bot.edited[-1]
+        self.assertTrue(last["text"].startswith("Approved"), last["text"])
+        self.assertTrue(button_list(last["reply_markup"]))
+
+    def test_tap_failure_restores_buttons_and_says_did_not_save(self):
+        bridge, _, batch = self.staged_batch(repos=("repoA",), counts=(1,))
+        message_id = str(batch["message_ids"][0])
+        original = button_list(self.cards._batch_keyboard(batch["id"]))
+        with mock.patch.object(dvc_consent, "approve_group",
+                               side_effect=RuntimeError("disk full")):
+            reply = self.cards._on_tap(
+                fake_tap(f"all:{batch['id']}", message_id=message_id), bridge=bridge)
+            self.assertEqual(reply, "Checking...")
+            self.cards._join_taps(10)
+        self.assertEqual(bridge.bot.edited[0]["text"], "Checking...")
+        last = bridge.bot.edited[-1]
+        self.assertEqual(last["text"], "That didn’t save. Tap again.")
+        self.assertEqual(button_list(last["reply_markup"]), original)
+        self.assertEqual(self.grants(), [])
+        self.assertEqual(len(self.pending()), 1)
+        retry = self.cards._on_tap(
+            fake_tap(f"all:{batch['id']}", message_id=message_id), bridge=bridge)
+        self.assertEqual(retry, "Checking...")
+        self.cards._join_taps(10)
+        self.assertEqual(len(self.grants()), 1)
+
+    def test_tap_checking_edit_failure_restores_buttons(self):
+        bridge, _, batch = self.staged_batch(repos=("repoA",), counts=(1,))
+        message_id = str(batch["message_ids"][0])
+        original = button_list(self.cards._batch_keyboard(batch["id"]))
+        real_edit = bridge.bot.edit_message_text
+        calls = []
+
+        async def flaky_edit(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise RuntimeError("telegram down")
+            return await real_edit(**kwargs)
+
+        bridge.bot.edit_message_text = flaky_edit
+        reply = self.cards._on_tap(
+            fake_tap(f"all:{batch['id']}", message_id=message_id), bridge=bridge)
+        self.assertEqual(reply, "That didn’t save. Tap again.")
+        self.cards._join_taps(10)
+        last = bridge.bot.edited[-1]
+        self.assertEqual(last["text"], "That didn’t save. Tap again.")
+        self.assertEqual(button_list(last["reply_markup"]), original)
+        self.assertEqual(self.grants(), [])
+        self.assertEqual(len(self.pending()), 1)
+
+    def test_tap_looks_up_profile_once_and_fresh_on_each_tap(self):
+        profile = self.add_profile()
+        settings = {"auxiliary.dvc_reviewer": {"provider": "p", "model": "m"},
+                    "model": {"provider": "p", "default": "main-m"},
+                    "fallback_providers": []}
+        cfg = {"hermes_profile": os.path.realpath(profile)}
+        now = int(time.time())
+        calls = []
+
+        def config_value(profile_path, workdir, key):
+            calls.append(key)
+            return settings.get(key)
+
+        with mock.patch.object(dvc_hermes, "config_value", config_value):
+            repo_a = self.root / "repoA"
+            repo_a.mkdir()
+            where = dvc_consent.destination(cfg, repo_a)
+            for _ in range(3):
+                request = dvc_consent.write_request(repo_a, cfg, where, [], "claude-code")
+                dvc_consent._atomic_json(
+                    dvc_consent.pending_dir() / f"{request['id']}.json",
+                    dict(request, created=now - 20))
+            bridge = fake_bridge(self.cards)
+            asyncio.run(self.cards._watch_once(bridge, now=now + 6))
+            repo_b = self.root / "repoB"
+            repo_b.mkdir()
+            request_b = dvc_consent.write_request(repo_b, cfg, where, [], "claude-code")
+            dvc_consent._atomic_json(
+                dvc_consent.pending_dir() / f"{request_b['id']}.json",
+                dict(request_b, created=now - 20))
+            asyncio.run(self.cards._watch_once(bridge, now=now + 6))
+            batches = self.batches()
+            self.assertEqual(len(batches), 2)
+            first = next(b for b in batches
+                         if Path(b["groups"][0]["repo"]).name == "repoA")
+            second = next(b for b in batches
+                          if Path(b["groups"][0]["repo"]).name == "repoB")
+            calls.clear()
+            reply = self.cards._on_tap(
+                fake_tap(f"all:{first['id']}",
+                         message_id=str(first["message_ids"][0])), bridge=bridge)
+            self.assertEqual(reply, "Checking...")
+            self.cards._join_taps(10)
+            self.assertEqual(len(calls), 1, calls)
+            calls.clear()
+            reply = self.cards._on_tap(
+                fake_tap(f"all:{second['id']}",
+                         message_id=str(second["message_ids"][0])), bridge=bridge)
+            self.assertEqual(reply, "Checking...")
+            self.cards._join_taps(10)
+            self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(len(self.grants()), 2)
+        self.assertEqual(self.pending(), [])
+        self.assertEqual(len(self.used()), 4)
 
     def test_slow_lookup_with_8_requests_never_stalls_loop(self):
         import telegram  # noqa: F401  # the real gateway already has the SDK loaded

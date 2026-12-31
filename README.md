@@ -42,7 +42,7 @@ by watching it applied the same way each time. Full pipeline with stages
 and artifacts: `plugins/disciplined-vibe-coding/SKILL.md`. Using another
 agent? See `READERS.md`.
 
-What the loop refuses is covered by `tests/dvc_behavioural.py` (327/327
+What the loop refuses is covered by `tests/dvc_behavioural.py` (331/331
 green; install the test packages once with
 `python -m pip install -r tests/requirements-test.txt`, then run
 `python tests/dvc_behavioural.py`): no building before
