@@ -178,6 +178,14 @@ pre-build plan it did not write itself, so it substitutes the post-build
 drift review. Interactive sessions carry the pre-build gate because that
 is where a plan worth reviewing exists.
 
+**Consent to send.** The unattended review sends files, so the user approves
+each repo once. It sees what `--build` creates or changes, plus the spec, plan
+and build log; with `--since REF` it also reviews tracked files differing from
+REF, and with `--include GLOB` untracked files only where an approved `--allow`
+pattern matches. A run that ends NEEDS CONSENT (exit 4) has not failed: block
+the card for input and give the user the two commands the run printed. Never run
+`dvc_consent.py grant` yourself; the approval is the user's.
+
 **Which model reviews (Hermes).** Hermes makes the unattended review call, so any
 model this profile can use will do and DVC needs no key. Never ask for one. With
 nothing set, the profile's own model reviews. When the user asks to change it:

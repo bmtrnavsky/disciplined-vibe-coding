@@ -82,8 +82,27 @@ def _find_hermes(profile, workdir):
         "the hermes program was not found (one in the work folder is never used)")
 
 
-def _run_hermes(profile, workdir, request):
-    """Run ``hermes dvc-review``. Returns (what it printed, exit code)."""
+def _child_env(main_folder, workdir):
+    """What hermes is started with: these names only, so that no key or token
+    in the caller's environment reaches it. Hermes reads its own from its
+    folder."""
+    if sys.platform == "win32":
+        keep = ("SYSTEMROOT", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE")
+        env = {k: v for k, v in os.environ.items() if k in keep}
+    else:
+        keep = ("HOME", "LANG", "TMPDIR")
+        env = {k: v for k, v in os.environ.items()
+               if k in keep or k.startswith("LC_")}
+    env["HERMES_HOME"] = str(main_folder)
+    env["PATH"] = os.pathsep.join(_safe_path_folders(workdir))
+    return env
+
+
+def _run_hermes(profile, workdir, command, request=b""):
+    """Run ``hermes <command>`` for a profile.
+
+    Returns (what it printed, what it printed as errors, exit code).
+    """
     program = _find_hermes(profile, workdir)
     main_folder = _main_folder(profile)
     # Named even for the main folder: `hermes profile use` changes the default.
@@ -93,22 +112,45 @@ def _run_hermes(profile, workdir, request):
     # leftover child holding its output, could outlast the time limit.
     with tempfile.TemporaryDirectory(
             prefix="dvc-review-", ignore_cleanup_errors=True) as empty_folder, \
-            tempfile.TemporaryFile() as asked, tempfile.TemporaryFile() as printed:
-        asked.write(json.dumps(request).encode())
+            tempfile.TemporaryFile() as asked, tempfile.TemporaryFile() as printed, \
+            tempfile.TemporaryFile() as errors:
+        asked.write(request)
         asked.seek(0)
         try:
             done = subprocess.run(
-                [program, "-p", name, "dvc-review"],
+                [program, "-p", name, *command],
                 stdin=asked, cwd=empty_folder,
-                env={**os.environ, "HERMES_HOME": str(main_folder),
-                     "PATH": os.pathsep.join(_safe_path_folders(workdir))},
-                stdout=printed, stderr=subprocess.DEVNULL,
+                env=_child_env(main_folder, workdir),
+                stdout=printed, stderr=errors,
                 timeout=TIMEOUT_SECONDS)
         except (OSError, subprocess.SubprocessError) as exc:
             raise HermesReviewError(
-                f"hermes dvc-review did not finish ({type(exc).__name__})") from None
-        printed.seek(0)
-        return printed.read().decode("utf-8", errors="replace"), done.returncode
+                f"hermes {command[0]} did not finish ({type(exc).__name__})") from None
+        texts = []
+        for stream in (printed, errors):
+            stream.seek(0)
+            texts.append(stream.read().decode("utf-8", errors="replace"))
+        return texts[0], texts[1], done.returncode
+
+
+def config_value(profile, workdir, key):
+    """One resolved Hermes setting, through ``hermes config get``; None if unset.
+
+    Raises HermesReviewError when Hermes cannot say.
+    """
+    printed, errors, exit_code = _run_hermes(
+        profile, workdir, ["config", "get", key, "--json"])
+    if exit_code != 0 and "Config key not set" in errors + printed:
+        return None
+    lines = [line for line in printed.splitlines() if line.strip()]
+    try:
+        if exit_code != 0:
+            raise ValueError
+        return json.loads(lines[-1])
+    except (ValueError, IndexError):
+        raise HermesReviewError(
+            f"hermes could not show the setting {key} (exit code {exit_code})"
+        ) from None
 
 
 def ask(profile, workdir, system, user):
@@ -116,7 +158,9 @@ def ask(profile, workdir, system, user):
 
     Raises HermesReviewError when Hermes cannot be run or gives no reply.
     """
-    printed, exit_code = _run_hermes(profile, workdir, {"system": system, "user": user})
+    printed, _, exit_code = _run_hermes(
+        profile, workdir, ["dvc-review"],
+        json.dumps({"system": system, "user": user}).encode())
     replies = [line[len(REPLY_MARK):] for line in printed.splitlines()
                if line.startswith(REPLY_MARK)]
     if len(replies) != 1:

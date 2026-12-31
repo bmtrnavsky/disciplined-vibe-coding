@@ -150,8 +150,9 @@ the data, verify every run.
 ## Who reviews unattended runs
 
 The optional unattended runner (`scripts/dvc_run.py`) has a second model review
-each build. That model starts fresh, with no memory of the work. It receives the
-agreed spec, the plan and the build's text output.
+each build. That model starts fresh, with no memory of the work. It sends nothing
+until you approve the repo; see
+[What leaves your machine](#what-leaves-your-machine).
 
 **In Hermes,** Hermes makes that call, so this pack needs no API key and any
 model your profile can use will work. Until you choose one, the profile's own
@@ -171,6 +172,96 @@ review cannot run, so the run stops and does not pass.
 
 **Outside Hermes,** set `DVC_GOLDFISH_API_KEY`. The default service is Google's
 Gemini; `DVC_GOLDFISH_BASE_URL` and `DVC_GOLDFISH_MODEL` change it.
+
+## What leaves your machine
+
+Only the unattended runner sends anything, and **nothing is sent until you
+approve a repo once.** The first run on a new repo builds, then stops as
+`NEEDS CONSENT` (exit 4). That is not a failure: the work is kept, and the run
+prints the two commands to use. You run the first one yourself, in a terminal:
+
+```bash
+python scripts/dvc_consent.py grant --workdir PATH
+python scripts/dvc_run.py --review-only --workdir PATH
+```
+
+`grant` shows exactly what would be sent and where, and saves nothing unless you
+type `approve`. One approval covers that repo and all its git worktrees, for one
+destination, and stays until you revoke it. Each destination keeps its own
+approval, so one program or profile never replaces another's. `--allow 'src/*'`
+narrows what is sent; `--until 06:00` (your computer's local time, at most 16
+hours) ends the approval by itself. `grant` refuses to run when an agent program
+started it: that stops accidents, not a determined agent.
+
+**What is sent,** with every review:
+
+- the locked spec, `spec.lock`, the plan and `build-log.txt` (the build command
+  and what it printed);
+- the text files the build created or changed, at most 50 files of 100 KB each,
+  and a list of their names. Binary files are listed by name and size only.
+- with `--since REF`, tracked files that differ from REF, committed or not;
+- with `--include GLOB`, new files git does not track, only when a pattern you
+  approved with `--allow` matches the file.
+
+If there is no code to review, the run stops before any model call as `NO CODE`
+(exit 6). That is not a pass and not a failure: it does not block a rerun, and it
+prints the exact command, with `--since REF` or an approved `--include GLOB` when
+one applies, that an agent can rerun without a person. With no approved `--allow`
+pattern, new files stay out and the run says to approve a pattern first instead
+of suggesting `--include`. A file a review rejected stays in the review set
+until a later review passes. Files you asked for but did not approve, and files
+withheld as secret-like, are named in the local report; if any code was withheld
+or left out, the run ends `PARTLY REVIEWED` (exit 9).
+
+**Where it goes.** In Hermes, to the model set in `auxiliary.dvc_reviewer`, or
+your profile's own model if that is unset. With the slot unset, that main model
+is part of the approval. If the reviewer model fails, Hermes may send the same
+files to your profile's own model or another fallback you have set up; DVC
+cannot turn that off, and each run prints the model that answered. Changing only
+`fallback_providers` does not ask you again. Outside Hermes, to the service at
+`DVC_GOLDFISH_BASE_URL` (Google's Gemini by default); the direct route is never
+chosen silently, it needs `DVC_GOLDFISH_API_KEY` or `DVC_GOLDFISH_BASE_URL`. A
+plain clone can use a named profile's reviewer with `--hermes-profile PATH`. If
+no route is set, the run stops before Build and prints the exact command that
+works.
+
+**What is never sent:**
+
+- files the build did not create or change, unless named by `--since` or
+  `--include` and covered by an approved `--allow` pattern, and always except
+  these next two rules;
+- files your git ignore rules cover (when git is installed and the folder is a
+  repository), and anything in `.git`, `node_modules`, `venv` or `.venv`;
+- files in a nested folder with its own `.git` file or folder, such as another
+  worker's worktree under `.claude/worktrees/*`;
+- files named `.env*`, `*.pem`, `*.key`, `id_rsa*`, `*.pfx`, `.npmrc`,
+  `.netrc`, `credentials*` or `*.kdbx`;
+- any file whose text looks like a secret, such as a private key, an access key
+  or a token.
+
+A symlink or hardlink among the build's changes stops the run; it is never
+followed. **Spotting secrets is a tripwire, not a guarantee.** It knows a few
+common shapes and will miss others, so do not approve a repo whose build writes
+secrets you could not stand to send.
+
+**One run per folder.** A second run started in the same folder exits at once as
+`BUSY` (exit 8), not failed, and says to use its own worktree. Separate git
+worktrees run in parallel, each seeing only its own files. Approvals, history and
+parked work resolve to your real home folder even if a program changes `HOME`.
+
+**You are asked again** only if the destination changes: the Hermes profile, the
+reviewer model or its fallback chain, the main model when the reviewer slot is
+unset, or outside Hermes the address or model. To see or take back approvals:
+
+```bash
+python scripts/dvc_consent.py list
+python scripts/dvc_consent.py revoke --workdir PATH
+```
+
+Each send is logged in `~/.dvc/consent/log` with the file names and hashes.
+
+In Hermes, the reviewer is started without your shell's environment variables,
+so its provider key must be in the profile's `.env` or saved by `hermes auth`.
 
 ## What it won't do
 

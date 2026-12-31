@@ -81,6 +81,16 @@ report: <tmp>/work/.pipeline/run-report.md
     "round": "consequence",
     "run_id": "<run>",
     "failures_total": 1
+  },
+  "selection": {
+    "sent_code": [
+      "out.txt"
+    ],
+    "withheld_code": [],
+    "withheld_other": [],
+    "left_out": [],
+    "partial": false,
+    "code_total": 1
   }
 }
 
@@ -360,3 +370,10 @@ built
     "hash": "<hex>"
   }
 ]
+
+=== history: <hex>.review.json
+{
+  "pending": [
+    "out.txt"
+  ]
+}

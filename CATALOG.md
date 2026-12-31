@@ -39,13 +39,26 @@ capabilities:
 
 - Skill content is Markdown: ten stage skills under `skills/`, a pipeline
   overlay under `plugins/disciplined-vibe-coding/`. No binaries, no
-  dependencies, no background processes, no telemetry.
-- One network call, only in the optional unattended runner
-  (`scripts/dvc_run.py`), which also runs the `--build` command it is given: a
-  model reviews the locked spec, the plan and the build's text output. As a
-  Hermes plugin, Hermes makes that call with the model it is set to use. If the
-  user sets `DVC_GOLDFISH_API_KEY` or `DVC_GOLDFISH_BASE_URL`, the runner calls
-  that service directly instead (Google's Gemini by default).
+  runtime dependencies, no background processes, no telemetry.
+- Network use is only in the optional unattended runner (`scripts/dvc_run.py`),
+  which also runs the `--build` command it is given. It asks a model to review
+  the build, one call per review question (two per run). It sends nothing until
+  the user has approved that repo once, typing at a terminal
+  (`scripts/dvc_consent.py grant`).
+- Sent: the locked spec, `spec.lock`, the plan, `build-log.txt`, and the text
+  files the build created or changed (at most 50, 100 KB each); `--since REF`
+  adds tracked files differing from REF and `--include GLOB` adds untracked
+  files only where a grant `--allow` pattern approves. Not sent: untouched
+  files, git-ignored files, files in a nested git repository (another worker's
+  worktree), files with secret-like names, and files whose text looks like a
+  secret. That last check is a tripwire, not a guarantee. Withheld or left-out
+  files are named in the local report.
+- As a Hermes plugin, Hermes makes the call with the model set in
+  `auxiliary.dvc_reviewer`, or the profile's own model if unset (that main model
+  is then part of the approval) or if that one fails (or another fallback the
+  user configured). If the user sets `DVC_GOLDFISH_API_KEY` or
+  `DVC_GOLDFISH_BASE_URL`, the runner calls that service directly instead
+  (Google's Gemini by default); the direct route is never chosen silently.
 - One root `__init__.py` (stdlib only, no imports beyond the host API)
   registers the skills, a model slot (`auxiliary.dvc_reviewer`) and the
   `hermes dvc-review` command that the unattended runner uses.
@@ -54,10 +67,17 @@ capabilities:
 - Ships one optional shell hook (`hooks/`, documented in `HOOKS.md`): a
   research-freshness nudge. Runs only if the user installs it; reads
   nothing outside its own state file.
-- No `requires_env` and no OAuth. As a Hermes plugin it needs no key and never
-  sees one. The direct call reads `DVC_GOLDFISH_API_KEY` from the environment
-  and never stores or prints it.
-- Run history is kept in `~/.dvc/history`.
+- No `requires_env` and no OAuth. As a Hermes plugin it needs no key: Hermes
+  makes the call with its own. The runner starts `hermes` with a reduced
+  environment, so keys in the caller's environment do not reach it:
+  `HERMES_HOME`, `PATH` (without folders inside the work folder), and on Windows
+  `SYSTEMROOT`, `COMSPEC`, `PATHEXT`, `TEMP`, `TMP`, `USERPROFILE`, elsewhere
+  `HOME`, `LANG`, `LC_*`, `TMPDIR`. It runs `hermes config get` to read the
+  reviewer setting and `hermes dvc-review` to make the call.
+- The direct call reads `DVC_GOLDFISH_API_KEY` from the environment and never
+  stores or prints it.
+- Run history is kept in `~/.dvc/history`; approvals and a log of each send in
+  `~/.dvc/consent`.
 - Catalog installs pin by SHA. The repo also ships `scripts/update.sh`,
   which refreshes a checkout from a fresh tree (replacing shipped files,
   reapplying the `user/` overlay, never writing into `user/`); it runs

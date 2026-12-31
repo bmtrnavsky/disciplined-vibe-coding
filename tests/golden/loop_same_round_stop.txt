@@ -110,6 +110,16 @@ spec hashes across these failures: <hex>, <hex> (count keyed by round within run
     "round": "consequence",
     "run_id": "rework-probe",
     "failures_total": 4
+  },
+  "selection": {
+    "sent_code": [
+      "out.txt"
+    ],
+    "withheld_code": [],
+    "withheld_other": [],
+    "left_out": [],
+    "partial": false,
+    "code_total": 1
   }
 }
 

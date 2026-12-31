@@ -22,8 +22,11 @@ import hashlib
 import json
 import os
 import stat
+import tempfile
 import time
 from pathlib import Path
+
+import dvc_env
 
 REPORT_REL = ".pipeline/run-report.md"
 SPEC_REL = ".pipeline/to-spec.md"
@@ -47,10 +50,62 @@ def history_path_for(workdir):
     ~/.dvc/history (or $DVC_HISTORY_DIR, which tests use to isolate).
     """
     override = os.environ.get(HISTORY_ENV, "")
-    base = Path(override) if override else Path.home() / ".dvc" / "history"
+    base = Path(override) if override else dvc_env.dvc_home() / "history"
     digest = hashlib.sha256(
         str(Path(workdir).resolve()).encode("utf-8")).hexdigest()[:16]
     return base / f"{digest}.json"
+
+
+def review_path_for(workdir):
+    """The pending review set: files not yet passed by a reviewer."""
+    return history_path_for(workdir).with_suffix(".review.json")
+
+
+def _atomic_write_json(path, payload):
+    """Write JSON outside the workdir atomically (tmp + replace)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temp_name = tempfile.mkstemp(
+        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(json.dumps(payload, indent=2) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_name, path)
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
+
+
+def load_pending(workdir):
+    """Paths kept in the review set until a review passes."""
+    try:
+        data = json.loads(review_path_for(workdir).read_text(encoding="utf-8"))
+        return [str(entry) for entry in data.get("pending", [])
+                if isinstance(entry, str)]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
+
+
+def save_pending(workdir, paths):
+    """Keep these paths in the review set until a review passes."""
+    try:
+        _atomic_write_json(review_path_for(workdir),
+                           {"pending": sorted(set(paths))})
+    except OSError:
+        pass
+
+
+def clear_pending(workdir):
+    """Forget the review set after a full review passed."""
+    try:
+        review_path_for(workdir).unlink()
+    except OSError:
+        pass
 
 
 def _entry_hash(entry):
@@ -115,6 +170,7 @@ def new_record(job_description):
     return {
         "job": job_description,
         "run_id": None,
+        "program": None,         # which agent program started the run, when known
         "t0": time.time(),
         "elapsed_s": None,
         "locked_hash": None,
@@ -123,6 +179,8 @@ def new_record(job_description):
         "goldfish_state": None,  # dvc_goldfish state dict, once Teardown runs
         "clean_code": [],        # advice lines on what the build changed
         "first_review_call": None,  # number of this run's first call record
+        "not_sent": None,        # {"withheld": [...], "left_out": [...]}
+        "partial": False,        # review passed but some code was not reviewed
         "build_cmd": "",
         "build_rc": None,        # None = Build never ran
         "stop": {"result": "FAILED", "sentence": "The run never started."},
@@ -197,6 +255,11 @@ def _section_built(workdir, run_record):
     # The report itself: it exists by the time anyone reads this.
     made.append(REPORT_REL)
     lines.append(f"- Outputs on disk: {', '.join(made) if made else 'none'}")
+    not_sent = run_record.get("not_sent") or {}
+    for entry in not_sent.get("withheld", []):
+        lines.append(f"- Withheld (never sent): {entry['path']} — {entry['why']}")
+    for entry in not_sent.get("left_out", []):
+        lines.append(f"- Left out (never sent): {entry['path']} — {entry['why']}")
     return lines
 
 
@@ -408,8 +471,10 @@ def render(workdir, run_record):
                     "no model was consulted.")
     head += ["",
              f"Run: {run_record['run_id'] or 'never started'} - {when} - "
-             f"took {elapsed_seconds:.1f}s - workdir {workdir}",
-             ""]
+             f"took {elapsed_seconds:.1f}s - workdir {workdir}"]
+    if run_record.get("program"):
+        head.append(f"Program: {run_record['program']}")
+    head += [""]
     unfinished = _unfinished_review(workdir, run_record)
     parts = [head,
              _section_built(workdir, run_record), [""],
@@ -597,10 +662,18 @@ def append_history(workdir, entry):
     entry["prev"] = prev
     entry["hash"] = _entry_hash(entry)
     rows = rows + [entry]
-    path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = path.with_name(path.name + ".tmp")
-    temp_path.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
-    os.replace(temp_path, path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
+        os.replace(temp_path, path)
+    except OSError:
+        # A restricted sandbox has no writable state folder; the run still
+        # records its report and workdir mirror, and the preflight stops it.
+        try:
+            temp_path.unlink()
+        except OSError:
+            pass
     mirror = Path(workdir) / RUNS_REL
     safe_write_text(workdir, mirror, json.dumps(rows, indent=2) + "\n")
     return rows
@@ -614,7 +687,7 @@ def history_entry(run_record):
         rounds = len(state["rounds"])
     else:
         rounds = 0
-    return {
+    entry = {
         "run_id": run_record.get("run_id") or "never started",
         "job": run_record.get("job"),
         "outcome": run_record["stop"]["result"],
@@ -622,6 +695,9 @@ def history_entry(run_record):
         "rounds": rounds,
         "when": time.strftime("%Y-%m-%d %H:%M", time.localtime(run_record["t0"])),
     }
+    if run_record.get("program"):
+        entry["program"] = run_record["program"]
+    return entry
 
 
 def write_report(workdir, run_record):

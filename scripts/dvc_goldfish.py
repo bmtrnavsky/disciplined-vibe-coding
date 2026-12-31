@@ -3,9 +3,10 @@
 Contract (Brad's stop rules):
 
 - After Build, the reviewer assembles a hash-locked packet: the locked
-  to-spec, the lock (or lock-pending state), the plans, and the build
-  output. Fixed file set, nothing else. No teardown scratch notes, no
-  elephant responses, no chat history, no memory, no RAG.
+  to-spec, the lock (or lock-pending state), the plans, the review set,
+  and the build output. Sees only the packet files. Fixed file set, nothing
+  else. No teardown scratch notes, no elephant responses, no chat history,
+  no memory, no RAG.
 - Goldfish reviews with ONE model call per round, made outside any agent
   loop: system prompt = the packet template filled with only the stage
   and that one round, user message = the packet inlined as delimited
@@ -81,8 +82,10 @@ from pathlib import Path
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
+import dvc_consent  # noqa: E402
 import dvc_hermes  # noqa: E402
 import dvc_report  # noqa: E402
+import dvc_select  # noqa: E402
 from dvc_report import _short_hash  # noqa: E402
 
 ROUNDS = ("consequence", "alternatives")
@@ -143,6 +146,10 @@ MAX_FILE_BYTES = 100_000
 
 class DvcReviewError(Exception):
     """Fail-closed review error: packet or provider unusable. Never a pass."""
+
+
+class NoRouteError(DvcReviewError):
+    """No reviewer route is set: not a plugin, and no direct service named."""
 
 
 def _sha256_hex(data: bytes) -> str:
@@ -255,12 +262,8 @@ def _validate_base_url(base_url: str, test_mode: bool = False,
     return base_url
 
 
-def _config(test_mode: bool = False):
-    """Who reviews: Hermes when this copy is its plugin, else the environment.
-
-    An address or key in the environment is a deliberate choice, so it wins.
-    Refuses (DvcReviewError) a bad token cap or base URL.
-    """
+def _max_tokens():
+    """The token cap setting, refused when it is not a positive integer."""
     cap_raw = os.environ.get(CAP_ENV, "")
     try:
         cap = int(cap_raw) if cap_raw else DEFAULT_MAX_TOKENS
@@ -270,11 +273,39 @@ def _config(test_mode: bool = False):
     if cap <= 0:
         raise DvcReviewError(
             f"{CAP_ENV} must be a positive integer, got {cap_raw!r}")
+    return cap
+
+
+def _config(test_mode: bool = False, hermes_profile=None):
+    """Who reviews: a named profile, this copy's Hermes profile, or the service.
+
+    An address or key in the environment is a deliberate choice, so it wins.
+    Never picks the direct route silently: with no key, no address and no
+    Hermes profile it raises NoRouteError. The test stub (both --test-mode and
+    DVC_TEST_MODE=1) may use the direct path because nothing is sent.
+    Refuses (DvcReviewError) a bad token cap or base URL.
+    """
+    cap = _max_tokens()
     if not (os.environ.get(BASE_ENV) or os.environ.get(KEY_ENV)):
+        if hermes_profile:
+            profile = Path(os.path.realpath(hermes_profile))
+            if not (profile / "config.yaml").is_file():
+                raise DvcReviewError(
+                    f"--hermes-profile {hermes_profile!r} is not a Hermes "
+                    "profile folder (no config.yaml)")
+            return {"hermes_profile": profile, "model": "chosen by Hermes",
+                    "max_tokens": cap}
         profile = dvc_hermes.installed_in()
         if profile:
             return {"hermes_profile": profile, "model": "chosen by Hermes",
                     "max_tokens": cap}
+        if _stub_allowed(test_mode):
+            # Tests only: the canned verdict replaces the call, nothing is sent.
+            return {"base_url": DEFAULT_BASE_URL, "model": DEFAULT_MODEL,
+                    "key_env": KEY_ENV, "max_tokens": cap}
+        raise NoRouteError(
+            "no reviewer route is set: this copy is not a Hermes plugin and "
+            f"neither {KEY_ENV} nor {BASE_ENV} is set")
     base_url = _validate_base_url(
         os.environ.get(BASE_ENV, "") or DEFAULT_BASE_URL,
         test_mode=test_mode, should_resolve_dns=False)
@@ -288,57 +319,11 @@ def _config(test_mode: bool = False):
 
 # ---------- packet ----------
 
-def _packet_files(workdir: Path, spec_at_define: bytes | None = None):
-    """Fixed file set. Never teardown scratch, never elephant responses,
-    never run plumbing. Sees only the packet files.
-
-    The spec entry is the spec as locked at Define when spec_at_define is
-    given — never the current file, so a build that hollowed
-    the spec cannot shrink what the reviewer judges.
-    """
-    workdir = Path(workdir)
-    root = workdir.resolve()
-    files: list[tuple[str, bytes]] = []
-    if spec_at_define is not None:
-        files.append((".pipeline/to-spec.md", spec_at_define))
-    else:
-        try:
-            files.append((".pipeline/to-spec.md",
-                          _safe_read_bytes(root, workdir / ".pipeline" / "to-spec.md",
-                                           ".pipeline/to-spec.md")))
-        except OSError as exc:
-            raise DvcReviewError("packet cannot be assembled: spec unreadable "
-                                 f"({exc}); failing closed") from None
-    lock = workdir / ".pipeline" / "spec.lock"
-    try:
-        files.append((".pipeline/spec.lock",
-                      _safe_read_bytes(root, lock, ".pipeline/spec.lock")))
-    except OSError:
-        files.append((".pipeline/lock-pending.txt",
-                      b"no spec.lock yet (pre-lock review)\n"))
-    plans = sorted((workdir / ".pipeline" / "plans").glob("*.md"))
-    if not plans:
-        files.append((".pipeline/plans/EMPTY.txt",
-                      b"no plan file written (empty plan)\n"))
-    for plan in plans:
-        try:
-            files.append((plan.relative_to(workdir).as_posix(),
-                          _safe_read_bytes(root, plan,
-                                           plan.relative_to(workdir).as_posix())))
-        except OSError:
-            continue
-    outputs, inventory = _collect_outputs(workdir)
-    if not outputs and len(inventory) == 0:
-        files.append((".pipeline/outputs/EMPTY.txt",
-                      b"no build output present (empty artifact)\n"))
-    for rel, data in outputs:
-        files.append((rel, data))
-    files.append((".pipeline/outputs-inventory.txt",
-                  ("# build outputs — names and sizes; binary files are "
-                   "listed, never inlined\n\n"
-                   + ("\n".join(inventory) if inventory else "(none)")
-                   + "\n").encode()))
-    return files
+WITHHELD_BYTES = b"withheld: looks like a secret\n"
+METADATA_RELS = (".pipeline/to-spec.md", ".pipeline/spec.lock",
+                 ".pipeline/plans/EMPTY.txt", "build-log.txt",
+                 ".pipeline/outputs/EMPTY.txt",
+                 ".pipeline/outputs-inventory.txt")
 
 
 def _safe_read_bytes(root: Path, path: Path, rel: str) -> bytes:
@@ -391,68 +376,179 @@ def _safe_read_bytes(root: Path, path: Path, rel: str) -> bytes:
             f"packet cannot read {rel} ({exc}); failing closed") from None
 
 
-def _collect_outputs(workdir: Path):
-    """Build output: text files enter the packet; anything else (binaries
-    like .db files) is listed in the inventory only, never inlined.
-    Inlining binary bytes as decoded text shows the reviewer mojibake it
-    then misreads as content — the sibling project's packet excludes data
-    files for the same reason. Returns (included, inventory_lines).
+def _assemble(workdir, spec_at_define=None, changed=None, since=None,
+              include=(), pending=(), allow_globs=(), review_mode=False):
+    """Build the packet entries and note every file not sent.
 
-    Every candidate goes through _safe_read_bytes: a build-planted link
-    to an outside file is refused at assembly and never reaches the
-    model provider.
+    Returns {"files": [(rel, bytes)], "inventory": [lines], "withheld_other":
+    [...], "withheld_code": [...], "left_out": [...], "sent_code": [...],
+    "code_total": int}. In review mode a locked spec that looks like a secret,
+    or a review set whose every code file is withheld, raises NeedsConsent:
+    the reviewer cannot see what it judges.
     """
-    included = []
+    workdir = Path(workdir)
+    root = workdir.resolve()
+    files = []
     inventory = []
-    root = Path(workdir).resolve()
-    for path in sorted(workdir.rglob("*")):
+    withheld_other = []
+    withheld_code = []
+
+    def meta(rel, data):
+        if dvc_select.looks_secret(data):
+            withheld_other.append({"path": rel, "why": "looks like a secret"})
+            return WITHHELD_BYTES
+        return data
+
+    if spec_at_define is not None:
+        spec_data = spec_at_define
+    else:
         try:
-            rel = path.relative_to(workdir).as_posix()
-        except ValueError:
-            continue
-        top = rel.split("/", 1)[0]
-        if top in SKIP_TOP or path.suffix == ".pyc":
-            continue
+            spec_data = _safe_read_bytes(
+                root, workdir / ".pipeline" / "to-spec.md", ".pipeline/to-spec.md")
+        except OSError as exc:
+            raise DvcReviewError("packet cannot be assembled: spec unreadable "
+                                 f"({exc}); failing closed") from None
+    if dvc_select.looks_secret(spec_data):
+        if review_mode:
+            raise dvc_consent.NeedsConsent(
+                "the locked spec looks like it holds a secret",
+                can_approve=False,
+                not_sent={"withheld": [{"path": ".pipeline/to-spec.md",
+                                        "why": "looks like a secret"}],
+                          "left_out": []})
+        withheld_other.append({"path": ".pipeline/to-spec.md",
+                               "why": "looks like a secret"})
+        spec_data = WITHHELD_BYTES
+    files.append((".pipeline/to-spec.md", spec_data))
+
+    lock = workdir / ".pipeline" / "spec.lock"
+    try:
+        files.append((".pipeline/spec.lock",
+                      meta(".pipeline/spec.lock",
+                           _safe_read_bytes(root, lock, ".pipeline/spec.lock"))))
+    except OSError:
+        files.append((".pipeline/lock-pending.txt",
+                      b"no spec.lock yet (pre-lock review)\n"))
+    plans = sorted((workdir / ".pipeline" / "plans").glob("*.md"))
+    if not plans:
+        files.append((".pipeline/plans/EMPTY.txt",
+                      b"no plan file written (empty plan)\n"))
+    for plan in plans:
+        rel = plan.relative_to(workdir).as_posix()
         try:
-            file_stat = os.lstat(path)
+            data = meta(rel, _safe_read_bytes(root, plan, rel))
         except OSError:
             continue
-        if not (stat.S_ISREG(file_stat.st_mode) or stat.S_ISLNK(file_stat.st_mode)):
-            continue  # dirs, fifos, sockets never enter the packet
-        data = _safe_read_bytes(root, path, rel)  # raises on link/escape
-        size = len(data)
+        files.append((rel, data))
+    build_log = workdir / "build-log.txt"
+    if build_log.is_file():
         try:
-            data.decode("utf-8")
-        except UnicodeDecodeError:
-            inventory.append(
-                f"- {rel}: {size} bytes (binary, not inlined; "
-                f"sha256:{_sha256_hex(data)[:12]})")
+            data = meta("build-log.txt",
+                        _safe_read_bytes(root, build_log, "build-log.txt"))
+        except OSError:
+            data = None
+        if data is not None:
+            files.append(("build-log.txt", data))
+
+    plan = dvc_select.review_plan(workdir, changed=changed, since=since,
+                                  include=include, pending=pending,
+                                  allow_globs=allow_globs)
+    code = plan["code"]
+    left_out = plan["left_out"]
+    if review_mode and not code:
+        raise DvcReviewError("no code to review: the review set is empty; "
+                             "failing closed")
+    sent_code = []
+    for rel in code:
+        if dvc_select.denied_name(rel):
+            withheld_code.append({"path": rel, "why": "looks like a secret"})
+            inventory.append(f"- {rel}: withheld: looks like a secret")
             continue
+        path = workdir / rel
+        try:
+            data = _safe_read_bytes(root, path, rel)
+        except OSError:
+            continue  # vanished between listing and reading
+        size = len(data)
         if size > MAX_FILE_BYTES:
             raise DvcReviewError(
                 f"packet exceeds per-file cap: {rel} is {size} bytes "
                 f"(cap {MAX_FILE_BYTES}); failing closed")
-        included.append((rel, data))
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            # Not text: listed by name and size only, never inlined and not
+            # counted as code under review (0.4.0 behaviour).
+            inventory.append(
+                f"- {rel}: {size} bytes (binary, not inlined; "
+                f"sha256:{_sha256_hex(data)[:12]})")
+            continue
+        if dvc_select.looks_secret(data):
+            withheld_code.append({"path": rel, "why": "looks like a secret"})
+            inventory.append(f"- {rel}: withheld: looks like a secret")
+            continue
+        files.append((rel, data))
+        sent_code.append(rel)
         inventory.append(f"- {rel}: {size} bytes (inlined)")
-        if len(included) > MAX_OUTPUT_FILES:
+        if len(sent_code) > MAX_OUTPUT_FILES:
             raise DvcReviewError(
                 f"packet exceeds file cap ({MAX_OUTPUT_FILES} files); "
                 f"failing closed")
-    return included, inventory
+    if review_mode and code and not sent_code and withheld_code:
+        raise dvc_consent.NeedsConsent(
+            "everything the build made looks like it holds a secret",
+            can_approve=False,
+            not_sent={"withheld": withheld_code, "left_out": left_out})
+    if not inventory:
+        files.append((".pipeline/outputs/EMPTY.txt",
+                      b"no build output present (empty artifact)\n"))
+    files.append((".pipeline/outputs-inventory.txt",
+                  ("# build outputs — names and sizes; binary files are "
+                   "listed, never inlined\n\n"
+                   + ("\n".join(inventory) if inventory else "(none)")
+                   + "\n").encode()))
+    partial = bool(withheld_code) or any(e.get("partial") for e in left_out)
+    selection = {"sent_code": sent_code, "withheld_code": withheld_code,
+                 "withheld_other": withheld_other, "left_out": left_out,
+                 "partial": partial, "code_total": len(code)}
+    return {"files": files, "inventory": inventory,
+            "selection": selection}
+
+
+def _packet_files(workdir: Path, spec_at_define: bytes | None = None,
+                  changed=None, since=None, include=(), pending=(),
+                  allow_globs=(), review_mode=False):
+    """The packet entries as (relative path, bytes) pairs."""
+    return _assemble(workdir, spec_at_define, changed, since, include, pending,
+                     allow_globs, review_mode)["files"]
+
+
+def _collect_outputs(workdir: Path, changed=None):
+    """Build output: text files enter the packet; anything else (binaries
+    like .db files) is listed in the inventory only, never inlined.
+    Returns (included, inventory_lines)."""
+    assembled = _assemble(workdir, changed=changed)
+    files = [(rel, data) for rel, data in assembled["files"]
+             if rel not in METADATA_RELS]
+    return files, assembled["inventory"]
 
 
 def do_packet(workdir, spec_at_define: bytes | None = None,
-              test_mode: bool = False) -> dict:
+              test_mode: bool = False, changed=None, since=None, include=(),
+              pending=(), allow_globs=(), review_mode=False) -> dict:
     """Assemble the fixed file set under .pipeline/packets/<hash>/.
 
     The directory name is the packet's own content hash, so the builder
     cannot swap what the reviewer sees without changing the path. Pass
     spec_at_define (the spec bytes as locked at Define) and the packet
-    carries that — never the current file.
+    carries that — never the current file. ``changed`` limits the code
+    entries to the review set (None keeps every workdir file).
     """
     workdir = Path(workdir)
-    cfg = _config(test_mode=test_mode)
-    files = _packet_files(workdir, spec_at_define)
+    cap = _max_tokens()
+    assembled = _assemble(workdir, spec_at_define, changed, since, include,
+                          pending, allow_globs, review_mode)
+    files = assembled["files"]
     digest = hashlib.sha256(f"{FORMAT_PACKET}\n".encode())
     manifest_files = []
     total = 0
@@ -463,12 +559,12 @@ def do_packet(workdir, spec_at_define: bytes | None = None,
         manifest_files.append({"path": rel, "bytes": len(data),
                                "tokens": tokens, "sha256": _sha256_hex(data)})
     packet_hash = digest.hexdigest()[:16]
-    if total > cfg["max_tokens"]:
+    if total > cap:
         listing = "\n".join(
             f"  {file_entry['path']}: {file_entry['bytes']} bytes (~{file_entry['tokens']} tokens)"
             for file_entry in manifest_files)
         raise DvcReviewError(
-            f"packet exceeds goldfish cap ({total} > {cfg['max_tokens']} "
+            f"packet exceeds goldfish cap ({total} > {cap} "
             f"tokens); failing closed:\n{listing}")
     dest = workdir / PACKETS_REL / packet_hash
     for rel, data in files:
@@ -481,7 +577,7 @@ def do_packet(workdir, spec_at_define: bytes | None = None,
             ) from None
     manifest = {"format": FORMAT_PACKET, "packet_hash": packet_hash,
                 "files": manifest_files, "tokens_total": total,
-                "cap": cfg["max_tokens"],
+                "cap": cap,
                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     try:
         dvc_report.safe_write_text(
@@ -492,7 +588,8 @@ def do_packet(workdir, spec_at_define: bytes | None = None,
             f"packet refuses write to manifest.json ({exc}); failing closed"
         ) from None
     return {"packet_hash": packet_hash, "files": len(files),
-            "tokens": total, "dir": str(dest)}
+            "tokens": total, "dir": str(dest),
+            "selection": assembled["selection"]}
 
 
 def _read_packet_file(packet_dir: Path, file_entry: dict) -> bytes:
@@ -830,19 +927,29 @@ def _next_call_number(workdir):
 
 def do_review_run(workdir, rounds: list[str],
                   spec_at_define: bytes | None = None,
-                  test_mode: bool = False, iteration: int = 0) -> dict:
+                  test_mode: bool = False, iteration: int = 0,
+                  changed=None, since=None, include=(), pending=(),
+                  allow_globs=(), cfg=None, run_id=None) -> dict:
     """One packet, one model call PER ROUND. Returns the iteration's merged
     verdicts, the recorded calls, and the loose envelope facts.
 
     Each brief asks for exactly one round, so no reviewer ever sees another
     round's verdict: rounds cannot collude on a pass.
 
+    Before every round the standing approval is checked and one audit line is
+    written: no approval or no audit line means no send. If approval was taken
+    back after an objection was already heard, that becomes a review error
+    (the FAIL stays on the record) instead of a park.
+
     iteration selects the stub's per-iteration script; it never reaches the
     provider (a real call is identical on every iteration).
     """
     workdir = Path(workdir)
-    cfg = _config(test_mode=test_mode)
-    packet = do_packet(workdir, spec_at_define, test_mode=test_mode)
+    cfg = cfg if cfg is not None else _config(test_mode=test_mode)
+    packet = do_packet(workdir, spec_at_define, test_mode=test_mode,
+                       changed=changed, since=since, include=include,
+                       pending=pending, allow_globs=allow_globs,
+                       review_mode=True)
     packet_dir = Path(packet["dir"])
     manifest = json.loads((packet_dir / "manifest.json").read_text(
         encoding="utf-8"))
@@ -850,6 +957,20 @@ def do_review_run(workdir, rounds: list[str],
     calls = []
     results = {}
     for i, round_name in enumerate(rounds):
+        try:
+            grant = dvc_consent.check(cfg, workdir)
+            where = cfg["destination"]
+            dvc_consent.audit(grant, run_id, round_name, where, manifest["files"])
+        except dvc_consent.NeedsConsent as stop:
+            if any(verdict != "PASS" for verdict, _ in results.values()):
+                raise DvcReviewError(
+                    f"round '{round_name}': approval was taken back after an "
+                    f"objection was heard ({stop})") from None
+            raise
+        except OSError as exc:
+            raise DvcReviewError(
+                f"round '{round_name}': the send log could not be written "
+                f"({exc}); failing closed") from None
         brief = build_brief([round_name])
         brief_hash = _sha256_hex(brief.encode())
         stub = None
@@ -885,6 +1006,7 @@ def do_review_run(workdir, rounds: list[str],
     return {"format": FORMAT_CALL, "rounds": list(rounds),
             "packet_hash": packet["packet_hash"], "packet_dir": packet["dir"],
             "results": results, "calls": calls,
+            "selection": packet["selection"],
             "stub": any(c["stub"] for c in calls)}
 
 
@@ -1069,7 +1191,8 @@ def _apply_stop_rules(workdir, state, first_failed_round, can_rework):
 
 
 def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
-             test_mode=False):
+             test_mode=False, changed=None, since=None, include=(),
+             pending=(), allow_globs=(), cfg=None):
     """Run rounds until no objection (PASS) or a stop rule fires (FAIL).
 
     Each iteration assembles a fresh packet from the workdir and makes one
@@ -1083,6 +1206,9 @@ def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
     test_mode (bool) comes from the explicit --test-mode CLI flag: only
     then may the canned-verdict stub stand in for the provider,
     and every stubbed verdict is marked STUB.
+    changed/since/include/pending/allow_globs pick the review set; None
+    changed keeps every workdir file. Raises NeedsConsent when nothing may
+    be sent; state["selection"] names what was reviewed and what was not.
     """
     workdir = Path(workdir)
     state = new_state(run_id)
@@ -1092,11 +1218,15 @@ def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
         try:
             call = do_review_run(workdir, list(ROUNDS),
                                  spec_at_define=spec_at_define,
-                                 test_mode=test_mode, iteration=iteration)
+                                 test_mode=test_mode, iteration=iteration,
+                                 changed=changed, since=since, include=include,
+                                 pending=pending, allow_globs=allow_globs,
+                                 cfg=cfg, run_id=run_id)
         except DvcReviewError as exc:
             return _end_on_review_error(workdir, state, exc,
                                         review_number + 1)
         iteration += 1
+        state["selection"] = call.get("selection")
         spec_sha = _spec_sha(workdir)
         if call.get("stub"):
             state["stub"] = True
