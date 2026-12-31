@@ -35,6 +35,7 @@ STAGES = ("Define", "Economy", "Plan", "Teardown", "Build", "Verify")
 
 
 def _real_home():
+    """Return the user's real home directory, honoring HERMES_REAL_HOME and USERPROFILE."""
     if os.environ.get("HERMES_REAL_HOME"):
         return Path(os.environ["HERMES_REAL_HOME"])
     if os.name == "nt" and os.environ.get("USERPROFILE"):
@@ -47,6 +48,7 @@ def _real_home():
 
 
 def _log_error(workdir, exc):
+    """Append a hook error line to ~/.dvc/hooks/errors.log; ignore write errors."""
     try:
         folder = _real_home() / ".dvc" / "hooks"
         folder.mkdir(parents=True, exist_ok=True)
@@ -64,6 +66,7 @@ def _state_path(task_id):
 
 
 def _load_state(task_id):
+    """Load saved hook state for a task; return empty dict if missing or unreadable."""
     try:
         data = json.loads(_state_path(task_id).read_text(encoding="utf-8"))
         if isinstance(data, dict):
@@ -74,6 +77,7 @@ def _load_state(task_id):
 
 
 def _save_state(task_id, state):
+    """Atomically write hook state JSON for a task."""
     path = _state_path(task_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + ".tmp")
@@ -82,6 +86,7 @@ def _save_state(task_id, state):
 
 
 def _kanban_db():
+    """Return the first existing kanban.db path from env or default locations, or None."""
     candidates = []
     if os.environ.get("HERMES_KANBAN_DB"):
         candidates.append(Path(os.environ["HERMES_KANBAN_DB"]))
@@ -184,6 +189,7 @@ def _code_changed(workdir, started_at):
 
 
 def _which_git():
+    """Return the path to git on PATH, or None if not found."""
     for folder in os.environ.get("PATH", "").split(os.pathsep):
         candidate = Path(folder or ".") / ("git.exe" if os.name == "nt" else "git")
         if candidate.is_file():
@@ -192,6 +198,7 @@ def _which_git():
 
 
 def _parse_ts(text):
+    """Parse an ISO timestamp string into epoch seconds; return 0.0 if invalid."""
     try:
         return datetime.strptime(str(text), "%Y-%m-%dT%H:%M:%S%z").timestamp()
     except (ValueError, TypeError):
@@ -241,6 +248,7 @@ def _stage_check(workdir, started_at):
 
 
 def decide(payload):
+    """Return a block decision when kanban_complete runs with changed code and missing stages."""
     if payload.get("hook_event_name") != "pre_tool_call":
         return {}
     if payload.get("tool_name") != "kanban_complete":
@@ -290,6 +298,7 @@ def decide(payload):
 
 
 def _clear_state(task_id):
+    """Delete saved hook state for a task; ignore missing or unremovable files."""
     try:
         _state_path(task_id).unlink()
     except OSError:
@@ -297,6 +306,7 @@ def _clear_state(task_id):
 
 
 def main():
+    """Read a hook JSON payload from stdin, print the decision JSON, and log crashes."""
     payload = {}
     try:
         raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")

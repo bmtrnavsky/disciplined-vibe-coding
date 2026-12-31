@@ -95,6 +95,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, status, body, content_type="text/html; charset=utf-8"):
+        """Send an HTTP response with no-store and DENY framing headers; ignore disconnects."""
         payload = body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -108,11 +109,13 @@ class DesktopHandler(BaseHTTPRequestHandler):
             pass
 
     def _page(self, body):
+        """Wrap an HTML body fragment in the local consent page shell."""
         return ("<!doctype html><html><head><meta charset='utf-8'>"
                 "<title>DVC consent approvals</title></head><body>"
                 f"{body}</body></html>")
 
     def _dispatch(self, method):
+        """Route GET/POST requests under the nonce prefix; refuse bad Host, Origin, or path."""
         port = self.server.server_address[1]
         expected_host = f"127.0.0.1:{port}"
         host = (self.headers.get("Host") or "").strip().lower()
@@ -134,6 +137,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
         return self._post(rest, prefix)
 
     def _get(self, rest, prefix):
+        """Serve the approval listing page; refuse GET on decision paths with 405."""
         if rest == "":
             return self._send(200, self._page(self._listing(prefix)))
         if rest in ("approve-all",) or rest.startswith("approve/") \
@@ -310,6 +314,7 @@ def create_server(host="127.0.0.1"):
 
 
 def _guard_refusal():
+    """Return a refusal message for agent-started or non-terminal runs, or None."""
     program = dvc_env.agent_program()
     if program:
         return (f"approval is for a person. This was started by {program}; "
@@ -321,6 +326,7 @@ def _guard_refusal():
 
 
 def main(argv=None):
+    """Run the loopback desktop approval server until requests clear or timeout expires."""
     parser = argparse.ArgumentParser(
         description="Approve waiting DVC consent requests on this computer")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT,

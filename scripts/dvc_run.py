@@ -967,6 +967,7 @@ def _parked_path(workdir):
 
 
 def _load_parked(workdir):
+    """Load saved parked-work metadata for ``workdir``; return None if missing or malformed."""
     try:
         parked = json.loads(_parked_path(workdir).read_text(encoding="utf-8"))
         parked["job"], parked["run_id"], parked["changed"], parked["kept"]

@@ -109,6 +109,7 @@ def stub_env(script):
 
 @contextmanager
 def fresh_workdir():
+    """Yield a temporary workdir and remove it on exit."""
     work = Path(tempfile.mkdtemp(prefix="dvc-behav-"))
     try:
         yield work
@@ -890,6 +891,7 @@ class TestPlanShape(unittest.TestCase):
         "- `git restore scripts/x.py`; fully reversible.\n")
 
     def _shape(self, text):
+        """Write ``text`` as a micro plan in a temp workdir and run check_plan_shaped."""
         with fresh_workdir() as work:
             plans = work / ".pipeline" / "plans"
             plans.mkdir(parents=True, exist_ok=True)
@@ -1048,6 +1050,7 @@ class TestPerRoundIndependence(unittest.TestCase):
     """
 
     def calls(self, work):
+        """Load all recorded goldfish call JSON files from ``work`` in sorted order."""
         base = work / ".pipeline" / "reviews" / "goldfish"
         return [json.loads(p.read_text(encoding="utf-8"))
                 for p in sorted(base.glob("call-*.json"))]
@@ -1275,6 +1278,7 @@ def stage_record(stage_name, gate="G?", result="PASS", **kw):
 
 
 def write_stage_log(work, *records):
+    """Write ``records`` as JSONL lines to ``work/.pipeline/stages.jsonl``."""
     path = work / ".pipeline" / "stages.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("".join(json.dumps(r) + "\n" for r in records),
@@ -1447,6 +1451,7 @@ class TestTicketPublishGate(unittest.TestCase):
     --interactive session can record one."""
 
     def _plan(self, work, text="# Plan\n\n1. one\n"):
+        """Write a plan file in ``work/.pipeline/plans`` and return its path."""
         plan = work / ".pipeline" / "plans" / "01-x.md"
         plan.parent.mkdir(parents=True, exist_ok=True)
         plan.write_text(text, encoding="utf-8")
@@ -1536,12 +1541,14 @@ class TestPlanLifecycleCloses(unittest.TestCase):
               "### T2 b — card: t_cd34\n\n1. one\n2. two\n")
 
     def _plan(self, work, text):
+        """Write a plan file with ``text`` in ``work/.pipeline/plans`` and return its path."""
         plan = work / ".pipeline" / "plans" / "01-x.md"
         plan.parent.mkdir(parents=True, exist_ok=True)
         plan.write_text(text, encoding="utf-8")
         return plan
 
     def _teardown(self, work, plan):
+        """Write passing Define/Economy/Plan entries and log a Teardown PASS for ``plan``."""
         write_stage_log(work, stage_record("Define"), stage_record("Economy"),
                         stage_record("Plan"))
         dvc_stage.log(work, "Teardown", "G4", "PASS", plan=str(plan))
@@ -1744,6 +1751,7 @@ class TestGrilledSpecSurvivesDefine(unittest.TestCase):
     """D6: a headless Define must not silently destroy the grill's spec."""
 
     def seed(self, work, job):
+        """Seed a grilled spec and answered round file for ``job`` in ``work``."""
         (work / ".pipeline").mkdir(parents=True, exist_ok=True)
         (work / ".pipeline" / "to-spec.md").write_text(
             GRILLED_SPEC.format(job=job), encoding="utf-8")
@@ -3670,6 +3678,7 @@ class DirectCase(unittest.TestCase):
     """A workdir, a private history and a recording reviewer."""
 
     def setUp(self):
+        """Create a temp repo, isolated history, and recording reviewer."""
         self.root = Path(tempfile.mkdtemp(prefix="dvc-consent-"))
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.work = self.root / "repo"
@@ -3702,6 +3711,7 @@ class DirectCase(unittest.TestCase):
         return "".join(self.reviewer.messages)
 
     def assert_parked(self, result, reason):
+        """Assert a run exited 4 (NEEDS CONSENT) with ``reason`` in stdout and report."""
         code, out, report = result
         self.assertEqual(code, 4, out)
         self.assertIn("NEEDS CONSENT", out)
@@ -4062,6 +4072,7 @@ class TestConsentThroughHermes(unittest.TestCase):
     calls = TestHermesReviewer.calls
 
     def setUp(self):
+        """Initialize a fake Hermes home, plugin install, and temp repo."""
         TestHermesReviewer.setUp(self)
         self.add_hermes()
         self.plugin = self.install()
@@ -4069,6 +4080,7 @@ class TestConsentThroughHermes(unittest.TestCase):
         self.work.mkdir()
 
     def build(self, body=MAKE_OUT, work=None, **options):
+        """Run a Hermes-routed build script in ``work`` with approval disabled by default."""
         options.setdefault("approved", False)
         work = work or self.work
         return self.review(self.plugin, work, build=script(work, body),
@@ -4078,6 +4090,7 @@ class TestConsentThroughHermes(unittest.TestCase):
         return "".join(call[1][1]["content"] for call in self.calls())
 
     def outcome(self):
+        """Return the last recorded outcome from the isolated history file."""
         rows = [json.loads(path.read_text(encoding="utf-8"))
                 for path in (self.home / "history").glob("*.json")
                 if not path.name.endswith((".parked.json", ".review.json"))]
@@ -4305,6 +4318,7 @@ class TestNamedProfileAndSetup(unittest.TestCase):
         self.addCleanup(_assert_real_dvc_unchanged, self, real_dvc, before)
 
     def clone(self, work, flags, env=None):
+        """Run dvc_run.py in a clean subprocess environment and return (returncode, output)."""
         clean = {k: v for k, v in os.environ.items()
                  if not k.startswith(("DVC_", "HERMES"))}
         clean.update({"HERMES_REAL_HOME": CONSENT_HOME,
@@ -4376,6 +4390,7 @@ class TestDisclosureMatchesTheCode(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        """Load normalized README, CATALOG, and disclosure section text once for the suite."""
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         cls.leaves = " ".join(readme.split("## What leaves your machine")[1]
                               .split("\n## ")[0].split())
@@ -4424,12 +4439,14 @@ class TestItem1ReviewScope(DirectCase):
     """A review must never pass without the code under review."""
 
     def git(self, *args, work=None):
+        """Run a git command against ``work`` (or ``self.work``) with a test identity."""
         subprocess.run(
             ["git", "-C", str(work or self.work), "-c", "user.name=t",
              "-c", "user.email=t@example.invalid", *args],
             check=True, capture_output=True)
 
     def init_repo(self):
+        """Initialize a git repo in ``self.work`` with two committed files; skip without git."""
         if not shutil.which("git"):
             self.skipTest("git is not installed")
         self.git("init", "-q")
@@ -4543,6 +4560,7 @@ class TestRerunCommandQuoting(unittest.TestCase):
     ARGS = ["--job", JOB, "--build", BUILD]
 
     def setUp(self):
+        """Create a temp workdir, probe script, and PATH env for shell-quoting checks."""
         self.root = Path(tempfile.mkdtemp(prefix="dvc-quote-"))
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.work = self.root / "work"
@@ -4557,6 +4575,7 @@ class TestRerunCommandQuoting(unittest.TestCase):
                             + self.env.get("PATH", ""))
 
     def printed_command(self):
+        """Return the rerun command string generated for the quoted job and build."""
         from unittest import mock
         args = SimpleNamespace(job=self.JOB, build=self.BUILD,
                                hermes_profile=None,
@@ -4850,6 +4869,7 @@ class TestOptionalHooks(unittest.TestCase):
     """The two optional hooks in hooks/ (stdlib Python, switched off)."""
 
     def setUp(self):
+        """Create a temp home, workdir, and SQLite kanban.db schema for hook tests."""
         import sqlite3
         self.home = Path(tempfile.mkdtemp(prefix="dvc-hook-home-"))
         self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
@@ -4865,6 +4885,7 @@ class TestOptionalHooks(unittest.TestCase):
         con.close()
 
     def card(self, task_id, title, body, started_at):
+        """Insert a task row into the temporary kanban.db."""
         import sqlite3
         con = sqlite3.connect(self.db)
         con.execute("insert into tasks values (?,?,?,?,?)",
@@ -4873,6 +4894,7 @@ class TestOptionalHooks(unittest.TestCase):
         con.close()
 
     def runs(self, task_id, start_times, current):
+        """Insert task_runs rows and set tasks.current_run_id in the temp kanban.db."""
         import sqlite3
         con = sqlite3.connect(self.db)
         for run_id, started_at in enumerate(start_times, 1):
@@ -4884,6 +4906,7 @@ class TestOptionalHooks(unittest.TestCase):
         con.close()
 
     def hook(self, script, payload, env=None):
+        """Invoke a hook script with JSON stdin in a clean env and return (parsed, result)."""
         clean = {k: v for k, v in os.environ.items()
                  if not k.startswith(("DVC_", "HERMES"))}
         clean.update({"HERMES_REAL_HOME": str(self.home),
@@ -4899,6 +4922,7 @@ class TestOptionalHooks(unittest.TestCase):
             return None, done
 
     def touch(self, rel, when=None):
+        """Write a small Python file at ``rel`` and optionally set its mtime."""
         path = self.work / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("x = 1\n", encoding="utf-8")
@@ -4907,6 +4931,7 @@ class TestOptionalHooks(unittest.TestCase):
         return path
 
     def stage_log(self, entries):
+        """Write formatted dvc-stage-v1 JSONL entries into ``self.work/.pipeline/stages.jsonl``."""
         path = self.work / ".pipeline" / "stages.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
         lines = []
@@ -4922,12 +4947,14 @@ class TestOptionalHooks(unittest.TestCase):
             ("Teardown", "G4"), ("Build", "G5"), ("Verify", "G7"))
 
     def start_payload(self, **extra):
+        """Build a pre_llm_call hook payload targeting ``self.work``."""
         base = {"hook_event_name": "pre_llm_call", "cwd": str(self.work),
                 "session_id": "s", "extra": {"conversation_history": []}}
         base["extra"].update(extra)
         return base
 
     def done_payload(self, task_id):
+        """Build a pre_tool_call kanban_complete hook payload for ``task_id``."""
         return {"hook_event_name": "pre_tool_call",
                 "tool_name": "kanban_complete", "cwd": str(self.work),
                 "tool_input": {"task_id": task_id, "summary": "done"},
@@ -5160,6 +5187,7 @@ class TestOneRunPerFolder(unittest.TestCase):
     """Real processes: one run per folder, killed lock release, parallel worktrees."""
 
     def setUp(self):
+        """Create a temp repo and isolated history directory for run-lock tests."""
         self.root = Path(tempfile.mkdtemp(prefix="dvc-runlock-"))
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.work = self.root / "repo"
@@ -5167,6 +5195,7 @@ class TestOneRunPerFolder(unittest.TestCase):
         self.history = self.root / "history"
 
     def env(self):
+        """Build a subprocess env configured for stubbed test-mode runs with isolated history."""
         env = dict(os.environ)
         env.update({"DVC_TEST_MODE": "1", "DVC_GOLDFISH_STUB": "P,P",
                     "HERMES_REAL_HOME": CONSENT_HOME,
@@ -5175,12 +5204,14 @@ class TestOneRunPerFolder(unittest.TestCase):
         return env
 
     def cmd(self, work, build, extra=()):
+        """Build the dvc_run.py command line for a run-lock test."""
         thin = () if "--allow-thin-spec" in extra else ("--allow-thin-spec",)
         return [sys.executable, str(ROOT / "scripts" / "dvc_run.py"),
                 "--job", "lock probe", "--workdir", str(work),
                 "--build", build, "--test-mode", *thin, *extra]
 
     def helper_build(self, work, body):
+        """Write ``slow_helper.py`` in ``work`` and return the command to run it."""
         path = work / "slow_helper.py"
         path.write_text(body, encoding="utf-8")
         return f'"{sys.executable}" slow_helper.py'
@@ -5280,6 +5311,7 @@ class FakeTelegramBot:
         self.edited = []
 
     async def send_message(self, **kwargs):
+        """Record a sent Telegram message and return a stub with an incrementing message_id."""
         self.sent.append(kwargs)
         message_id = str(FakeTelegramBot._next)
         FakeTelegramBot._next += 1
@@ -5299,6 +5331,7 @@ class FakeTelegramAdapter:
 
     def _is_callback_user_authorized(self, user_id, *, chat_id=None, chat_type=None,
                                      thread_id=None, user_name=None):
+        """Record the authorization check arguments and return ``self.allowed``."""
         self.auth_calls.append((user_id, chat_id, chat_type, thread_id))
         return self.allowed
 
@@ -5320,6 +5353,7 @@ class FakeCtx:
         self.handlers[platform] = factory
 
     def spawn_task(self, coro, *, name=None):
+        """Record the task name, close ``coro`` unscheduled, and return a dummy handle."""
         self.tasks.append(name)
         coro.close()
         return SimpleNamespace(done=lambda: False, cancel=lambda: None)
@@ -5335,12 +5369,14 @@ def fake_tap(payload, chat_id="123", user_id="456", message_id="100"):
 
 
 def fake_bridge(cards, bot=None, adapter=None, chat_id="123", boot_id="aaaa1111"):
+    """Construct a test ``cards.Bridge`` with fake bot and adapter defaults."""
     return cards.Bridge(bot=bot or FakeTelegramBot(),
                         adapter=adapter or FakeTelegramAdapter(),
                         chat_id=chat_id, thread_id=None, ctx=None, boot_id=boot_id)
 
 
 def button_list(markup):
+    """Flatten an inline keyboard markup into dicts of button text and callback_data."""
     rows = getattr(markup, "inline_keyboard", None) or []
     return [{"text": getattr(button, "text", None),
              "data": getattr(button, "callback_data", None)}
@@ -5386,6 +5422,7 @@ class FakeTelegramHTTP:
         self.thread.start()
 
     def close(self):
+        """Stop the local fake Telegram HTTP server and join its thread."""
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=2)
@@ -5398,6 +5435,7 @@ class ConsentCase(unittest.TestCase):
     """A throwaway home folder, so the real ~/.dvc/consent is never read."""
 
     def setUp(self):
+        """Point HERMES_REAL_HOME at a temp folder and reset card adapter globals."""
         self.root = Path(tempfile.mkdtemp(prefix="dvc-phone-"))
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.home = self.root / "home"
@@ -5413,6 +5451,7 @@ class ConsentCase(unittest.TestCase):
         self.addCleanup(cards._join_taps, 10)
 
     def restore_home(self):
+        """Restore the original HERMES_REAL_HOME environment variable."""
         if self._old_real_home is None:
             os.environ.pop("HERMES_REAL_HOME", None)
         else:
@@ -5423,6 +5462,7 @@ class ConsentCase(unittest.TestCase):
         self.cards._WATCH_TASK = None
 
     def make_request(self, repo_name, globs=(), created=None):
+        """Create a temp repo directory and write a pending consent request for it."""
         repo = self.root / repo_name
         repo.mkdir(exist_ok=True)
         request = dvc_consent.write_request(
@@ -5438,11 +5478,13 @@ class ConsentCase(unittest.TestCase):
                 for path in sorted(dvc_consent.batches_dir().glob("*.json"))]
 
     def batch(self):
+        """Return the single stored batch record, failing if there is not exactly one."""
         found = self.batches()
         self.assertEqual(len(found), 1, found)
         return found[0]
 
     def events(self):
+        """Parse and return all JSONL audit events from ``events.log``."""
         path = dvc_consent.consent_dir() / "events.log"
         if not path.is_file():
             return []
@@ -5461,6 +5503,7 @@ class ConsentCase(unittest.TestCase):
         return sorted(dvc_consent.pending_dir().glob("*.json"))
 
     def add_profile(self, name="turing"):
+        """Create a minimal fake Hermes profile directory with config.yaml."""
         profile = self.root / "profiles" / name
         profile.mkdir(parents=True, exist_ok=True)
         (profile / "config.yaml").write_text("model: main\n", encoding="utf-8")
@@ -5468,6 +5511,7 @@ class ConsentCase(unittest.TestCase):
 
     def staged_batch(self, repos=("repoA", "repoB", "repoC"), counts=(3, 3, 2),
                      boot_id="aaaa1111"):
+        """Write pending requests across ``repos`` and run one card watch cycle."""
         now = int(time.time())
         requests = {}
         for name, count in zip(repos, counts):
@@ -5481,6 +5525,7 @@ class ConsentCase(unittest.TestCase):
 
 class RequestCommand(ConsentCase):
     def run_request(self, *flags, env=None):
+        """Run ``dvc_consent.py request`` for ``self.repo`` and return (code, output)."""
         out = io.StringIO()
         from unittest import mock
         with mock.patch.dict(os.environ, env or {}), redirect_stdout(out), \
@@ -5490,6 +5535,7 @@ class RequestCommand(ConsentCase):
         return code, out.getvalue()
 
     def setUp(self):
+        """Create the temp home folder and ``self.repo`` for request command tests."""
         super().setUp()
         self.repo = self.root / "repoA"
         self.repo.mkdir()
@@ -6646,6 +6692,7 @@ class CrashAndAbuse(ConsentCase):
         self.assertIsNone(dvc_consent.load_grant(work))
 
     def _grant_record(self, work, where):
+        """Build a valid grant dict for ``work`` and destination ``where``."""
         return {"id": "abcdefabcdef", "repo": dvc_consent.repo_path(work),
                 "owner": dvc_consent._owner(where), "destination": where,
                 "fingerprint": dvc_consent.fingerprint(where),

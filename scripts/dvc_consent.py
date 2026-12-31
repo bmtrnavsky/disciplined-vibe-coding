@@ -879,6 +879,7 @@ def _cfg_for_args(args):
 
 
 def _cmd_grant(args):
+    """Interactively grant repo approval after refusing agent-started or non-terminal runs."""
     import dvc_goldfish  # here, not at the top: it imports this module
 
     workdir = Path(args.workdir)
@@ -1066,6 +1067,7 @@ def _cmd_request(args):
 
 
 def _cmd_revoke(args):
+    """Revoke one repo approval, refusing if multiple destinations match without flags."""
     import dvc_goldfish  # here, not at the top: it imports this module
     workdir = Path(args.workdir)
     try:
@@ -1097,6 +1099,7 @@ def _cmd_revoke(args):
 
 
 def _cmd_list(_args):
+    """Print stored approvals, flagging ended or unreadable grant files."""
     rows = []
     for path in consent_dir().glob("*.json"):
         try:

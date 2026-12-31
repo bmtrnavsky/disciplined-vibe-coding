@@ -39,6 +39,7 @@ CODE_EXT = {".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".c",
 
 
 def _real_home():
+    """Return the user's real home directory, honoring HERMES_REAL_HOME and USERPROFILE."""
     if os.environ.get("HERMES_REAL_HOME"):
         return Path(os.environ["HERMES_REAL_HOME"])
     if os.name == "nt" and os.environ.get("USERPROFILE"):
@@ -51,6 +52,7 @@ def _real_home():
 
 
 def _log_error(workdir, exc):
+    """Append a hook error line to ~/.dvc/hooks/errors.log; ignore write errors."""
     try:
         folder = _real_home() / ".dvc" / "hooks"
         folder.mkdir(parents=True, exist_ok=True)
@@ -63,6 +65,7 @@ def _log_error(workdir, exc):
 
 
 def _kanban_db():
+    """Return the first existing kanban.db path from env or default locations, or None."""
     candidates = []
     if os.environ.get("HERMES_KANBAN_DB"):
         candidates.append(Path(os.environ["HERMES_KANBAN_DB"]))
@@ -79,6 +82,7 @@ def _kanban_db():
 
 
 def _card(task_id):
+    """Read a kanban task's (title, body) read-only from kanban.db; None if unavailable."""
     path = _kanban_db()
     if not path:
         return None
@@ -95,6 +99,7 @@ def _card(task_id):
 
 
 def _text_of(value):
+    """Extract plain text from a string or list of message content parts."""
     if isinstance(value, str):
         return value
     if isinstance(value, list):
@@ -109,6 +114,7 @@ def _text_of(value):
 
 
 def _skill_loaded(extra):
+    """True when conversation history already contains a DVC skill marker."""
     history = extra.get("conversation_history")
     if not isinstance(history, list):
         return False
@@ -122,6 +128,7 @@ def _skill_loaded(extra):
 
 
 def _code_folder(cwd):
+    """True when ``cwd`` looks like a code project; False if a child holds its own .git."""
     folder = Path(cwd)
     if (folder / ".git").exists() or (folder / ".pipeline").is_dir():
         return True
@@ -138,6 +145,7 @@ def _code_folder(cwd):
 
 
 def _coding_job(payload):
+    """True when the hook payload represents an active coding card or coding request."""
     extra = payload.get("extra") if isinstance(payload.get("extra"), dict) else {}
     task_id = extra.get("kanban_task_id")
     if task_id:
@@ -157,6 +165,7 @@ def _coding_job(payload):
 
 
 def decide(payload):
+    """Inject the DVC skill reminder on coding jobs unless the skill is already loaded."""
     extra = payload.get("extra") if isinstance(payload.get("extra"), dict) else {}
     if _skill_loaded(extra):
         return {}
@@ -170,6 +179,7 @@ def decide(payload):
 
 
 def main():
+    """Read a hook JSON payload from stdin, print the decision JSON, and log crashes."""
     payload = {}
     try:
         raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")

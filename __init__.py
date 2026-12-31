@@ -87,6 +87,7 @@ def _register_consent_cards(ctx):
 
 
 def _write_consent_status(exc):
+    """Record unavailable consent-card status for ``exc``; ignore write errors."""
     try:
         scripts = str(Path(__file__).resolve().parent / "scripts")
         if scripts not in sys.path:

@@ -71,6 +71,7 @@ class SenderSeat:
         return self._held
 
     def try_acquire(self):
+        """Acquire the sender lock without blocking; return False if already held elsewhere."""
         if self._held:
             return True
         try:
@@ -81,6 +82,7 @@ class SenderSeat:
         return True
 
     def release(self):
+        """Release the sender lock if this seat holds it."""
         if not self._held:
             return
         self._held = False
@@ -88,6 +90,7 @@ class SenderSeat:
 
 
 def _write_status(available, reason, bridge=None):
+    """Atomically write consent-card adapter status JSON and return the written dict."""
     status = {"available": bool(available), "reason": str(reason),
               "boot_id": "", "chat_id": "", "updated": int(time.time())}
     if bridge is not None:
@@ -185,6 +188,7 @@ def _wire(native, adapter, ctx=None):
 
 
 async def _watch(ctx, bridge):
+    """Poll waiting requests every second while holding the sender lock until cancelled."""
     seat = SenderSeat()
     try:
         while True:
@@ -207,6 +211,7 @@ def _batch_path(batch_id):
 
 
 def _read_batch(path):
+    """Read and validate a batch JSON file; return None if unreadable or malformed."""
     try:
         batch = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -226,6 +231,7 @@ def _read_batch(path):
 
 
 def _all_batches():
+    """Return all valid batch records from the batches directory."""
     folder = dvc_consent.batches_dir()
     if not folder.is_dir():
         return []
@@ -411,6 +417,7 @@ def _refresh_batch(batch, now=None):
 
 
 def _batch_text(batch):
+    """Format the Telegram summary text for a batch card, truncated to MAX_CARD_TEXT."""
     groups = batch.get("groups", [])
     count = len(groups)
     lines = [f"{count} repo{'s' if count != 1 else ''} waiting"]
@@ -435,6 +442,7 @@ def _batch_text(batch):
 
 
 def _batch_keyboard(batch_id):
+    """Build the inline Approve all / Review each / Deny keyboard for a batch card."""
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
     prefix = dvc_consent.CARD_PREFIX
     return InlineKeyboardMarkup([
@@ -447,6 +455,7 @@ def _batch_keyboard(batch_id):
 
 
 def _review_keyboard(batch_id, index):
+    """Build the inline Approve / Deny keyboard for one per-repo review card."""
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
     prefix = dvc_consent.CARD_PREFIX
     return InlineKeyboardMarkup([[
@@ -458,6 +467,7 @@ def _review_keyboard(batch_id, index):
 
 
 def _revoke_keyboard(grants):
+    """Build inline Revoke buttons for ``grants``, or None when empty."""
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
     prefix = dvc_consent.CARD_PREFIX
     rows = []
@@ -470,6 +480,7 @@ def _revoke_keyboard(grants):
 
 
 async def _send_message(bridge, text, keyboard):
+    """Send a Telegram card message to the configured chat; raise if nothing is returned."""
     kwargs = {"chat_id": bridge.chat_id, "text": text, "reply_markup": keyboard}
     if bridge.thread_id not in (None, ""):
         try:
@@ -485,6 +496,7 @@ async def _send_message(bridge, text, keyboard):
 
 
 async def _edit_message(bridge, message_id, text, keyboard):
+    """Edit an existing Telegram card message in the configured chat."""
     kwargs = {"chat_id": bridge.chat_id, "text": text, "reply_markup": keyboard}
     try:
         kwargs["message_id"] = int(message_id)
@@ -698,6 +710,7 @@ async def _watch_once(bridge, now=None, seat=None):
 # ---------- taps and card editing ----------
 
 def _parse_payload(payload):
+    """Parse a callback payload into (action, target_id, index); return None if invalid."""
     if not isinstance(payload, str):
         return None
     parts = payload.split(":")
@@ -715,6 +728,7 @@ def _parse_payload(payload):
 
 
 def _adapter_allows(bridge, tap):
+    """True when the adapter authorizes the tap's user in the DM chat; False on error."""
     auth = getattr(getattr(bridge, "adapter", None),
                    "_is_callback_user_authorized", None)
     if not callable(auth):
@@ -727,6 +741,7 @@ def _adapter_allows(bridge, tap):
 
 
 def _record_tap(action, batch_id, tap, allowed):
+    """Append a tap audit event with user, chat, action, batch, and authorization flag."""
     dvc_consent.record_event("tap", action=str(action),
                              batch=str(batch_id or ""),
                              user_id=str(getattr(tap, "user_id", "")),
@@ -735,6 +750,7 @@ def _record_tap(action, batch_id, tap, allowed):
 
 
 def _scan_grants():
+    """Return all valid grant records from the consent directory."""
     found = []
     for path in sorted(dvc_consent.consent_dir().glob("*.json")):
         grant = dvc_consent._read_grant(path)
@@ -744,6 +760,7 @@ def _scan_grants():
 
 
 def _grant_by_id(grant_id):
+    """Return the grant record matching ``grant_id``, or None if absent."""
     for grant in _scan_grants():
         if grant.get("id") == grant_id:
             return grant
@@ -751,6 +768,7 @@ def _grant_by_id(grant_id):
 
 
 def _batch_grants(batch):
+    """Return grants whose normalized repo and fingerprint match groups in ``batch``."""
     pairs = {(os.path.normcase(str(group.get("repo", ""))), group.get("fingerprint"))
              for group in batch.get("groups", [])}
     return [grant for grant in _scan_grants()
@@ -759,6 +777,7 @@ def _batch_grants(batch):
 
 
 def _approved_text_keyboard(grants):
+    """Return the approved summary text and revoke keyboard for ``grants``."""
     if not grants:
         return "Approved: none (all revoked)", None
     names = [Path(str(grant.get("repo", "")).rstrip("\\/")).name
@@ -767,6 +786,7 @@ def _approved_text_keyboard(grants):
 
 
 def _find_batch_for_message(message_id):
+    """Return the batch that owns ``message_id`` as a batch or review card, or None."""
     wanted = str(message_id)
     for batch in _all_batches():
         if any(str(item) == wanted for item in batch.get("message_ids", [])):
@@ -819,6 +839,7 @@ def _edit_or_raise(bridge, message_id, text, keyboard):
 
 
 def _send_review_safely(bridge, text, keyboard):
+    """Send a per-repo review card on the gateway loop; return its message id or None on error."""
     try:
         return _message_id_of(
             _run_on_gateway_loop(bridge, _send_message(bridge, text, keyboard)))
@@ -829,6 +850,7 @@ def _send_review_safely(bridge, text, keyboard):
 
 
 def _derive_state(batch):
+    """Compute a batch's state ('pending', 'approved', 'denied', or 'partly') from request files."""
     statuses = []
     for group in batch.get("groups", []):
         outcomes = []
@@ -1116,6 +1138,7 @@ def _on_tap(tap, bridge=None):
 # ---------- /consents ----------
 
 def _consents_actor(source):
+    """Return the caller's user id as a string, or 'local' when unavailable."""
     if source is not None:
         user_id = getattr(source, "user_id", None)
         if user_id:
