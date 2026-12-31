@@ -293,11 +293,11 @@ def _config(test_mode: bool = False, hermes_profile=None):
                 raise DvcReviewError(
                     f"--hermes-profile {hermes_profile!r} is not a Hermes "
                     "profile folder (no config.yaml)")
-            return {"hermes_profile": profile, "model": "chosen by Hermes",
+            return {"hermes_profile": str(profile), "model": "chosen by Hermes",
                     "max_tokens": cap}
         profile = dvc_hermes.installed_in()
         if profile:
-            return {"hermes_profile": profile, "model": "chosen by Hermes",
+            return {"hermes_profile": str(profile), "model": "chosen by Hermes",
                     "max_tokens": cap}
         if _stub_allowed(test_mode):
             # Tests only: the canned verdict replaces the call, nothing is sent.
@@ -888,7 +888,8 @@ def _ask_hermes(cfg, workdir, brief, user_msg):
             f"{MODEL_ENV} does nothing inside Hermes, which picks the model; "
             "unset it and set auxiliary.dvc_reviewer.model there; failing closed")
     try:
-        reply = dvc_hermes.ask(cfg["hermes_profile"], workdir, brief, user_msg)
+        reply = dvc_hermes.ask(
+            Path(cfg["hermes_profile"]), workdir, brief, user_msg)
     except dvc_hermes.HermesReviewError as exc:
         raise DvcReviewError(f"{exc}; failing closed") from None
     print(f"goldfish reviewer model: {reply[1]}")

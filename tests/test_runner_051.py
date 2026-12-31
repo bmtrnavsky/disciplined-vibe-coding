@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -505,6 +507,121 @@ class TestRunnerStageLogWithDoneHook(RunnerBaseCase):
         self.assertEqual(exit_code_two, 4, output_two)
         self.assertIn("Tap Approve in Telegram, or", output_two)
         self.assertIn(f"Request: {request['id']}", output_two)
+
+
+class TestInstalledProfileConsentRequest(unittest.TestCase):
+    """Item 14: installed Hermes profile config is JSON-serializable for requests."""
+
+    def _build_installed_env(self):
+        """Create an isolated temp home, plugin copy, workdir, and fake hermes CLI."""
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name).resolve()
+        tmp_home = base / "hermes-home"
+        profile = tmp_home / "profiles" / "demo"
+        plugin = profile / "plugins" / "disciplined-vibe-coding"
+        scripts = plugin / "scripts"
+        shutil.copytree(ROOT / "scripts", scripts,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        (profile / "config.yaml").write_text("model: demo\n", encoding="utf-8")
+        workdir = base / "repo"
+        workdir.mkdir(parents=True, exist_ok=True)
+        fake_bin = base / "fake-bin"
+        fake_bin.mkdir(parents=True, exist_ok=True)
+        stub_script = fake_bin / "fake_hermes.py"
+        stub_script.write_text(
+            "import json, sys\n"
+            "if 'config' in sys.argv:\n"
+            "    key = sys.argv[sys.argv.index('get') + 1]\n"
+            "    values = {\n"
+            "        'auxiliary.dvc_reviewer': {'provider': 'test', 'model': 'alpha'},\n"
+            "        'model': {'provider': 'test', 'default': 'main'},\n"
+            "        'fallback_providers': [],\n"
+            "    }\n"
+            "    if key not in values:\n"
+            "        print('Config key not set: ' + key, file=sys.stderr)\n"
+            "        sys.exit(1)\n"
+            "    print(json.dumps(values[key]))\n"
+            "    sys.exit(0)\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        if sys.platform == "win32":
+            (fake_bin / "hermes.cmd").write_text(
+                f'@"{sys.executable}" "{stub_script}" %*\n', encoding="utf-8")
+        else:
+            launcher = fake_bin / "hermes"
+            launcher.write_text(
+                f'#!/bin/sh\nexec "{sys.executable}" "{stub_script}" "$@"\n',
+                encoding="utf-8")
+            launcher.chmod(0o755)
+        env = {
+            "HOME": str(tmp_home),
+            "USERPROFILE": str(tmp_home),
+            "HERMES_REAL_HOME": str(tmp_home),
+            "HERMES_HOME": str(profile),
+            "PATH": str(fake_bin),
+            "DVC_HISTORY_DIR": str(base / "history"),
+            "PYTHONIOENCODING": "utf-8",
+        }
+        if sys.platform == "win32":
+            for key in ("SYSTEMROOT", "COMSPEC", "PATHEXT", "TEMP", "TMP"):
+                if key in os.environ:
+                    env[key] = os.environ[key]
+        return tmp_home, profile, scripts, workdir, env
+
+    def test_request_from_installed_plugin_without_profile_flag_saves_waiting_request(self):
+        """Running dvc_consent.py request from an installed profile saves JSON and exits 4."""
+        tmp_home, profile, scripts, workdir, env = self._build_installed_env()
+        result = subprocess.run(
+            [sys.executable, "-B", str(scripts / "dvc_consent.py"),
+             "request", "--workdir", str(workdir)],
+            cwd=str(workdir),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+        self.assertEqual(
+            result.returncode, 4,
+            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}",
+        )
+        self.assertNotIn("not JSON serializable", result.stderr)
+        self.assertIn("waiting for approval", result.stdout)
+        pending_files = list((tmp_home / ".dvc" / "consent" / "pending").glob("*.json"))
+        self.assertEqual(len(pending_files), 1, pending_files)
+        saved = json.loads(pending_files[0].read_text(encoding="utf-8"))
+        self.assertIsInstance(saved["cfg"]["hermes_profile"], str)
+        self.assertEqual(saved["cfg"]["hermes_profile"], os.path.realpath(profile))
+
+    def test_config_returns_string_profile_and_ask_hermes_passes_path(self):
+        """_config returns str profile paths and _ask_hermes converts back to Path."""
+        tmp_home, profile, _scripts, workdir, env = self._build_installed_env()
+        clean_env = {key: value for key, value in os.environ.items()
+                     if not key.startswith("DVC_GOLDFISH_")}
+        clean_env.update(env)
+        with patch.dict(os.environ, clean_env, clear=True):
+            named_cfg = goldfish._config(hermes_profile=profile)
+            self.assertIsInstance(named_cfg["hermes_profile"], str)
+            self.assertEqual(named_cfg["hermes_profile"], os.path.realpath(profile))
+            with patch.object(hermes, "installed_in", return_value=profile):
+                installed_cfg = goldfish._config()
+            self.assertIsInstance(installed_cfg["hermes_profile"], str)
+            self.assertEqual(installed_cfg["hermes_profile"], os.path.realpath(profile))
+            seen_profiles = []
+
+            def fake_ask(profile_arg, _workdir, _system, _user):
+                seen_profiles.append(profile_arg)
+                return ("ROUND consequence: PASS", "test/alpha", 1, 1)
+
+            with patch.object(hermes, "ask", side_effect=fake_ask):
+                goldfish._ask_hermes(installed_cfg, workdir, "brief", "user")
+            self.assertEqual(len(seen_profiles), 1)
+            self.assertIsInstance(seen_profiles[0], Path)
+            self.assertEqual(seen_profiles[0], Path(os.path.realpath(profile)))
+            self.assertTrue(tmp_home.exists())
 
 
 if __name__ == "__main__":
