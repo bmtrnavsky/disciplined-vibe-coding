@@ -182,9 +182,13 @@ is where a plan worth reviewing exists.
 each repo once. It sees what `--build` creates or changes, plus the spec, plan
 and build log; with `--since REF` it also reviews tracked files differing from
 REF, and with `--include GLOB` untracked files only where an approved `--allow`
-pattern matches. A run that ends NEEDS CONSENT (exit 4) has not failed: block
-the card for input and give the user the two commands the run printed. Never run
-`dvc_consent.py grant` yourself; the approval is the user's.
+pattern matches. When the repo has no valid approval, run
+`python scripts/dvc_consent.py request --workdir PATH` yourself at the start of
+the card: it writes a waiting request and exits NEEDS CONSENT (4). Never run
+`dvc_consent.py grant` yourself; the approval is the user's. A run that ends
+NEEDS CONSENT (exit 4) has not failed: block the card for input and give the
+user the commands the run printed (the phone card appears when the Hermes
+gateway is running; otherwise run the terminal grant).
 
 **Which model reviews (Hermes).** Hermes makes the unattended review call, so any
 model this profile can use will do and DVC needs no key. Never ask for one. With

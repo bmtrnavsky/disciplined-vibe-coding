@@ -42,7 +42,7 @@ by watching it applied the same way each time. Full pipeline with stages
 and artifacts: `plugins/disciplined-vibe-coding/SKILL.md`. Using another
 agent? See `READERS.md`.
 
-What the loop refuses is covered by `tests/dvc_behavioural.py` (198/198
+What the loop refuses is covered by `tests/dvc_behavioural.py` (307/307
 green; run it with `python tests/dvc_behavioural.py`): no building before
 done is written down, no shipping past a failed check, no claiming success
 because a command did not error, no committing secrets, no rounding a
@@ -175,10 +175,12 @@ Gemini; `DVC_GOLDFISH_BASE_URL` and `DVC_GOLDFISH_MODEL` change it.
 
 ## What leaves your machine
 
-Only the unattended runner sends anything, and **nothing is sent until you
-approve a repo once.** The first run on a new repo builds, then stops as
-`NEEDS CONSENT` (exit 4). That is not a failure: the work is kept, and the run
-prints the two commands to use. You run the first one yourself, in a terminal:
+Only the unattended runner sends code or files, and **nothing is sent until you
+approve a repo once.** (The approval card itself sends only repo paths, the
+destination description and the approval terms.) The first run on a new repo
+builds, then stops as `NEEDS CONSENT` (exit 4). That is not a failure: the work
+is kept, and the run prints the two commands to use. You run the first one
+yourself, in a terminal:
 
 ```bash
 python scripts/dvc_consent.py grant --workdir PATH
@@ -192,6 +194,29 @@ approval, so one program or profile never replaces another's. `--allow 'src/*'`
 narrows what is sent; `--until 06:00` (your computer's local time, at most 16
 hours) ends the approval by itself. `grant` refuses to run when an agent program
 started it: that stops accidents, not a determined agent.
+
+**Approving on your phone or desktop.** If Hermes's Telegram gateway is running,
+with `/sethome` set to your chat once and your Telegram user id in the gateway's
+allowed-user list, an agent can ask for approval instead of only parking the run:
+
+```bash
+python scripts/dvc_consent.py request --workdir PATH
+```
+
+`request` writes a waiting request and exits `NEEDS CONSENT` (4); it never
+approves anything. Hermes's own bot sends one card covering the waiting repos,
+with **Approve all**, **Review each** and **Deny**. Only a sender the gateway's
+allowed-user list admits can tap a button, and the handler re-checks the same
+allowlist and the home chat before changing any file. **Review each** sends one
+card per repo with the full terms and its own Approve/Deny buttons. A card that
+is approved shows a **Revoke `<repo>`** button; `/consents` lists approvals and
+waiting requests, and `/consents revoke <id>` takes one back. The local desktop
+prompt (`python scripts/dvc_consent_desktop.py`) opens a 127.0.0.1-only page
+with no bot and no token, using the same checks. No bot token is stored in this
+pack: the card uses Hermes's own gateway bot. If Hermes lacks the internals the
+adapter needs, it logs an error, `request` reports that phone approval is not
+available, and the terminal `grant` command still works. Like `grant`, these
+paths stop accidents, not a determined agent.
 
 **What is sent,** with every review:
 

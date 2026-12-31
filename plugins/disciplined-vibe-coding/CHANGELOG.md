@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+**You can approve a waiting repo from your phone or a local desktop page.** The
+terminal `grant` command and every existing guard stay as they were.
+
+- Added `scripts/dvc_consent.py request`: it writes only a waiting request in
+  `~/.dvc/consent/pending/`, never a grant, and exits `NEEDS CONSENT` (4); exit
+  0 means a valid approval already covers that repo and destination. It takes
+  no `--until`.
+- Added phone cards through Hermes's own Telegram bot (`dvc_consent_cards.py`,
+  registered by a guarded lazy call in `__init__.py`): one card covers the
+  waiting repos with **Approve all**, **Review each** and **Deny**; batching
+  waits for a quiet window; only a sender the gateway's allowlist admits, in
+  the home chat, can tap; restart-safe button state lives on disk and still
+  pending batches are re-posted once after a gateway restart. Approved cards
+  carry **Revoke `<repo>`** buttons, and `/consents` lists or revokes by id. No
+  bot token is stored in this pack or read from `TELEGRAM_BOT_TOKEN`.
+- Added `scripts/dvc_consent_desktop.py`: a 127.0.0.1-only localhost prompt
+  with one random one-time path, Host/Origin checks, POST-only decisions, and
+  the same approval code and checks; no bot, no token.
+- Added `docs/HERMES-APPROVAL-CARD-API.md`: an upstream request for a
+  first-class approval-card API, marked **not filed**. The adapter is an
+  isolated temporary bridge; when Hermes lacks the internals it logs an ERROR,
+  writes `~/.dvc/consent/adapter-status.json`, and `request` says phone approval
+  is not available while terminal `grant` still works.
+- Added card events in `~/.dvc/consent/events.log`; the model-send `log` keeps
+  its existing shape. Tests now include adversarial agent/no-TTY paths and
+  Hypothesis property tests (Hypothesis is test-only, in
+  `tests/requirements-test.txt`).
+
 **The unattended review now asks first, and works across installs, profiles and
 parallel agents.** It sends nothing until you approve the repo once, at a
 terminal, and it sends less than before.

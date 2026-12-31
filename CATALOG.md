@@ -40,11 +40,14 @@ capabilities:
 - Skill content is Markdown: ten stage skills under `skills/`, a pipeline
   overlay under `plugins/disciplined-vibe-coding/`. No binaries, no
   runtime dependencies, no background processes, no telemetry.
-- Network use is only in the optional unattended runner (`scripts/dvc_run.py`),
-  which also runs the `--build` command it is given. It asks a model to review
-  the build, one call per review question (two per run). It sends nothing until
-  the user has approved that repo once, typing at a terminal
-  (`scripts/dvc_consent.py grant`).
+- Network use from this pack's own code is only in the optional unattended
+  runner (`scripts/dvc_run.py`), which also runs the `--build` command it is
+  given. It asks a model to review the build, one call per review question (two
+  per run). It sends nothing until the user has approved that repo once, typing
+  at a terminal (`scripts/dvc_consent.py grant`) or tapping a checked approval
+  card / localhost desktop prompt. The desktop prompt
+  (`scripts/dvc_consent_desktop.py`) binds 127.0.0.1 only and makes no network
+  call beyond loopback.
 - Sent: the locked spec, `spec.lock`, the plan, `build-log.txt`, and the text
   files the build created or changed (at most 50, 100 KB each); `--since REF`
   adds tracked files differing from REF and `--include GLOB` adds untracked
@@ -61,7 +64,18 @@ capabilities:
   (Google's Gemini by default); the direct route is never chosen silently.
 - One root `__init__.py` (stdlib only, no imports beyond the host API)
   registers the skills, a model slot (`auxiliary.dvc_reviewer`) and the
-  `hermes dvc-review` command that the unattended runner uses.
+  `hermes dvc-review` command that the unattended runner uses. It also guards a
+  lazy call to `dvc_consent_cards.py`, which registers one Telegram platform
+  handler, one Telegram button prefix (`dvcconsent`), and a `/consents` slash
+  command for phone approval. A waiting request is written only by
+  `scripts/dvc_consent.py request` (exit 4, never a grant). Only a sender the
+  gateway's own allowlist admits, in the home chat, can tap a card. The adapter
+  uses the gateway's own Telegram bot: no bot token is stored in this repository
+  and `TELEGRAM_BOT_TOKEN` is never read. Card text carries only repo paths, the
+  destination description, and the approval terms the terminal `grant` already
+  shows; no code or file content is sent through Telegram. If Hermes lacks the
+  host internals, the adapter logs an error, records `adapter-status.json`, and
+  the terminal `grant` still works.
 - `spec_lock.py` and `scripts/` are standard-library Python and shell that the
   agent or user runs; nothing there runs by itself.
 - Ships one optional shell hook (`hooks/`, documented in `HOOKS.md`): a
@@ -76,8 +90,8 @@ capabilities:
   reviewer setting and `hermes dvc-review` to make the call.
 - The direct call reads `DVC_GOLDFISH_API_KEY` from the environment and never
   stores or prints it.
-- Run history is kept in `~/.dvc/history`; approvals and a log of each send in
-  `~/.dvc/consent`.
+- Run history is kept in `~/.dvc/history`; approvals, waiting approval
+  requests, card events and a log of each send in `~/.dvc/consent`.
 - Catalog installs pin by SHA. The repo also ships `scripts/update.sh`,
   which refreshes a checkout from a fresh tree (replacing shipped files,
   reapplying the `user/` overlay, never writing into `user/`); it runs

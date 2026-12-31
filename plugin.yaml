@@ -5,3 +5,6 @@ author: Brad Trnavsky
 license: MIT
 homepage: https://github.com/bmtrnavsky/disciplined-vibe-coding
 tags: [coding, skill, planning, testing, verification]
+contents:
+  - __init__.py
+  - dvc_consent_cards.py

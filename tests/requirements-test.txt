@@ -1,0 +1,3 @@
+# Test-only dependency for tests/dvc_behavioural.py property tests.
+# Runtime scripts stay standard-library only.
+hypothesis>=6.100,<7

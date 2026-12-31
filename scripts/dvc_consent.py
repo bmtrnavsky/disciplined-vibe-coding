@@ -3,14 +3,18 @@
     python scripts/dvc_consent.py grant  [--workdir PATH] [--allow GLOB]...
                                          [--hermes-profile PATH | --base-url URL --model M]
                                          [--until 06:00 | 8h]
+    python scripts/dvc_consent.py request [--workdir PATH] [--allow GLOB]...
+                                         [--hermes-profile PATH | --base-url URL --model M]
     python scripts/dvc_consent.py revoke [--workdir PATH] [--hermes-profile PATH | ...]
     python scripts/dvc_consent.py list
 
 Grants live in ~/.dvc/consent/, never in a workdir. `grant` needs a person at
-a terminal, and refuses when an agent program started it. The runner only
-reads them. One approval covers the repo (and its git worktrees) for that
-destination owner; another destination keeps its own approval. A grant holds
-until you revoke it, until the destination it names changes, or until its
+a terminal, and refuses when an agent program started it. `request` writes
+only `~/.dvc/consent/pending/<id>.json` (never a grant), exits 4 NEEDS CONSENT,
+and an approved phone card or desktop prompt finishes the approval. The runner
+only reads grants. One approval covers the repo (and its git worktrees) for
+that destination owner; another destination keeps its own approval. A grant
+holds until you revoke it, until the destination it names changes, or until its
 --until time passes (the computer's local time).
 """
 
@@ -36,6 +40,11 @@ import dvc_select  # noqa: E402
 MAX_UNTIL_HOURS = 16
 CONFIRM_WORD = "approve"
 UNSET = "unset"
+REQUEST_FORMAT = "dvc-consent-request-v1"
+CARD_PREFIX = "dvcconsent"
+REQUEST_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+BATCH_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+GRANT_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 
 
 class NeedsConsent(Exception):
@@ -51,11 +60,52 @@ class NeedsConsent(Exception):
         self.not_sent = not_sent or {"withheld": [], "left_out": []}
 
 
+class RequestRefused(Exception):
+    """An approval request cannot be answered: unknown, used, or stale."""
+
+
 # ---------- where grants live, and what a repo is ----------
 
 def consent_dir():
     """~/.dvc/consent; the account's real home even if a program changed HOME."""
     return dvc_env.dvc_home() / "consent"
+
+
+def pending_dir():
+    return consent_dir() / "pending"
+
+
+def used_dir():
+    return consent_dir() / "used"
+
+
+def batches_dir():
+    return consent_dir() / "batches"
+
+
+def new_request_id():
+    return os.urandom(8).hex()
+
+
+def _atomic_json(path, data):
+    """Write one JSON file atomically: temp file, fsync, then replace."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temp_name = tempfile.mkstemp(
+        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(json.dumps(data, indent=2) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_name, path)
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
+    return data
 
 
 def _real(path):
@@ -371,7 +421,8 @@ def terms(repo, cfg, where, workdir, globs, until):
 
 
 def save_grant(workdir, where, globs=(), until=None, allow_fallback=None):
-    """Write the grant atomically. Only `grant`, after a person confirmed."""
+    """Write the grant atomically. Only `grant`, phone card approval, or desktop
+    approval, each after a person confirmed."""
     if allow_fallback is None:
         allow_fallback = where["route"] == "hermes"
     grant = {"id": os.urandom(6).hex(), "repo": repo_path(workdir),
@@ -379,23 +430,392 @@ def save_grant(workdir, where, globs=(), until=None, allow_fallback=None):
              "destination": where, "fingerprint": fingerprint(where),
              "allow_fallback": allow_fallback, "allow": list(globs),
              "created": int(time.time()), "until": until}
-    path = _grant_file(workdir, where)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle, temp_name = tempfile.mkstemp(
-        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.write(json.dumps(grant, indent=2) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp_name, path)
-    except BaseException:
-        try:
-            os.unlink(temp_name)
-        except OSError:
-            pass
-        raise
+    _atomic_json(_grant_file(workdir, where), grant)
     return grant
+
+
+# ---------- approval requests, phone cards and desktop ----------
+
+def request_id_valid(value):
+    """Only a 16-character lowercase hex request id is a request id."""
+    return isinstance(value, str) and REQUEST_ID_RE.fullmatch(value) is not None
+
+
+def _minimal_cfg(cfg):
+    """The route flags approval needs to recompute the destination later."""
+    if "hermes_profile" in cfg:
+        return {"hermes_profile": cfg["hermes_profile"]}
+    return {"base_url": cfg["base_url"], "model": cfg["model"]}
+
+
+def write_request(workdir, cfg, where, globs, program):
+    """Write pending/<id>.json only; never a grant."""
+    workdir = Path(workdir)
+    repo = repo_path(workdir)
+    globs = list(globs)
+    request = {
+        "format": REQUEST_FORMAT,
+        "id": new_request_id(),
+        "created": int(time.time()),
+        "repo": repo,
+        "workdir": os.path.realpath(workdir),
+        "cfg": _minimal_cfg(cfg),
+        "owner": _owner(where),
+        "destination": where,
+        "fingerprint": fingerprint(where),
+        "allow": globs,
+        "terms": terms(repo, cfg, where, workdir, globs, None),
+        "requested_by": program,
+    }
+    _atomic_json(pending_dir() / f"{request['id']}.json", request)
+    return request
+
+
+def _read_request(path):
+    """A valid pending request read from one file, or None."""
+    try:
+        request = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(request, dict) or request.get("format") != REQUEST_FORMAT:
+        return None
+    if not request_id_valid(request.get("id")):
+        return None
+    for key in ("repo", "workdir", "terms", "fingerprint"):
+        if not isinstance(request.get(key), str) or not request[key]:
+            return None
+    if not re.fullmatch(r"[0-9a-f]{64}", request["fingerprint"]):
+        return None
+    cfg = request.get("cfg")
+    if not isinstance(cfg, dict):
+        return None
+    if "hermes_profile" in cfg:
+        if not isinstance(cfg["hermes_profile"], str) or not cfg["hermes_profile"]:
+            return None
+    elif not all(isinstance(cfg.get(key), str) and cfg.get(key)
+                 for key in ("base_url", "model")):
+        return None
+    if not isinstance(request.get("allow"), list):
+        return None
+    if not isinstance(request.get("destination"), dict):
+        return None
+    if not isinstance(request.get("owner"), str):
+        return None
+    return request
+
+
+def open_requests():
+    """Every pending request, oldest first; temp files are ignored."""
+    folder = pending_dir()
+    if not folder.is_dir():
+        return []
+    found = []
+    for path in sorted(folder.glob("*.json")):
+        if path.name.endswith(".tmp"):
+            continue
+        request = _read_request(path)
+        if request is None or path.stem != request["id"]:
+            continue
+        found.append(request)
+    found.sort(key=lambda item: (item.get("created", 0), item["id"]))
+    return found
+
+
+def _request_lock():
+    return dvc_lock.FileLock(consent_dir() / "requests.lock", blocking=True)
+
+
+def _load_pending(request_id):
+    """The pending request for one id, or raise RequestRefused."""
+    used_path = used_dir() / f"{request_id}.json"
+    pending_path = pending_dir() / f"{request_id}.json"
+    if used_path.exists() or not pending_path.is_file():
+        raise RequestRefused("This request was already answered or is unknown.")
+    request = _read_request(pending_path)
+    if request is None or request["id"] != request_id:
+        raise RequestRefused("This request was already answered or is unknown.")
+    return request, pending_path, used_path
+
+
+def _where_or_none(cfg, workdir):
+    try:
+        return destination(cfg, workdir)
+    except Exception:
+        return None
+
+
+def normalize_allow(globs):
+    """Normalized, deduplicated, sorted list of --allow glob patterns."""
+    return sorted({str(glob).replace("\\", "/") for glob in (globs or [])
+                   if isinstance(glob, str) and glob})
+
+
+def combine_allow(allow_lists):
+    """Effective --allow list for a group of requests.
+
+    An empty list means unrestricted (all changed build files). If any member
+    is unrestricted, the group's effective list is unrestricted ([]); otherwise
+    it is the sorted union of every member's normalized patterns.
+    """
+    normalized = [normalize_allow(items) for items in allow_lists]
+    if not normalized or any(not items for items in normalized):
+        return []
+    return sorted({pattern for items in normalized for pattern in items})
+
+
+def _mark_stale(request, pending_path, used_path, *, actor, via, reason):
+    """Record a request as stale and remove its pending file."""
+    used = dict(request, used={
+        "at": int(time.time()), "by": actor, "via": via,
+        "outcome": "stale", "grant": None})
+    _atomic_json(used_path, used)
+    pending_path.unlink(missing_ok=True)
+    record_event("stale", request=request["id"], repo=request["repo"],
+                 by=actor, via=via, reason=reason)
+    return used
+
+
+def discard_stale(request_id, *, actor="gateway", via="telegram",
+                  reason="the destination changed"):
+    """Mark one pending request stale under the lock if it still exists."""
+    if not request_id_valid(request_id):
+        return None
+    with _request_lock():
+        used_path = used_dir() / f"{request_id}.json"
+        pending_path = pending_dir() / f"{request_id}.json"
+        if used_path.exists() or not pending_path.is_file():
+            return None
+        request = _read_request(pending_path)
+        if request is None or request["id"] != request_id:
+            return None
+        return _mark_stale(request, pending_path, used_path,
+                           actor=actor, via=via, reason=reason)
+
+
+def approve_request(request_id, *, actor, via, workdir_override=None):
+    """Approve one pending request under the lock; returns the grant.
+
+    Saves the grant BEFORE writing the used record or removing the pending
+    file, so a crash never drops a request without leaving either a grant or
+    a pending file.
+    """
+    if not request_id_valid(request_id):
+        raise RequestRefused("This request was already answered or is unknown.")
+    with _request_lock():
+        request, pending_path, used_path = _load_pending(request_id)
+        effective_workdir = workdir_override or request["workdir"]
+        real_repo = repo_path(effective_workdir)
+        if os.path.normcase(real_repo) != os.path.normcase(request["repo"]):
+            _mark_stale(request, pending_path, used_path,
+                        actor=actor, via=via, reason="the folder changed")
+            raise RequestRefused("the folder changed; run request again")
+        where = _where_or_none(request["cfg"], effective_workdir)
+        if where is None or fingerprint(where) != request["fingerprint"]:
+            _mark_stale(request, pending_path, used_path,
+                        actor=actor, via=via, reason="the destination changed")
+            raise RequestRefused("the destination changed; run request again")
+        grant = save_grant(effective_workdir, where,
+                           normalize_allow(request["allow"]), until=None)
+        used = dict(request, used={
+            "at": int(time.time()), "by": actor, "via": via,
+            "outcome": "approved", "grant": grant["id"]})
+        _atomic_json(used_path, used)
+        pending_path.unlink(missing_ok=True)
+        record_event("approved", request=request_id, grant=grant["id"],
+                     repo=grant["repo"], by=actor, via=via)
+        return grant
+
+
+def deny_request(request_id, *, actor, via):
+    """Deny one pending request; no grant is written."""
+    if not request_id_valid(request_id):
+        raise RequestRefused("This request was already answered or is unknown.")
+    with _request_lock():
+        request, pending_path, used_path = _load_pending(request_id)
+        used = dict(request, used={
+            "at": int(time.time()), "by": actor, "via": via,
+            "outcome": "denied", "grant": None})
+        _atomic_json(used_path, used)
+        pending_path.unlink(missing_ok=True)
+        record_event("denied", request=request_id, repo=request["repo"],
+                     by=actor, via=via)
+        return used
+
+
+def approve_group(group, *, actor, via):
+    """Approve every still-valid request in one batch group; one grant.
+
+    Recomputes the real folder, destination and combined --allow patterns from
+    each pending request and refuses (marking them stale) if anything differs
+    from the group snapshot shown on the card.
+    """
+    refused, claimed = [], []
+    expected_repo = str(group.get("repo") or "")
+    expected_fp = group.get("fingerprint")
+    has_expected_allow = "allow" in group
+    expected_allow = normalize_allow(group.get("allow")) if has_expected_allow else None
+    with _request_lock():
+        for request_id in group.get("request_ids") or []:
+            if not request_id_valid(request_id):
+                refused.append({"request": str(request_id),
+                                "reason": "This request was already answered or is unknown."})
+                continue
+            used_path = used_dir() / f"{request_id}.json"
+            pending_path = pending_dir() / f"{request_id}.json"
+            if used_path.exists() or not pending_path.is_file():
+                refused.append({"request": request_id,
+                                "reason": "This request was already answered or is unknown."})
+                continue
+            request = _read_request(pending_path)
+            if request is None or request["id"] != request_id:
+                refused.append({"request": request_id,
+                                "reason": "This request was already answered or is unknown."})
+                continue
+            real_repo = repo_path(request["workdir"])
+            if expected_repo and os.path.normcase(real_repo) != os.path.normcase(expected_repo):
+                _mark_stale(request, pending_path, used_path,
+                            actor=actor, via=via, reason="the folder changed")
+                refused.append({"request": request_id,
+                                "reason": "the folder changed; run request again"})
+                continue
+            where = _where_or_none(request["cfg"], request["workdir"])
+            if (where is None
+                    or fingerprint(where) != request["fingerprint"]
+                    or request["fingerprint"] != expected_fp):
+                _mark_stale(request, pending_path, used_path,
+                            actor=actor, via=via, reason="the destination changed")
+                refused.append({"request": request_id,
+                                "reason": "the destination changed; run request again"})
+                continue
+            claimed.append((request, real_repo, where, used_path, pending_path))
+        if not claimed:
+            return {"grant": None, "refused": refused}
+        actual_allow = combine_allow([item[0].get("allow", []) for item in claimed])
+        if not has_expected_allow or actual_allow != expected_allow:
+            for request, _real_repo, _where, used_path, pending_path in claimed:
+                _mark_stale(request, pending_path, used_path,
+                            actor=actor, via=via, reason="the patterns changed")
+                refused.append({"request": request["id"],
+                                "reason": "the patterns changed; run request again"})
+            return {"grant": None, "refused": refused}
+        newest, _newest_repo, newest_where, _, _ = max(
+            claimed, key=lambda item: (item[0].get("created", 0), item[0]["id"]))
+        grant = save_grant(newest["workdir"], newest_where,
+                           actual_allow, until=None)
+        for request, _real_repo, _where, used_path, pending_path in claimed:
+            used = dict(request, used={
+                "at": int(time.time()), "by": actor, "via": via,
+                "outcome": "approved", "grant": grant["id"]})
+            _atomic_json(used_path, used)
+            pending_path.unlink(missing_ok=True)
+            record_event("approved", request=request["id"], grant=grant["id"],
+                         repo=grant["repo"], by=actor, via=via)
+        return {"grant": grant, "refused": refused}
+
+def deny_group(group, *, actor, via):
+    """Deny every pending request in one batch group."""
+    denied, refused = [], []
+    with _request_lock():
+        for request_id in group.get("request_ids") or []:
+            if not request_id_valid(request_id):
+                refused.append({"request": str(request_id),
+                                "reason": "This request was already answered or is unknown."})
+                continue
+            used_path = used_dir() / f"{request_id}.json"
+            pending_path = pending_dir() / f"{request_id}.json"
+            if used_path.exists() or not pending_path.is_file():
+                refused.append({"request": request_id,
+                                "reason": "This request was already answered or is unknown."})
+                continue
+            request = _read_request(pending_path)
+            if request is None or request["id"] != request_id:
+                refused.append({"request": request_id,
+                                "reason": "This request was already answered or is unknown."})
+                continue
+            used = dict(request, used={
+                "at": int(time.time()), "by": actor, "via": via,
+                "outcome": "denied", "grant": None})
+            _atomic_json(used_path, used)
+            pending_path.unlink(missing_ok=True)
+            record_event("denied", request=request_id, repo=request["repo"],
+                         by=actor, via=via)
+            denied.append(request_id)
+    return {"denied": denied, "refused": refused}
+
+
+def revoke_grant_by_id(grant_id, *, actor, via):
+    """Remove the grant with this 12-hex id. True if removed, False if gone."""
+    if not isinstance(grant_id, str) or not GRANT_ID_RE.fullmatch(grant_id):
+        return False
+    with _request_lock():
+        for path in sorted(consent_dir().glob("*.json")):
+            grant = _read_grant(path)
+            if grant and grant.get("id") == grant_id:
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    return False
+                record_event("revoked", grant=grant_id, repo=grant["repo"],
+                             by=actor, via=via)
+                return True
+    return False
+
+
+def list_grants_text():
+    """Approvals in words, for /consents and the desktop page."""
+    rows = []
+    for path in sorted(consent_dir().glob("*.json")):
+        try:
+            grant = json.loads(path.read_text(encoding="utf-8"))
+            until = grant.get("until")
+            ends = (local_time(until) + (" (ended)" if time.time() >= until else "")
+                    if until else "no end")
+            row = (f"{grant['repo']}\n  to: {describe(grant['destination'])}\n"
+                   + (f"  only: {', '.join(grant['allow'])}\n" if grant["allow"] else "")
+                   + f"  approved {local_time(grant['created'])}; {ends}\n"
+                   + f"  revoke: /consents revoke {grant['id']}")
+            rows.append(row)
+        except (OSError, ValueError, KeyError, TypeError):
+            rows.append(f"unreadable: {path}")
+    return "\n".join(sorted(rows)) if rows else "no approvals"
+
+
+def pending_text():
+    """Waiting requests in words."""
+    requests = open_requests()
+    if not requests:
+        return ""
+    lines = ["waiting for approval:"]
+    for request in requests:
+        lines.append(f"  {request['repo']}\n"
+                     f"    to: {describe(request['destination'])}\n"
+                     f"    requested {local_time(request['created'])}; "
+                     f"request {request['id']}")
+    return "\n".join(lines)
+
+
+def record_event(kind, **fields):
+    """Append one whole JSON line to consent/events.log under a lock."""
+    folder = consent_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    event = {"at": int(time.time()), "kind": kind, **fields}
+    payload = json.dumps(event, sort_keys=True) + "\n"
+    with dvc_lock.FileLock(folder / "events.lock", blocking=True):
+        with open(folder / "events.log", "a", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+    return event
+
+
+def adapter_status():
+    """The adapter's last status file, or None."""
+    try:
+        status = json.loads((consent_dir() / "adapter-status.json")
+                            .read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return status if isinstance(status, dict) else None
 
 
 def _cfg_for_args(args):
@@ -456,6 +876,62 @@ def _cmd_grant(args):
     print(f"Approved. Revoke with: python \"{Path(__file__).resolve()}\" "
           f"revoke --workdir \"{repo_path(workdir)}\"")
     return 0
+
+
+def _grant_command(args, cfg, workdir, globs):
+    """The terminal grant command that reproduces this route and its patterns."""
+    scripts = Path(__file__).resolve().parent
+    parts = [f'python "{scripts / "dvc_consent.py"}" grant '
+             f'--workdir "{workdir.resolve()}"']
+    for glob in globs:
+        parts.append(f'--allow "{glob}"')
+    if getattr(args, "hermes_profile", None):
+        parts.append(f'--hermes-profile "{args.hermes_profile}"')
+    elif "hermes_profile" not in cfg:
+        parts.append(f'--base-url "{cfg["base_url"]}" --model "{cfg["model"]}"')
+    return " ".join(parts)
+
+
+def _cmd_request(args):
+    import dvc_goldfish  # here, not at the top: it imports this module
+
+    workdir = Path(args.workdir)
+    if not workdir.is_dir():
+        print(f"BLOCKED: {workdir} is not a folder", file=sys.stderr)
+        return 2
+    globs = [glob.replace("\\", "/") for glob in args.allow]
+    try:
+        cfg = _cfg_for_args(args)
+        where = destination(cfg, workdir)
+        repo = repo_path(workdir)
+        text = terms(repo, cfg, where, workdir, globs, None)
+    except (ValueError, dvc_goldfish.DvcReviewError,
+            dvc_hermes.HermesReviewError) as exc:
+        print(f"BLOCKED: {exc}", file=sys.stderr)
+        return 2
+    try:
+        check(dict(cfg), workdir)
+        already = True
+    except NeedsConsent:
+        already = False
+    if already:
+        print(f"Already approved for {repo}: {describe(where)}", flush=True)
+        return 0
+    request = write_request(workdir, cfg, where, globs, dvc_env.agent_program())
+    print(text, flush=True)
+    print("", flush=True)
+    print(f"Request {request['id']} is waiting for approval.", flush=True)
+    status = adapter_status()
+    if status is not None and status.get("available") is False:
+        reason = status.get("reason") or "the Hermes gateway did not attach"
+        print(f"Warning: phone approval is not available ({reason}); "
+              "the terminal grant below still works.", flush=True)
+    approve = _grant_command(args, cfg, workdir, globs)
+    print("STOP: NEEDS CONSENT — approval requested (phone card sent when the "
+          "Hermes gateway is running).\n"
+          f"If no card appears, run this yourself in a terminal: {approve}",
+          flush=True)
+    return 4
 
 
 def _cmd_revoke(args):
@@ -522,6 +998,15 @@ def main(argv=None):
     grant_parser.add_argument("--model", help="outside Hermes: the model")
     grant_parser.add_argument("--hermes-profile", metavar="PATH",
                               help="use this Hermes profile's reviewer")
+    request_parser = commands.add_parser(
+        "request", help="ask a person to approve this repo")
+    request_parser.add_argument("--workdir", default=".")
+    request_parser.add_argument("--allow", action="append", default=[], metavar="GLOB",
+                                help="send only files matching this pattern")
+    request_parser.add_argument("--base-url", help="outside Hermes: the service")
+    request_parser.add_argument("--model", help="outside Hermes: the model")
+    request_parser.add_argument("--hermes-profile", metavar="PATH",
+                                help="use this Hermes profile's reviewer")
     revoke_parser = commands.add_parser("revoke", help="take approval back")
     revoke_parser.add_argument("--workdir", default=".")
     revoke_parser.add_argument("--hermes-profile", metavar="PATH")
@@ -529,7 +1014,7 @@ def main(argv=None):
     revoke_parser.add_argument("--model")
     commands.add_parser("list", help="show approvals")
     args = parser.parse_args(argv)
-    return {"grant": _cmd_grant, "revoke": _cmd_revoke,
+    return {"grant": _cmd_grant, "request": _cmd_request, "revoke": _cmd_revoke,
             "list": _cmd_list}[args.cmd](args)
 
 

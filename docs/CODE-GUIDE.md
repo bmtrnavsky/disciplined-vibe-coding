@@ -10,7 +10,9 @@ stops at the first check that fails.
 | `scripts/dvc_run.py` | The unattended run: one job in, one report out. No human input. |
 | `scripts/dvc_gates.py` | The machine checks (gates G1–G7) and the list of things no machine can check. |
 | `scripts/dvc_goldfish.py` | The blind review: builds the packet, asks the model, applies the stop rules. |
-| `scripts/dvc_consent.py` | The user's approval per repo, needed before anything is sent: `grant`, `revoke`, `list`, and the send log (`~/.dvc/consent`). |
+| `scripts/dvc_consent.py` | The user's approval per repo, needed before anything is sent: `grant`, `request`, `revoke`, `list`, the pending/used request store and card events (`~/.dvc/consent`). `request` writes only a pending file and exits NEEDS CONSENT (4). |
+| `dvc_consent_cards.py` | The isolated Hermes Telegram adapter: approval cards through the gateway's own bot, allowlist-checked taps and `/consents`, batch and revoke buttons, disk-backed state; fails loudly to `adapter-status.json` when Hermes lacks the host internals. |
+| `scripts/dvc_consent_desktop.py` | The localhost-only desktop prompt (127.0.0.1, random path, POST-only) using the same approval code; no bot and no token. |
 | `scripts/dvc_select.py` | Which files may be sent: what the build changed, `--since`/`--include` scoped by the grant, nested-repo skip, ignore rules, secret names and the secret tripwire. |
 | `scripts/dvc_env.py` | The account's real home folder (even if `HOME` changed) and which agent program started the process. |
 | `scripts/dvc_lock.py` | The one-run-per-folder OS lock and the lock that keeps audit lines whole. |
@@ -20,7 +22,7 @@ stops at the first check that fails.
 | `scripts/dvc_tickets.py` | Blocks ticket publishing unless a named person approved that exact plan. |
 | `scripts/dvc_cleancode.py` | Advice on new or changed Python functions. Never a gate. The rules: `plugins/disciplined-vibe-coding/references/clean-code.md`. |
 | `spec_lock.py` | Hashes the spec at Define and records declared changes to it. |
-| `__init__.py` | Registers the skills with the plugin host. |
+| `__init__.py` | Registers the skills with the plugin host, the reviewer model slot, the `dvc-review` command, and the guarded consent-card registration. |
 | `scripts/selfcheck.sh` | Looks for required wording in files. It does not test behaviour. |
 | `scripts/update.sh`, `hooks/readcheck.sh`, `hooks/dvc_start.py`, `hooks/dvc_done.py` | Install update and optional hooks (all switched off; see `HOOKS.md`). |
 | `tests/dvc_behavioural.py` | The real test suite. `tests/golden/` holds recorded output. |

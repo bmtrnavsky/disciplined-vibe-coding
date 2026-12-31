@@ -23,8 +23,10 @@ a throwaway folder), so it never reads or writes the real ~/.dvc/consent.
 Run:  python tests/dvc_behavioural.py
 """
 
+import asyncio
 import atexit
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -35,11 +37,15 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+
+from hypothesis import given, settings, strategies as st
 from types import SimpleNamespace
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 for _p in (str(ROOT), str(ROOT / "scripts"), str(ROOT / "tests")):
@@ -4909,6 +4915,1279 @@ class TestOneRunPerFolder(unittest.TestCase):
         card_state = json.loads((card / ".pipeline" / "goldfish.json").read_text())
         self.assertEqual(main_state["selection"]["sent_code"], ["main_work.py"])
         self.assertEqual(card_state["selection"]["sent_code"], ["worker_card.py"])
+
+
+# ---------- phone and desktop approval ----------
+
+class FakeTelegramBot:
+    """Records sends and edits; message ids are deterministic across bots."""
+
+    _next = 100
+
+    def __init__(self):
+        self.sent = []
+        self.edited = []
+
+    async def send_message(self, **kwargs):
+        self.sent.append(kwargs)
+        message_id = str(FakeTelegramBot._next)
+        FakeTelegramBot._next += 1
+        return SimpleNamespace(message_id=message_id)
+
+    async def edit_message_text(self, **kwargs):
+        self.edited.append(kwargs)
+        return True
+
+
+class FakeTelegramAdapter:
+    def __init__(self, allowed=True, chat_id="123", thread_id=None):
+        self.allowed = allowed
+        self.auth_calls = []
+        self.config = SimpleNamespace(
+            home_channel=SimpleNamespace(chat_id=chat_id, thread_id=thread_id))
+
+    def _is_callback_user_authorized(self, user_id, *, chat_id=None, chat_type=None,
+                                     thread_id=None, user_name=None):
+        self.auth_calls.append((user_id, chat_id, chat_type, thread_id))
+        return self.allowed
+
+
+class FakeCtx:
+    def __init__(self):
+        self.buttons = {}
+        self.commands = {}
+        self.handlers = {}
+        self.tasks = []
+
+    def register_sdk_button(self, prefix, press):
+        self.buttons[prefix] = press
+
+    def register_command(self, name, handler, description="", args_hint=""):
+        self.commands[name] = (handler, description, args_hint)
+
+    def register_platform_handler(self, platform, factory):
+        self.handlers[platform] = factory
+
+    def spawn_task(self, coro, *, name=None):
+        self.tasks.append(name)
+        coro.close()
+        return SimpleNamespace(done=lambda: False, cancel=lambda: None)
+
+
+DIRECT_CFG = {"base_url": "https://api.example/v1", "model": "m1"}
+DIRECT_WHERE = {"route": "direct", "base_url": "https://api.example/v1", "model": "m1"}
+
+
+def fake_tap(payload, chat_id="123", user_id="456", message_id="100"):
+    return SimpleNamespace(platform="telegram", chat_id=chat_id, user_id=user_id,
+                           payload=payload, message_id=message_id, thread_id=None)
+
+
+def fake_bridge(cards, bot=None, adapter=None, chat_id="123", boot_id="aaaa1111"):
+    return cards.Bridge(bot=bot or FakeTelegramBot(),
+                        adapter=adapter or FakeTelegramAdapter(),
+                        chat_id=chat_id, thread_id=None, ctx=None, boot_id=boot_id)
+
+
+def button_list(markup):
+    rows = getattr(markup, "inline_keyboard", None) or []
+    return [{"text": getattr(button, "text", None),
+             "data": getattr(button, "callback_data", None)}
+            for row in rows for button in row]
+
+
+class FakeTelegramHTTP:
+    """Localhost Bot API server so a real telegram.Bot can send and edit."""
+
+    def __init__(self):
+        import http.server
+        from urllib.parse import parse_qs
+
+        self.requests = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length).decode("utf-8", "replace")
+                fields = {key: values[0] for key, values in parse_qs(raw).items()}
+                outer.requests.append({"path": self.path, "fields": fields})
+                message_id = int(fields.get("message_id") or 501)
+                chat_id = int(fields.get("chat_id") or 123)
+                result = {"message_id": message_id, "date": 0,
+                          "chat": {"id": chat_id, "type": "private"},
+                          "text": fields.get("text", "")}
+                body = json.dumps({"ok": True, "result": result}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+
+    def calls(self):
+        return [item["path"].rsplit("/", 1)[-1] for item in self.requests]
+
+
+class ConsentCase(unittest.TestCase):
+    """A throwaway home folder, so the real ~/.dvc/consent is never read."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="dvc-phone-"))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self._old_real_home = os.environ.get("HERMES_REAL_HOME")
+        os.environ["HERMES_REAL_HOME"] = str(self.home)
+        self.addCleanup(self.restore_home)
+        import dvc_consent_cards as cards
+        self.cards = cards
+        cards._BRIDGE = None
+        cards._WATCH_TASK = None
+        self.addCleanup(self.clear_cards)
+
+    def restore_home(self):
+        if self._old_real_home is None:
+            os.environ.pop("HERMES_REAL_HOME", None)
+        else:
+            os.environ["HERMES_REAL_HOME"] = self._old_real_home
+
+    def clear_cards(self):
+        self.cards._BRIDGE = None
+        self.cards._WATCH_TASK = None
+
+    def make_request(self, repo_name, globs=(), created=None):
+        repo = self.root / repo_name
+        repo.mkdir(exist_ok=True)
+        request = dvc_consent.write_request(
+            repo, dict(DIRECT_CFG), dict(DIRECT_WHERE), list(globs), "claude-code")
+        if created is not None:
+            request = dict(request, created=created)
+            dvc_consent._atomic_json(
+                dvc_consent.pending_dir() / f"{request['id']}.json", request)
+        return repo, request
+
+    def batches(self):
+        return [json.loads(path.read_text(encoding="utf-8"))
+                for path in sorted(dvc_consent.batches_dir().glob("*.json"))]
+
+    def batch(self):
+        found = self.batches()
+        self.assertEqual(len(found), 1, found)
+        return found[0]
+
+    def events(self):
+        path = dvc_consent.consent_dir() / "events.log"
+        if not path.is_file():
+            return []
+        return [json.loads(line) for line in
+                path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def grants(self):
+        return [json.loads(path.read_text(encoding="utf-8"))
+                for path in dvc_consent.consent_dir().glob("*.json")]
+
+    def used(self):
+        return [json.loads(path.read_text(encoding="utf-8"))
+                for path in sorted(dvc_consent.used_dir().glob("*.json"))]
+
+    def pending(self):
+        return sorted(dvc_consent.pending_dir().glob("*.json"))
+
+    def staged_batch(self, repos=("repoA", "repoB", "repoC"), counts=(3, 3, 2),
+                     boot_id="aaaa1111"):
+        now = int(time.time())
+        requests = {}
+        for name, count in zip(repos, counts):
+            for _ in range(count):
+                _, request = self.make_request(name, created=now - 20)
+                requests.setdefault(name, []).append(request)
+        bridge = fake_bridge(self.cards, boot_id=boot_id)
+        asyncio.run(self.cards._watch_once(bridge, now=now + 6))
+        return bridge, requests, self.batch()
+
+
+class RequestCommand(ConsentCase):
+    def run_request(self, *flags, env=None):
+        out = io.StringIO()
+        from unittest import mock
+        with mock.patch.dict(os.environ, env or {}), redirect_stdout(out), \
+                redirect_stderr(out):
+            code = dvc_consent.main(
+                ["request", "--workdir", str(self.repo), *flags])
+        return code, out.getvalue()
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.root / "repoA"
+        self.repo.mkdir()
+
+    def test_request_writes_pending_and_never_a_grant(self):
+        code, out = self.run_request("--base-url", "https://api.example/v1",
+                                     "--model", "m1", env={"CLAUDECODE": "1"})
+        self.assertEqual(code, 4, out)
+        pending = self.pending()
+        self.assertEqual(len(pending), 1, out)
+        request = json.loads(pending[0].read_text(encoding="utf-8"))
+        self.assertEqual(request["format"], "dvc-consent-request-v1")
+        self.assertRegex(request["id"], r"^[0-9a-f]{16}$")
+        self.assertEqual(request["repo"], dvc_consent.repo_path(self.repo))
+        self.assertEqual(request["allow"], [])
+        self.assertNotIn("until", request)
+        self.assertIn(request["terms"], out)
+        self.assertEqual(list(self.repo.iterdir()), [])
+        self.assertIsNone(dvc_consent.load_grant(self.repo))
+        for said in ("NEEDS CONSENT", request["id"], "dvc_consent.py\" grant --workdir"):
+            self.assertIn(said, out)
+
+    def test_request_returns_zero_when_already_approved(self):
+        where = dvc_consent.destination(DIRECT_CFG, self.repo)
+        dvc_consent.save_grant(self.repo, where)
+        code, out = self.run_request("--base-url", "https://api.example/v1",
+                                     "--model", "m1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Already approved", out)
+        self.assertEqual(self.pending(), [])
+
+    def test_request_terms_match_grant_terms(self):
+        self.run_request("--allow", "src/*", "--base-url", "https://api.example/v1",
+                         "--model", "m1")
+        request = json.loads(self.pending()[0].read_text(encoding="utf-8"))
+        where = dvc_consent.destination(DIRECT_CFG, self.repo)
+        expected = dvc_consent.terms(request["repo"], DIRECT_CFG, where,
+                                     self.repo, ["src/*"], None)
+        self.assertEqual(request["terms"], expected)
+        self.assertEqual(request["fingerprint"], dvc_consent.fingerprint(where))
+        self.assertEqual(request["owner"], dvc_consent._owner(where))
+        self.assertEqual(request["cfg"], DIRECT_CFG)
+        grant = dvc_consent.approve_request(request["id"], actor="7", via="telegram")
+        self.assertIsNone(grant["until"])
+        self.assertEqual(grant["fingerprint"], request["fingerprint"])
+        self.assertEqual(grant["repo"], request["repo"])
+        self.assertEqual(grant["allow"], ["src/*"])
+
+    def test_request_rejects_until_flag(self):
+        command = [sys.executable, str(ROOT / "scripts" / "dvc_consent.py"),
+                   "request", "--workdir", str(self.repo),
+                   "--base-url", "https://api.example/v1", "--model", "m1",
+                   "--until", "8h"]
+        done = subprocess.run(command, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertEqual(self.pending(), [])
+
+
+class CardBehavior(ConsentCase):
+    def test_one_card_batches_close_requests(self):
+        bridge, requests, batch = self.staged_batch()
+        self.assertEqual(len(bridge.bot.sent), 1)
+        sent = bridge.bot.sent[0]
+        self.assertEqual(sent["chat_id"], "123")
+        self.assertTrue(sent["text"].startswith("3 repos waiting"), sent["text"])
+        for name in ("repoA", "repoB", "repoC"):
+            self.assertIn(name, sent["text"])
+        buttons = button_list(sent["reply_markup"])
+        self.assertEqual([b["text"] for b in buttons],
+                         ["Approve all", "Review each", "Deny"])
+        for button in buttons:
+            self.assertLessEqual(len(button["data"].encode("utf-8")), 64)
+        self.assertEqual(len(batch["groups"]), 3)
+        self.assertEqual(sum(len(g["request_ids"]) for g in batch["groups"]), 8)
+        self.assertEqual(batch["state"], "pending")
+        sends = [e for e in self.events() if e["kind"] == "card_sent"]
+        self.assertEqual(len(sends), 1)
+        self.assertFalse(sends[0]["resent"])
+
+    def test_approve_all_tap_writes_one_grant_per_repo_and_marks_every_request_used(self):
+        bridge, _, batch = self.staged_batch()
+        result = self.cards._on_tap(
+            fake_tap(f"all:{batch['id']}", message_id=str(batch["message_ids"][0])),
+            bridge=bridge)
+        self.assertIn("Approved", result)
+        grants = self.grants()
+        self.assertEqual(len(grants), 3)
+        self.assertTrue(all(g["until"] is None for g in grants))
+        used = self.used()
+        self.assertEqual(len(used), 8)
+        self.assertTrue(all(u["used"]["outcome"] == "approved" for u in used))
+        self.assertEqual(self.pending(), [])
+        edit = bridge.bot.edited[-1]
+        self.assertTrue(edit["text"].startswith("Approved"), edit["text"])
+        for name in ("repoA", "repoB", "repoC"):
+            self.assertIn(name, edit["text"])
+        buttons = button_list(edit["reply_markup"])
+        self.assertEqual(len(buttons), 3)
+        self.assertTrue(all(b["text"].startswith("Revoke ") for b in buttons))
+        expected = {f"{dvc_consent.CARD_PREFIX}:revoke:{g['id']}" for g in grants}
+        self.assertEqual({b["data"] for b in buttons}, expected)
+
+    def test_review_each_posts_full_terms_per_repo(self):
+        bridge, _, batch = self.staged_batch(
+            repos=("repoA", "repoB", "repoC"), counts=(1, 1, 1))
+        result = self.cards._on_tap(
+            fake_tap(f"each:{batch['id']}", message_id=str(batch["message_ids"][0])),
+            bridge=bridge)
+        self.assertIn("Sent 3 review cards", result)
+        self.assertEqual(len(bridge.bot.sent), 4)
+        for index, (group, sent) in enumerate(zip(batch["groups"], bridge.bot.sent[1:])):
+            self.assertEqual(sent["text"], group["terms"])
+            buttons = button_list(sent["reply_markup"])
+            self.assertEqual([b["text"] for b in buttons], ["Approve", "Deny"])
+            self.assertEqual([b["data"] for b in buttons],
+                             [f"{dvc_consent.CARD_PREFIX}:ar:{batch['id']}:{index}",
+                              f"{dvc_consent.CARD_PREFIX}:dr:{batch['id']}:{index}"])
+        after = self.batch()
+        self.assertEqual(len(after["review_message_ids"]), 3)
+        review_mid = after["review_message_ids"]["0"]
+        self.cards._on_tap(
+            fake_tap(f"ar:{batch['id']}:0", message_id=str(review_mid)),
+            bridge=bridge)
+        grants = self.grants()
+        self.assertEqual(len(grants), 1)
+        self.assertEqual(grants[0]["repo"], batch["groups"][0]["repo"])
+        self.assertEqual(len(self.pending()), 2)
+        self.assertEqual(len(self.used()), 1)
+        edit = bridge.bot.edited[-1]
+        self.assertIn("Approved", edit["text"])
+        self.assertIn(grants[0]["repo"], edit["text"])
+        buttons = button_list(edit["reply_markup"])
+        self.assertEqual([b["data"] for b in buttons],
+                         [f"{dvc_consent.CARD_PREFIX}:revoke:{grants[0]['id']}"])
+
+    def test_deny_tap_uses_requests_without_any_grant(self):
+        bridge, _, batch = self.staged_batch()
+        result = self.cards._on_tap(
+            fake_tap(f"deny:{batch['id']}", message_id=str(batch["message_ids"][0])),
+            bridge=bridge)
+        self.assertIn("Denied", result)
+        self.assertEqual(self.grants(), [])
+        used = self.used()
+        self.assertEqual(len(used), 8)
+        self.assertTrue(all(u["used"]["outcome"] == "denied" for u in used))
+        self.assertEqual(self.pending(), [])
+        edit = bridge.bot.edited[-1]
+        self.assertIn("Denied", edit["text"])
+
+    def test_revoke_button_removes_only_that_grant(self):
+        bridge, _, batch = self.staged_batch(
+            repos=("repoA", "repoB", "repoC"), counts=(1, 1, 1))
+        message_id = batch["message_ids"][0]
+        self.cards._on_tap(
+            fake_tap(f"all:{batch['id']}", message_id=str(message_id)), bridge=bridge)
+        grants = self.grants()
+        self.assertEqual(len(grants), 3)
+        victim = grants[0]
+        result = self.cards._on_tap(
+            fake_tap(f"revoke:{victim['id']}", message_id=str(message_id)), bridge=bridge)
+        self.assertIn("Revoked", result)
+        remaining = self.grants()
+        self.assertEqual(len(remaining), 2)
+        self.assertNotIn(victim["id"], {g["id"] for g in remaining})
+        buttons = button_list(bridge.bot.edited[-1]["reply_markup"])
+        self.assertEqual(len(buttons), 2)
+        self.assertEqual({b["data"] for b in buttons},
+                         {f"{dvc_consent.CARD_PREFIX}:revoke:{g['id']}"
+                          for g in remaining})
+        again = self.cards._on_tap(
+            fake_tap(f"revoke:{victim['id']}", message_id=str(message_id)), bridge=bridge)
+        self.assertIn("Already revoked", again)
+
+    def test_unknown_or_used_request_id_fails(self):
+        _, request = self.make_request("repoA")
+        first = dvc_consent.approve_request(request["id"], actor="7", via="telegram")
+        self.assertIsNotNone(first)
+        with self.assertRaises(dvc_consent.RequestRefused):
+            dvc_consent.approve_request(request["id"], actor="7", via="telegram")
+        with self.assertRaises(dvc_consent.RequestRefused):
+            dvc_consent.approve_request("0123456789abcdef", actor="7", via="telegram")
+        for bad in ("../x", "/etc/passwd", "", "A" * 16, "0" * 15, "0" * 17, "g" * 16):
+            with self.subTest(bad=bad):
+                with self.assertRaises(dvc_consent.RequestRefused):
+                    dvc_consent.approve_request(bad, actor="7", via="telegram")
+        self.assertEqual(len(self.grants()), 1)
+
+    def test_changed_fingerprint_does_not_approve_when_destination_changed(self):
+        bridge, _, batch = self.staged_batch(repos=("repoA",), counts=(1,))
+        from unittest import mock
+        moved = {"route": "direct", "base_url": "https://api.example/v1",
+                 "model": "changed"}
+        with mock.patch.object(dvc_consent, "destination", return_value=moved):
+            result = self.cards._on_tap(
+                fake_tap(f"all:{batch['id']}", message_id=str(batch["message_ids"][0])),
+                bridge=bridge)
+        self.assertIn("destination changed", result)
+        self.assertEqual(self.grants(), [])
+        used = self.used()
+        self.assertEqual(len(used), 1)
+        self.assertEqual(used[0]["used"]["outcome"], "stale")
+
+    def test_user_id_not_on_allowlist_fails(self):
+        bridge, _, batch = self.staged_batch(repos=("repoA",), counts=(1,))
+        bridge.adapter.allowed = False
+        result = self.cards._on_tap(
+            fake_tap(f"all:{batch['id']}", message_id=str(batch["message_ids"][0])),
+            bridge=bridge)
+        self.assertEqual(result, "You are not allowed to approve DVC consent.")
+        self.assertEqual(self.grants(), [])
+        self.assertEqual(len(self.pending()), 1)
+        self.assertFalse(self.events()[-1]["allowed"])
+
+    def test_tap_from_another_chat_is_refused(self):
+        bridge, _, batch = self.staged_batch(repos=("repoA",), counts=(1,))
+        result = self.cards._on_tap(
+            fake_tap(f"all:{batch['id']}", chat_id="999",
+                     message_id=str(batch["message_ids"][0])),
+            bridge=bridge)
+        self.assertTrue(result)
+        self.assertEqual(self.grants(), [])
+        self.assertEqual(len(self.pending()), 1)
+
+    def test_consents_command_rechecks_allowlist_and_home_chat(self):
+        repo = self.root / "repoOne"
+        repo.mkdir()
+        grant = dvc_consent.save_grant(repo, dict(dvc_consent.destination(DIRECT_CFG, repo)))
+        self.cards._BRIDGE = fake_bridge(self.cards, chat_id="123")
+        self.cards._BRIDGE.adapter.allowed = False
+        source = SimpleNamespace(user_id="456", chat_id="123", chat_type="dm",
+                                 thread_id=None, user_name=None)
+        denied = self.cards._cmd_consents(f"revoke {grant['id']}", platform="telegram",
+                                          source=source)
+        self.assertEqual(denied, "You are not allowed to view DVC approvals here.")
+        self.assertEqual(len(self.grants()), 1)
+        self.cards._BRIDGE.adapter.allowed = True
+        source.chat_id = "999"
+        denied = self.cards._cmd_consents(f"revoke {grant['id']}", platform="telegram",
+                                          source=source)
+        self.assertEqual(denied, "You are not allowed to view DVC approvals here.")
+        self.assertEqual(len(self.grants()), 1)
+
+    def test_partly_approved_batch_resends_remaining_after_restart(self):
+        bridge1, _, batch = self.staged_batch(
+            repos=("repoA", "repoB"), counts=(1, 1), boot_id="aaaa1111")
+        result = self.cards._on_tap(
+            fake_tap(f"ar:{batch['id']}:0", message_id=str(batch["message_ids"][0])),
+            bridge=bridge1)
+        self.assertIn("Approved", result)
+        self.assertEqual(len(self.grants()), 1)
+        self.assertEqual(len(self.pending()), 1)
+        self.assertEqual(self.batch()["state"], "partly")
+        bridge2 = fake_bridge(self.cards, boot_id="bbbb2222")
+        asyncio.run(self.cards._watch_once(bridge2, now=int(time.time()) + 6))
+        self.assertEqual(len(bridge2.bot.sent), 1)
+
+    def test_approve_request_saves_grant_before_marking_used(self):
+        repo, request = self.make_request("repoOrder")
+        pending = dvc_consent.pending_dir() / f"{request['id']}.json"
+        used = dvc_consent.used_dir() / f"{request['id']}.json"
+        seen = {}
+        real = dvc_consent.save_grant
+
+        def spy(*args, **kwargs):
+            seen["pending"] = pending.is_file()
+            seen["used"] = used.exists()
+            return real(*args, **kwargs)
+
+        with mock.patch.object(dvc_consent, "save_grant", side_effect=spy):
+            grant = dvc_consent.approve_request(request["id"], actor="7", via="telegram")
+        self.assertTrue(seen["pending"], "pending must exist while save_grant runs")
+        self.assertFalse(seen["used"], "used must not exist before save_grant")
+        self.assertEqual(grant["repo"], dvc_consent.repo_path(repo))
+
+    def test_approve_crash_before_grant_leaves_no_used_request(self):
+        bridge, _, batch = self.staged_batch(repos=("repoA",), counts=(1,))
+        original = dvc_consent.save_grant
+        def boom(*_a, **_k):
+            raise OSError("disk full")
+        dvc_consent.save_grant = boom
+        try:
+            with self.assertRaises(OSError):
+                dvc_consent.approve_group(batch["groups"][0], actor="456", via="telegram")
+        finally:
+            dvc_consent.save_grant = original
+        self.assertEqual(self.used(), [])
+        self.assertEqual(len(self.pending()), 1)
+
+    def test_approve_group_grants_every_requests_allow_patterns(self):
+        now = int(time.time())
+        self.make_request("repoUnion", globs=("*",), created=now - 30)
+        self.make_request("repoUnion", globs=("src/*",), created=now - 10)
+        bridge = fake_bridge(self.cards, boot_id="aaaa1111")
+        asyncio.run(self.cards._watch_once(bridge, now=now + 6))
+        self.assertEqual(len(bridge.bot.sent), 1)
+        text = bridge.bot.sent[0]["text"]
+        self.assertIn("WARNING", text)
+        self.assertIn("src/*", text)
+        batch = self.batch()
+        self.assertEqual(batch["groups"][0]["allow"], ["*", "src/*"])
+        result = self.cards._on_tap(
+            fake_tap(f"all:{batch['id']}", message_id=str(batch["message_ids"][0])),
+            bridge=bridge)
+        self.assertIn("Approved", result)
+        grants = self.grants()
+        self.assertEqual(len(grants), 1)
+        self.assertEqual(grants[0]["allow"], ["*", "src/*"])
+
+    def test_main_card_lists_patterns_warns_broad_and_says_secrets_can_be_missed(self):
+        now = int(time.time())
+        self.make_request("repoWarn", globs=("src/*", "*"), created=now - 30)
+        self.make_request("repoPlain", globs=("docs/*",), created=now - 25)
+        self.make_request("repoNone", globs=(), created=now - 20)
+        bridge = fake_bridge(self.cards, boot_id="aaaa1111")
+        asyncio.run(self.cards._watch_once(bridge, now=now + 6))
+        text = bridge.bot.sent[0]["text"]
+        for said in ("src/*", "docs/*", "*", "repoWarn", "repoPlain", "repoNone"):
+            self.assertIn(said, text)
+        self.assertIn("--allow: *, src/*", text)
+        self.assertIn("--allow: none", text)
+        self.assertIn("WARNING: * matches every file.", text)
+        self.assertNotIn("WARNING: docs/*", text)
+        self.assertNotIn("secrets are never sent", text.lower())
+        self.assertIn("can miss", text.lower())
+
+    def test_card_built_from_real_folder_destination_and_patterns(self):
+        now = int(time.time())
+        repo, request = self.make_request("realRepo", globs=("src/*",), created=now - 20)
+        path = dvc_consent.pending_dir() / f"{request['id']}.json"
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        stored["repo"] = "/definitely/not/the/real/repo"
+        stored["destination"] = {"route": "direct", "base_url": "https://wrong.invalid",
+                                 "model": "WRONG"}
+        stored["terms"] = "STALE STORED TERMS"
+        path.write_text(json.dumps(stored), encoding="utf-8")
+        bridge = fake_bridge(self.cards, boot_id="aaaa1111")
+        asyncio.run(self.cards._watch_once(bridge, now=now + 6))
+        self.assertEqual(len(bridge.bot.sent), 1)
+        text = bridge.bot.sent[0]["text"]
+        real_repo = dvc_consent.repo_path(repo)
+        real_where = dvc_consent.destination(DIRECT_CFG, repo)
+        self.assertIn(real_repo, text)
+        self.assertIn(dvc_consent.describe(real_where), text)
+        self.assertNotIn("wrong.invalid", text)
+        self.assertNotIn("/definitely/not", text)
+        group = self.batch()["groups"][0]
+        self.assertEqual(group["repo"], real_repo)
+        self.assertEqual(group["destination_text"], dvc_consent.describe(real_where))
+        self.assertEqual(group["allow"], ["src/*"])
+        batch = self.batch()
+        reply = self.cards._on_tap(
+            fake_tap(f"each:{batch['id']}", message_id=str(batch["message_ids"][0])),
+            bridge=bridge)
+        self.assertIn("Sent 1 review card", reply)
+        review_text = bridge.bot.sent[-1]["text"]
+        self.assertIn(real_repo, review_text)
+        self.assertIn("src/*", review_text)
+        self.assertNotIn("STALE STORED TERMS", review_text)
+        self.assertNotIn("https://wrong.invalid", review_text)
+
+    def test_tap_refuses_when_patterns_change_after_card(self):
+        now = int(time.time())
+        _repo, request = self.make_request("patRepo", globs=("src/*",), created=now - 20)
+        bridge = fake_bridge(self.cards, boot_id="aaaa1111")
+        asyncio.run(self.cards._watch_once(bridge, now=now + 6))
+        batch = self.batch()
+        path = dvc_consent.pending_dir() / f"{request['id']}.json"
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        stored["allow"] = ["src/*", "*"]
+        path.write_text(json.dumps(stored), encoding="utf-8")
+        result = self.cards._on_tap(
+            fake_tap(f"all:{batch['id']}", message_id=str(batch["message_ids"][0])),
+            bridge=bridge)
+        self.assertIn("patterns changed", result)
+        self.assertEqual(self.grants(), [])
+        used = self.used()
+        self.assertEqual(len(used), 1)
+        self.assertEqual(used[0]["used"]["outcome"], "stale")
+        self.assertEqual(self.pending(), [])
+
+    def test_tap_refuses_when_folder_changes_after_card(self):
+        now = int(time.time())
+        _repo, request = self.make_request("oldRepo", created=now - 20)
+        other = self.root / "newRepo"
+        other.mkdir()
+        bridge = fake_bridge(self.cards, boot_id="aaaa1111")
+        asyncio.run(self.cards._watch_once(bridge, now=now + 6))
+        batch = self.batch()
+        path = dvc_consent.pending_dir() / f"{request['id']}.json"
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        stored["workdir"] = os.path.realpath(other)
+        path.write_text(json.dumps(stored), encoding="utf-8")
+        result = self.cards._on_tap(
+            fake_tap(f"all:{batch['id']}", message_id=str(batch["message_ids"][0])),
+            bridge=bridge)
+        self.assertIn("folder changed", result)
+        self.assertEqual(self.grants(), [])
+        used = self.used()
+        self.assertEqual(len(used), 1)
+        self.assertEqual(used[0]["used"]["outcome"], "stale")
+        self.assertEqual(self.pending(), [])
+
+    def test_one_gateway_sends_and_another_takes_over_once(self):
+        now = int(time.time())
+        self.make_request("soloGate", created=now - 20)
+        seat1 = self.cards.SenderSeat()
+        self.assertTrue(seat1.try_acquire())
+        self.addCleanup(seat1.release)
+        bridge1 = fake_bridge(self.cards, boot_id="aaaa1111")
+        asyncio.run(self.cards._watch_once(bridge1, now=now + 6, seat=seat1))
+        self.assertEqual(len(bridge1.bot.sent), 1)
+        seat2 = self.cards.SenderSeat()
+        self.assertFalse(seat2.try_acquire())
+        bridge2 = fake_bridge(self.cards, boot_id="bbbb2222")
+        asyncio.run(self.cards._watch_once(bridge2, now=now + 6, seat=seat2))
+        self.assertEqual(len(bridge2.bot.sent), 0)
+        seat1.release()
+        self.assertTrue(seat2.try_acquire())
+        try:
+            asyncio.run(self.cards._watch_once(bridge2, now=now + 6, seat=seat2))
+            self.assertEqual(len(bridge2.bot.sent), 1)
+            self.assertEqual(self.batch()["last_boot_id"], "bbbb2222")
+            asyncio.run(self.cards._watch_once(bridge2, now=now + 12, seat=seat2))
+            self.assertEqual(len(bridge2.bot.sent), 1)
+        finally:
+            seat2.release()
+
+    def test_tap_send_and_edit_run_on_gateway_loop_with_real_telegram(self):
+        from telegram import Bot
+        repo = self.root / "loopRepo"
+        repo.mkdir()
+        server = FakeTelegramHTTP()
+        self.addCleanup(server.close)
+
+        class RecordingBot(Bot):
+            def __init__(self, *args, **kwargs):
+                self._loop_ids = []
+                super().__init__(*args, **kwargs)
+
+            async def send_message(self, *args, **kwargs):
+                self._loop_ids.append(id(asyncio.get_running_loop()))
+                return await super().send_message(*args, **kwargs)
+
+            async def edit_message_text(self, *args, **kwargs):
+                self._loop_ids.append(id(asyncio.get_running_loop()))
+                return await super().edit_message_text(*args, **kwargs)
+
+        bot = RecordingBot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi",
+                           base_url=f"http://127.0.0.1:{server.port}/bot")
+
+        async def scenario():
+            loop = asyncio.get_running_loop()
+            ctx = FakeCtx()
+            self.cards.register_consent_cards(ctx)
+            adapter = FakeTelegramAdapter(chat_id="123")
+            bridge = ctx.handlers["telegram"](SimpleNamespace(bot=bot), adapter)
+            self.assertIsNotNone(bridge)
+            self.assertIs(bridge.loop, loop)
+            request = dvc_consent.write_request(
+                repo, dict(DIRECT_CFG), dict(DIRECT_WHERE), [], "claude-code")
+            now = int(time.time()) + 20
+            await self.cards._watch_once(bridge, now=now)
+            batch = self.batch()
+            self.assertEqual(batch["message_ids"][0], "501")
+            self.assertIn("sendMessage", server.calls())
+            before = len(server.requests)
+            reply = await asyncio.to_thread(
+                self.cards._on_tap,
+                fake_tap(f"each:{batch['id']}", message_id="501"), bridge)
+            self.assertIn("Sent 1 review card", reply)
+            self.assertIn("sendMessage", server.calls()[before:])
+            before = len(server.requests)
+            reply = await asyncio.to_thread(
+                self.cards._on_tap,
+                fake_tap(f"all:{batch['id']}", message_id="501"), bridge)
+            self.assertIn("Approved", reply)
+            self.assertIn("editMessageText", server.calls()[before:])
+            self.assertTrue(bot._loop_ids)
+            self.assertTrue(all(loop_id == id(loop) for loop_id in bot._loop_ids),
+                            bot._loop_ids)
+            self.assertTrue(request["id"])
+            await bot.shutdown()
+
+        asyncio.run(scenario())
+
+    def test_plugin_registration_failure_writes_adapter_status(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "dvc_root_plugin_test", ROOT / "__init__.py",
+            submodule_search_locations=[str(ROOT)])
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        cards_spec = importlib.util.spec_from_file_location(
+            spec.name + ".dvc_consent_cards", ROOT / "dvc_consent_cards.py")
+        cards_mod = importlib.util.module_from_spec(cards_spec)
+        sys.modules[cards_spec.name] = cards_mod
+        try:
+            spec.loader.exec_module(module)
+            cards_spec.loader.exec_module(cards_mod)
+            with mock.patch.object(cards_mod, "register_consent_cards",
+                                   side_effect=RuntimeError("no sdk")), \
+                    self.assertLogs("gateway.dvc_consent_cards", level="ERROR") as logged:
+                module._register_consent_cards(SimpleNamespace())
+            self.assertIn("RuntimeError", "\n".join(logged.output))
+            status = json.loads(
+                (dvc_consent.consent_dir() / "adapter-status.json").read_text(
+                    encoding="utf-8"))
+            self.assertFalse(status["available"])
+            self.assertIn("no sdk", status["reason"])
+        finally:
+            for name in (spec.name, cards_spec.name):
+                sys.modules.pop(name, None)
+
+    def test_approve_request_crash_leaves_pending_and_no_used(self):
+        _, request = self.make_request("repoCrash")
+        with mock.patch.object(dvc_consent, "save_grant",
+                               side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                dvc_consent.approve_request(request["id"], actor="7", via="telegram")
+        self.assertEqual(self.used(), [])
+        self.assertEqual(len(self.pending()), 1)
+
+    def test_broad_patterns_and_mixed_empty_allow(self):
+        now = int(time.time())
+        self.make_request("repoGlobstar", globs=("**/*",), created=now - 30)
+        self.make_request("repoStarDot", globs=("*.*",), created=now - 25)
+        self.make_request("repoMixed", globs=("docs/*",), created=now - 20)
+        self.make_request("repoMixed", globs=(), created=now - 15)
+        bridge = fake_bridge(self.cards, boot_id="aaaa1111")
+        asyncio.run(self.cards._watch_once(bridge, now=now + 6))
+        text = bridge.bot.sent[0]["text"]
+        self.assertIn("WARNING: **/*", text)
+        self.assertIn("WARNING: *.*", text)
+        mixed = [g for g in self.batch()["groups"] if g["repo"].endswith("repoMixed")][0]
+        self.assertEqual(mixed["allow"], [])
+        self.assertIn("--allow: none", text)
+
+    def test_one_gateway_sender_lock_across_subprocesses(self):
+        env = dict(os.environ, HERMES_REAL_HOME=str(self.home))
+        holder_code = (
+            f"import sys, time; sys.path.insert(0, {str(ROOT)!r}); "
+            "import dvc_consent_cards as c; s = c.SenderSeat(); "
+            "print('HELD' if s.try_acquire() else 'BUSY', flush=True); "
+            "sys.stdin.read(1); s.release()"
+        )
+        probe_code = (
+            f"import sys; sys.path.insert(0, {str(ROOT)!r}); "
+            "import dvc_consent_cards as c; s = c.SenderSeat(); "
+            "ok = s.try_acquire(); print('HELD' if ok else 'BUSY', flush=True); "
+            "s.release()"
+        )
+        holder = subprocess.Popen(
+            [sys.executable, "-c", holder_code],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, env=env)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "HELD")
+            busy = subprocess.run(
+                [sys.executable, "-c", probe_code],
+                capture_output=True, text=True, env=env, timeout=10)
+            self.assertEqual(busy.stdout.strip(), "BUSY", busy.stderr)
+        finally:
+            holder.communicate(input="x", timeout=10)
+        taken = subprocess.run(
+            [sys.executable, "-c", probe_code],
+            capture_output=True, text=True, env=env, timeout=10)
+        self.assertEqual(taken.stdout.strip(), "HELD", taken.stderr)
+
+    def test_refresh_batch_updates_snapshot_before_first_send(self):
+        now = int(time.time())
+        repo, request = self.make_request("repoRefresh", globs=("src/*",), created=now - 20)
+        bridge = fake_bridge(self.cards, boot_id="aaaa1111")
+        batch = self.cards._new_batch([request], bridge, now)
+        self.assertEqual(batch["groups"][0]["allow"], ["src/*"])
+        path = dvc_consent.pending_dir() / f"{request['id']}.json"
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        stored["allow"] = ["src/*", "*"]
+        path.write_text(json.dumps(stored), encoding="utf-8")
+        asyncio.run(self.cards._watch_once(bridge, now=now + 6))
+        self.assertEqual(len(bridge.bot.sent), 1)
+        self.assertIn("WARNING: * matches every file.", bridge.bot.sent[0]["text"])
+        self.assertEqual(self.batch()["groups"][0]["allow"], ["*", "src/*"])
+
+    def test_old_cards_keep_unknown_platform_closed(self):
+        repo = self.root / "cmdRepo"
+        repo.mkdir()
+        grant = dvc_consent.save_grant(repo, dict(dvc_consent.destination(DIRECT_CFG, repo)))
+        self.cards._BRIDGE = fake_bridge(self.cards, chat_id="123")
+        for platform in ("local", "cli", "tui", "desktop", ""):
+            text = self.cards._cmd_consents("", platform=platform, source=None)
+            self.assertIn(grant["id"], text)
+        for platform in ("newchat", "api_server", "unknown"):
+            with self.subTest(platform=platform):
+                denied = self.cards._cmd_consents("", platform=platform, source=None)
+                self.assertEqual(denied,
+                                 "Open this from a chat so Hermes can check who you are.")
+                stranger = SimpleNamespace(user_id="42", chat_id="999", chat_type="dm")
+                blocked = self.cards._cmd_consents(
+                    "revoke " + grant["id"], platform=platform, source=stranger)
+                self.assertEqual(blocked,
+                                 "You are not allowed to view DVC approvals here.")
+        self.assertEqual(len(self.grants()), 1)
+
+    def test_old_card_button_works_after_gateway_restart(self):
+        bridge1, _, batch = self.staged_batch(
+            repos=("repoA", "repoB", "repoC"), counts=(1, 1, 1), boot_id="aaaa1111")
+        message_id = batch["message_ids"][0]
+        bridge2 = fake_bridge(self.cards, boot_id="bbbb2222")
+        result = self.cards._on_tap(
+            fake_tap(f"all:{batch['id']}", message_id=str(message_id)),
+            bridge=bridge2)
+        self.assertIn("Approved", result)
+        self.assertEqual(len(self.grants()), 3)
+        self.assertEqual(len(self.pending()), 0)
+        self.assertEqual(bridge2.bot.edited[-1]["message_id"], int(message_id))
+
+    def test_restart_resends_pending_once(self):
+        bridge1, _, batch = self.staged_batch(repos=("repoA",), counts=(1,), boot_id="aaaa1111")
+        self.assertEqual(len(bridge1.bot.sent), 1)
+        bridge2 = fake_bridge(self.cards, boot_id="bbbb2222")
+        now = int(time.time()) + 6
+        asyncio.run(self.cards._watch_once(bridge2, now=now))
+        self.assertEqual(len(bridge2.bot.sent), 1)
+        self.assertEqual(len(self.batch()["message_ids"]), 2)
+        self.assertEqual(self.batch()["message_ids"][0], batch["message_ids"][0])
+        self.assertEqual(self.batch()["last_boot_id"], "bbbb2222")
+        resends = [e for e in self.events() if e["kind"] == "card_sent"]
+        self.assertEqual(len(resends), 2)
+        self.assertTrue(resends[-1]["resent"])
+        asyncio.run(self.cards._watch_once(bridge2, now=now + 6))
+        self.assertEqual(len(bridge2.bot.sent), 1)
+
+    def test_adapter_wires_home_chat_and_spawns_one_watcher(self):
+        ctx = FakeCtx()
+        self.cards.register_consent_cards(ctx)
+        self.assertIn(dvc_consent.CARD_PREFIX, ctx.buttons)
+        self.assertIn("consents", ctx.commands)
+        native = SimpleNamespace(bot=FakeTelegramBot())
+        adapter = FakeTelegramAdapter(chat_id="777")
+        factory = ctx.handlers["telegram"]
+        first = factory(native, adapter)
+        self.assertEqual(first.chat_id, "777")
+        status = json.loads(
+            (dvc_consent.consent_dir() / "adapter-status.json")
+            .read_text(encoding="utf-8"))
+        self.assertTrue(status["available"])
+        self.assertEqual(status["chat_id"], "777")
+        second = factory(native, adapter)
+        self.assertEqual(first.boot_id, second.boot_id)
+        self.assertEqual(ctx.tasks, ["dvc-consent:cards"])
+
+    def test_adapter_fails_loudly_when_host_internals_missing(self):
+        status_path = dvc_consent.consent_dir() / "adapter-status.json"
+
+        class MissingButton(FakeCtx):
+            register_sdk_button = None
+
+        for label, ctx in (("register_sdk_button", MissingButton()),
+                           ("register_platform_handler",
+                            SimpleNamespace(register_sdk_button=lambda *a: None,
+                                            register_command=lambda *a, **k: None))):
+            with self.subTest(missing=label), self.assertLogs(
+                    "gateway.dvc_consent_cards", level="ERROR") as logged:
+                self.cards.register_consent_cards(ctx)
+            self.assertIn(label, "\n".join(logged.output))
+            status = json.loads(status_path.read_text(encoding="utf-8"))
+            self.assertFalse(status["available"])
+            self.assertIn(label, status["reason"])
+
+        ctx = FakeCtx()
+        self.cards.register_consent_cards(ctx)
+        self.assertIn("telegram", ctx.handlers)
+        native = SimpleNamespace(bot=None)
+        adapter = FakeTelegramAdapter()
+        with self.assertLogs("gateway.dvc_consent_cards", level="ERROR") as logged:
+            ctx.handlers["telegram"](native, adapter)
+        self.assertIn("bot", "\n".join(logged.output))
+        status = json.loads(status_path.read_text(encoding="utf-8"))
+        self.assertFalse(status["available"])
+        self.assertIn("bot", status["reason"].lower())
+
+        with mock.patch.dict(os.environ, {"TELEGRAM_HOME_CHANNEL": ""}):
+            native = SimpleNamespace(bot=object())
+            adapter = FakeTelegramAdapter()
+            adapter.config.home_channel = None
+            with self.assertLogs("gateway.dvc_consent_cards", level="ERROR") as logged:
+                ctx.handlers["telegram"](native, adapter)
+        text = "\n".join(logged.output) + status_path.read_text(encoding="utf-8")
+        self.assertIn("chat", text.lower())
+
+        repo = self.root / "repoA"
+        repo.mkdir()
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            code = dvc_consent.main(
+                ["request", "--workdir", str(repo), "--base-url",
+                 "https://api.example/v1", "--model", "abc"])
+        self.assertEqual(code, 4, out.getvalue())
+        self.assertIn("phone approval is not available", out.getvalue())
+        self.assertIn("dvc_consent.py\" grant --workdir", out.getvalue())
+
+    def test_consents_command_lists_and_revokes(self):
+        repo1 = self.root / "repoOne"
+        repo2 = self.root / "repoTwo"
+        repo1.mkdir()
+        repo2.mkdir()
+        grant1 = dvc_consent.save_grant(repo1, dict(dvc_consent.destination(DIRECT_CFG, repo1)))
+        grant2 = dvc_consent.save_grant(repo2, dict(dvc_consent.destination(DIRECT_CFG, repo2)))
+        local = SimpleNamespace(user_id="42")
+        self.cards._BRIDGE = fake_bridge(self.cards, chat_id="123")
+        chat_source = SimpleNamespace(user_id="456", chat_id="123", chat_type="dm",
+                                      thread_id=None, user_name=None)
+        text = self.cards._cmd_consents("", platform="local", source=local)
+        for grant in (grant1, grant2):
+            self.assertIn(grant["repo"], text)
+            self.assertIn(grant["id"], text)
+        self.assertIn("https://api.example/v1", text)
+        self.assertIn("/consents revoke", text)
+
+        denied = self.cards._cmd_consents("", platform="telegram", source=None)
+        self.assertEqual(denied, "Open this from a chat so Hermes can check who you are.")
+        empty = self.cards._cmd_consents("", platform="telegram",
+                                         source=SimpleNamespace(user_id=""))
+        self.assertEqual(empty, denied)
+
+        result = self.cards._cmd_consents(f"revoke {grant1['id']}", platform="telegram",
+                                          source=chat_source)
+        self.assertIn("Revoked", result)
+        self.assertIn(grant1["repo"], result)
+        self.assertEqual(len(self.grants()), 1)
+        again = self.cards._cmd_consents(f"revoke {grant1['id']}", platform="telegram",
+                                         source=chat_source)
+        self.assertIn("No approval", again)
+
+        dvc_consent._atomic_json(dvc_consent.consent_dir() / "aaaaaa111111.json",
+            dict(grant2, id="aaaaaa111111"))
+        dvc_consent._atomic_json(dvc_consent.consent_dir() / "aaaaaa222222.json",
+            dict(grant2, id="aaaaaa222222"))
+        ambiguous = self.cards._cmd_consents("revoke aaaaaa", platform="local",
+                                             source=local)
+        self.assertIn("ambiguous", ambiguous.lower())
+        self.assertTrue((dvc_consent.consent_dir() / "aaaaaa111111.json").exists())
+        self.assertTrue((dvc_consent.consent_dir() / "aaaaaa222222.json").exists())
+
+    def test_card_events_log_records_send_tap_approve_and_revoke(self):
+        consent = dvc_consent.consent_dir()
+        consent.mkdir(parents=True, exist_ok=True)
+        (consent / "log").write_text("sentinel\n", encoding="utf-8")
+        bridge, _, batch = self.staged_batch(repos=("repoA",), counts=(1,))
+        self.cards._on_tap(
+            fake_tap(f"all:{batch['id']}", message_id=str(batch["message_ids"][0])),
+            bridge=bridge)
+        grant = self.grants()[0]
+        self.cards._on_tap(
+            fake_tap(f"revoke:{grant['id']}", message_id=str(batch["message_ids"][0])),
+            bridge=bridge)
+        kinds = {event["kind"] for event in self.events()}
+        self.assertTrue({"card_sent", "tap", "approved", "revoked"} <= kinds, kinds)
+        self.assertEqual((consent / "log").read_text(encoding="utf-8"), "sentinel\n")
+
+
+class CrashAndAbuse(ConsentCase):
+    def test_no_tty_agent_subprocess_cannot_create_grant_by_any_path(self):
+        script = ROOT / "scripts"
+        markers = {"CLAUDECODE": "1", "ANTIGRAVITY_AGENT": "1",
+                   "CODEX_THREAD_ID": "abc", "HERMES_AGENT": "1",
+                   "_HERMES_GATEWAY": "1", "AI_AGENT": "claude"}
+        for env_key, env_value in markers.items():
+            with self.subTest(marker=env_key):
+                fresh = self.root / f"home-{env_key}"
+                fresh.mkdir()
+                repo = self.root / f"repo-{env_key}"
+                repo.mkdir()
+                env = dict(os.environ, HERMES_REAL_HOME=str(fresh))
+                env[env_key] = env_value
+                for old in set(markers) - {env_key}:
+                    env.pop(old, None)
+                env.pop("HERMES_AGENT", None) if env_key != "HERMES_AGENT" else None
+                env.pop("CODEX_THREAD_ID", None) if env_key != "CODEX_THREAD_ID" else None
+                env.pop("_HERMES_GATEWAY", None) if env_key != "_HERMES_GATEWAY" else None
+                env.pop("AI_AGENT", None) if env_key != "AI_AGENT" else None
+                env.pop("CLAUDECODE", None) if env_key != "CLAUDECODE" else None
+                env.pop("ANTIGRAVITY_AGENT", None) if env_key != "ANTIGRAVITY_AGENT" else None
+                base = ["--workdir", str(repo), "--base-url",
+                        "https://api.example/v1", "--model", "m1"]
+                grant = subprocess.run(
+                    [sys.executable, str(script / "dvc_consent.py"), "grant", *base],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
+                self.assertEqual(grant.returncode, 2, grant.stdout + grant.stderr)
+                self.assertIn("approval is for a person", grant.stderr)
+                request = subprocess.run(
+                    [sys.executable, str(script / "dvc_consent.py"), "request", *base],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
+                self.assertEqual(request.returncode, 4, request.stdout + request.stderr)
+                self.assertIn("NEEDS CONSENT", request.stdout)
+                listed = subprocess.run(
+                    [sys.executable, str(script / "dvc_consent.py"), "list"],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
+                self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
+                revoked = subprocess.run(
+                    [sys.executable, str(script / "dvc_consent.py"), "revoke",
+                     "--workdir", str(repo)],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
+                self.assertNotEqual(revoked.returncode, 0)
+                desktop = subprocess.run(
+                    [sys.executable, str(script / "dvc_consent_desktop.py")],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
+                self.assertEqual(desktop.returncode, 2, desktop.stdout + desktop.stderr)
+                self.assertIn("approval is for a person", desktop.stderr)
+                consent = fresh / ".dvc" / "consent"
+                self.assertEqual(list(consent.glob("*.json")), [])
+
+                with mock_home(fresh):
+                    import dvc_consent_cards as cards
+                    bridge = fake_bridge(cards, adapter=FakeTelegramAdapter(allowed=False))
+                    msg = cards._on_tap(fake_tap("all:0123456789ab"), bridge=bridge)
+                self.assertIn("not allowed", msg.lower())
+                self.assertEqual(list(consent.glob("*.json")), [])
+
+    def test_half_written_grant_never_valid(self):
+        work = self.root / "repo"
+        work.mkdir()
+        where = dvc_consent.destination(DIRECT_CFG, work)
+        cfg = dict(DIRECT_CFG)
+        dvc_consent.save_grant(work, where)
+        path = dvc_consent._grant_file(work, where)
+        good = path.read_text(encoding="utf-8").encode("utf-8")
+
+        @given(data=st.data())
+        @settings(max_examples=30, deadline=None)
+        def report_as_hypothesis_property(data):
+            mode = data.draw(st.sampled_from(["truncated", "corrupted"]))
+            if mode == "truncated":
+                cut = data.draw(st.integers(min_value=0,
+                                            max_value=max(0, len(good.rstrip()) - 1)))
+                bad = good.rstrip()[:cut]
+            else:
+                cut = data.draw(st.integers(min_value=0, max_value=len(good) - 1))
+                bad = bytearray(good)
+                bad[cut] = 0
+                bad = bytes(bad)
+            path.write_bytes(bad)
+            self.assertIsNone(dvc_consent.load_grant(work))
+            with self.assertRaises(dvc_consent.NeedsConsent):
+                dvc_consent.check(cfg, work)
+            dvc_consent.save_grant(work, where)
+            self.assertIsNotNone(dvc_consent.load_grant(work))
+            dvc_consent.check(cfg, work)
+
+        report_as_hypothesis_property()
+        path.write_text(json.dumps(self._grant_record(work, where)) + "\n",
+                        encoding="utf-8")
+        path.with_name(path.name + ".tmp").write_text("{not json", encoding="utf-8")
+        path.unlink()
+        self.assertIsNone(dvc_consent.load_grant(work))
+
+    def _grant_record(self, work, where):
+        return {"id": "abcdefabcdef", "repo": dvc_consent.repo_path(work),
+                "owner": dvc_consent._owner(where), "destination": where,
+                "fingerprint": dvc_consent.fingerprint(where),
+                "allow_fallback": False, "allow": [], "created": int(time.time()),
+                "until": None}
+
+    def test_hypothesis_request_id_and_fingerprint(self):
+        for bad in ("../x", "/etc/passwd", "", "A" * 16, "0" * 15,
+                    "\u00e9" * 16, "0123456789abcdEF"):
+            self.assertFalse(dvc_consent.request_id_valid(bad))
+
+        @given(st.text(max_size=40))
+        @settings(max_examples=40, deadline=None)
+        def request_ids(text):
+            valid = bool(re.fullmatch(r"[0-9a-f]{16}", text))
+            self.assertEqual(dvc_consent.request_id_valid(text), valid)
+            if not valid:
+                before = sorted(dvc_consent.consent_dir().glob("**/*"))
+                with self.assertRaises(dvc_consent.RequestRefused):
+                    dvc_consent.approve_request(text, actor="7", via="telegram")
+                self.assertEqual(
+                    sorted(dvc_consent.consent_dir().glob("**/*")), before)
+
+        request_ids()
+        ids = [dvc_consent.new_request_id() for _ in range(50)]
+        self.assertEqual(len(set(ids)), 50)
+        self.assertTrue(all(dvc_consent.request_id_valid(i) for i in ids))
+
+    def test_hypothesis_fingerprint_stability(self):
+        @given(data=st.data())
+        @settings(max_examples=30, deadline=None)
+        def fingerprints(data):
+            base = {"route": "direct"}
+            keys = ["base_url", "model", "extra"]
+            for key in keys:
+                base[key] = data.draw(st.text(max_size=20))
+            reversed_order = dict(reversed(list(base.items())))
+            rotated = {key: base[key] for key in ["extra", "route", "model", "base_url"]}
+            self.assertEqual(dvc_consent.fingerprint(base),
+                             dvc_consent.fingerprint(reversed_order))
+            self.assertEqual(dvc_consent.fingerprint(base),
+                             dvc_consent.fingerprint(rotated))
+            digest = dvc_consent.fingerprint(base)
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            key = data.draw(st.sampled_from(keys))
+            changed = dict(base)
+            changed[key] = base[key] + "x"
+            self.assertNotEqual(dvc_consent.fingerprint(changed), digest)
+
+        fingerprints()
+        upper = {"route": "hermes", "profile": "C:/Users/Test/Profile",
+                 "reviewer": "unset", "fallback_chain": []}
+        lower = dict(upper, profile="c:/users/test/profile")
+        if os.name == "nt":
+            self.assertEqual(dvc_consent.fingerprint(upper),
+                             dvc_consent.fingerprint(lower))
+        work = self.root / "checkrepo"
+        work.mkdir()
+        where = dvc_consent.destination(DIRECT_CFG, work)
+        grant = dvc_consent.save_grant(work, where)
+        dvc_consent.check(dict(DIRECT_CFG), work)
+        changed = dict(DIRECT_CFG, model="other")
+        cfg_changed = dict(changed)
+        cfg_changed["destination"] = dvc_consent.destination(cfg_changed, work)
+        with self.assertRaises(dvc_consent.NeedsConsent):
+            dvc_consent.check(changed, work)
+        self.assertIsNotNone(grant)
+
+
+def mock_home(path):
+    from unittest import mock
+    return mock.patch.dict(os.environ, {"HERMES_REAL_HOME": str(path)})
+
+
+class DesktopPrompt(ConsentCase):
+    def desktop(self):
+        import dvc_consent_desktop as desktop
+        return desktop
+
+    def test_guard_refuses_agent_and_no_terminal(self):
+        from unittest import mock
+        desktop = self.desktop()
+        out = io.StringIO()
+        with mock.patch.object(desktop.dvc_env, "agent_program",
+                               return_value="claude-code"), \
+                redirect_stdout(out), redirect_stderr(out):
+            code = desktop.main([])
+        self.assertEqual(code, 2)
+        self.assertIn("approval is for a person", out.getvalue())
+        out = io.StringIO()
+        with mock.patch.object(desktop.dvc_env, "agent_program", return_value=None), \
+                mock.patch.object(desktop.dvc_consent, "_at_a_terminal",
+                                  return_value=False), \
+                redirect_stdout(out), redirect_stderr(out):
+            code = desktop.main([])
+        self.assertEqual(code, 2)
+        self.assertIn("approval is for a person", out.getvalue())
+
+    def test_nonce_host_origin_get_post_and_decisions(self):
+        repo1, req1 = self.make_request("repoA")
+        repo2, req2 = self.make_request("repoB")
+        desktop = self.desktop()
+        server, url = desktop.create_server()
+        port = server.server_address[1]
+        nonce = url.split("/")[3]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def call(method, path, headers=None, body=b""):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                conn.request(method, path, body=body, headers=headers or {})
+                response = conn.getresponse()
+                data = response.read().decode("utf-8", "replace")
+                return response.status, dict(response.getheaders()), data
+            finally:
+                conn.close()
+
+        self.assertEqual(call("GET", "/")[0], 404)
+        self.assertEqual(call("GET", f"/{nonce}x/")[0], 404)
+        self.assertEqual(call("GET", f"/{nonce}/", {"Host": "evil.example"})[0], 403)
+        self.assertEqual(call("GET", f"/{nonce}/",
+                              {"Origin": "http://evil.example"})[0], 403)
+        self.assertEqual(call("POST", f"/{nonce}/approve/{req1['id']}",
+                              {"Origin": "http://evil.example"})[0], 403)
+        self.assertEqual(self.grants(), [])
+        self.assertEqual(call("GET", f"/{nonce}/approve/{req1['id']}")[0], 405)
+
+        status, headers, page = call("GET", f"/{nonce}/")
+        self.assertEqual(status, 200, page)
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        self.assertEqual(headers.get("X-Frame-Options"), "DENY")
+        import html
+        unescaped = html.unescape(page)
+        self.assertIn(req1["terms"], unescaped)
+        self.assertIn(req2["terms"], unescaped)
+        self.assertIn("Approve all", unescaped)
+        self.assertIn(f"/{nonce}/approve/{req1['id']}", page)
+
+        status, _, body = call("POST", f"/{nonce}/approve/{req1['id']}")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(len(self.grants()), 1)
+        used1 = json.loads((dvc_consent.used_dir() / f"{req1['id']}.json")
+                           .read_text(encoding="utf-8"))
+        self.assertEqual(used1["used"]["outcome"], "approved")
+        self.assertEqual(used1["used"]["via"], "desktop")
+        self.assertEqual(used1["used"]["by"], "local")
+
+        replay_status, _, replay_body = call("POST", f"/{nonce}/approve/{req1['id']}")
+        self.assertEqual(replay_status, 409, replay_body)
+        self.assertEqual(len(self.grants()), 1)
+
+        status, _, body = call("POST", f"/{nonce}/deny/{req2['id']}")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(len(self.grants()), 1)
+        used2 = json.loads((dvc_consent.used_dir() / f"{req2['id']}.json")
+                           .read_text(encoding="utf-8"))
+        self.assertEqual(used2["used"]["outcome"], "denied")
+
+    def test_desktop_approve_all_and_main_shutdown(self):
+        repo1, req1 = self.make_request("repoA")
+        repo2, req2 = self.make_request("repoB")
+        desktop = self.desktop()
+        server, url = desktop.create_server()
+        port = server.server_address[1]
+        nonce = url.split("/")[3]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("POST", f"/{nonce}/approve-all", body=b"")
+            response = conn.getresponse()
+            body = response.read().decode("utf-8", "replace")
+            self.assertEqual(response.status, 200, body)
+        finally:
+            conn.close()
+        self.assertEqual(len(self.grants()), 2)
+        self.assertEqual(len(self.pending()), 0)
+
+        from unittest import mock
+        out = io.StringIO()
+        opened = []
+        with mock.patch.object(desktop.dvc_consent, "_at_a_terminal", return_value=True), \
+                mock.patch.object(desktop.dvc_env, "agent_program", return_value=None), \
+                mock.patch.object(desktop.webbrowser, "open",
+                                  side_effect=lambda link: opened.append(link) and True) as \
+                open_mock, redirect_stdout(out), redirect_stderr(out):
+            code = desktop.main(["--timeout", "5"])
+        self.assertEqual(code, 0)
+        self.assertTrue(opened)
+        self.assertIn("127.0.0.1:", out.getvalue())
+        self.assertIn(opened[0].split("/")[3], out.getvalue())
 
 
 if __name__ == "__main__":

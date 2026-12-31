@@ -1,0 +1,874 @@
+"""One isolated Hermes adapter for DVC consent cards on Telegram.
+
+This is the only DVC file that touches Hermes host internals: the gateway's
+Telegram bot, ptb's inline keyboards, and the plugin host's platform-handler,
+button-prefix, command and task registrations. Everything else in DVC uses
+the plain consent store. If those internals are missing, this adapter logs an
+ERROR, writes ~/.dvc/consent/adapter-status.json and does nothing else; the
+terminal `dvc_consent.py grant` command still works.
+"""
+
+import asyncio
+import inspect
+import json
+import logging
+import os
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent / "scripts")
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+import dvc_consent  # noqa: E402
+import dvc_lock  # noqa: E402
+
+logger = logging.getLogger("gateway.dvc_consent_cards")
+
+BATCH_FORMAT = "dvc-consent-batch-v1"
+BATCH_QUIET_SECONDS = 5
+BATCH_MAX_WAIT_SECONDS = 10
+MAX_REPO_LINES = 12
+MAX_CARD_TEXT = 4096
+LOCAL_PLATFORMS = {"", "local", "cli", "tui", "desktop"}
+
+_BOOT_ID = os.urandom(4).hex()
+_BRIDGE = None
+_WATCH_TASK = None
+_CTX = None
+
+
+@dataclass
+class Bridge:
+    bot: object
+    adapter: object
+    chat_id: str
+    thread_id: object
+    ctx: object
+    boot_id: str
+    loop: object = None
+
+
+class SenderSeat:
+    """One account-wide OS lock so only one gateway sends cards across installs."""
+
+    def __init__(self, path=None):
+        self._path = Path(path) if path is not None else (
+            dvc_consent.consent_dir() / "card-sender.lock")
+        self._lock = dvc_lock.FileLock(self._path, blocking=False)
+        self._held = False
+
+    def is_held(self):
+        return self._held
+
+    def try_acquire(self):
+        if self._held:
+            return True
+        try:
+            self._lock.acquire()
+        except dvc_lock.AlreadyLocked:
+            return False
+        self._held = True
+        return True
+
+    def release(self):
+        if not self._held:
+            return
+        self._held = False
+        self._lock.release()
+
+
+def _write_status(available, reason, bridge=None):
+    status = {"available": bool(available), "reason": str(reason),
+              "boot_id": "", "chat_id": "", "updated": int(time.time())}
+    if bridge is not None:
+        status["boot_id"] = bridge.boot_id
+        status["chat_id"] = str(bridge.chat_id)
+    dvc_consent._atomic_json(
+        dvc_consent.consent_dir() / "adapter-status.json", status)
+    return status
+
+
+def register_consent_cards(ctx):
+    """Register the Telegram card handler, /consents, and platform wiring."""
+    global _CTX
+    for name in ("register_platform_handler", "register_sdk_button", "register_command"):
+        if not callable(getattr(ctx, name, None)):
+            reason = f"Hermes lacks {name}"
+            logger.error("DVC consent cards unavailable: %s; terminal grant still works",
+                         reason)
+            _write_status(False, reason)
+            return False
+    _CTX = ctx
+    ctx.register_sdk_button(dvc_consent.CARD_PREFIX, _on_tap)
+    ctx.register_command("consents", _cmd_consents,
+                         description="List or revoke DVC approvals",
+                         args_hint="[revoke ID]")
+    ctx.register_platform_handler("telegram", _wire)
+    return True
+
+
+def _wire(native, adapter, ctx=None):
+    """Called by the Telegram adapter at every connect/rebuild."""
+    global _BRIDGE, _WATCH_TASK
+    ctx = ctx or _CTX
+    if ctx is None:
+        reason = "no plugin context"
+        logger.error("DVC consent cards unavailable: %s; terminal grant still works",
+                     reason)
+        _write_status(False, reason)
+        return None
+    bot = getattr(native, "bot", None)
+    home = getattr(getattr(adapter, "config", None), "home_channel", None)
+    chat_id = str(getattr(home, "chat_id", "") or "") if home is not None else ""
+    if not chat_id:
+        chat_id = os.environ.get("TELEGRAM_HOME_CHANNEL", "").strip()
+    raw_thread = getattr(home, "thread_id", None) if home is not None else None
+    thread_id = str(raw_thread) if raw_thread not in (None, "") else None
+    reason = ""
+    if bot is None:
+        reason = "native bot missing"
+    elif not chat_id:
+        reason = "home channel chat id missing"
+    elif not callable(getattr(adapter, "_is_callback_user_authorized", None)):
+        reason = "adapter lacks _is_callback_user_authorized"
+    else:
+        try:
+            from telegram import InlineKeyboardButton, InlineKeyboardMarkup  # noqa: F401
+        except Exception as exc:
+            reason = f"telegram SDK import failed: {type(exc).__name__}"
+    if reason:
+        logger.error("DVC consent cards unavailable: %s; terminal grant still works",
+                     reason)
+        _write_status(False, reason)
+        return None
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    bridge = Bridge(bot=bot, adapter=adapter, chat_id=chat_id, thread_id=thread_id,
+                    ctx=ctx, boot_id=_BOOT_ID, loop=loop)
+    _BRIDGE = bridge
+    _write_status(True, "", bridge)
+    logger.info("dvc_consent_card adapter attached chat=%s boot=%s",
+                chat_id, _BOOT_ID)
+    if _WATCH_TASK is not None and callable(getattr(_WATCH_TASK, "done", None)) \
+            and _WATCH_TASK.done():
+        _WATCH_TASK = None
+    if _WATCH_TASK is None:
+        spawn = getattr(ctx, "spawn_task", None)
+        if not callable(spawn):
+            reason = "ctx lacks spawn_task"
+            logger.error("DVC consent cards unavailable: %s; terminal grant still works",
+                         reason)
+            _write_status(False, reason, bridge)
+            return None
+        try:
+            _WATCH_TASK = spawn(_watch(ctx, bridge), name="dvc-consent:cards")
+        except Exception as exc:
+            _WATCH_TASK = None
+            reason = f"spawn_task failed: {type(exc).__name__}"
+            logger.error("DVC consent cards unavailable: %s; terminal grant still works",
+                         reason)
+            _write_status(False, reason, bridge)
+            return None
+    return bridge
+
+
+async def _watch(ctx, bridge):
+    seat = SenderSeat()
+    try:
+        while True:
+            try:
+                if seat.try_acquire():
+                    await _watch_once(_BRIDGE or bridge, seat=seat)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("dvc_consent_card watch error: %s", type(exc).__name__)
+            await asyncio.sleep(1)
+    finally:
+        seat.release()
+
+
+# ---------- batch files ----------
+
+def _batch_path(batch_id):
+    return dvc_consent.batches_dir() / f"{batch_id}.json"
+
+
+def _read_batch(path):
+    try:
+        batch = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(batch, dict) or batch.get("format") != BATCH_FORMAT:
+        return None
+    if not isinstance(batch.get("id"), str) \
+            or not dvc_consent.BATCH_ID_RE.fullmatch(batch["id"]):
+        return None
+    if not isinstance(batch.get("groups"), list):
+        return None
+    if not isinstance(batch.get("message_ids", []), list):
+        return None
+    if not isinstance(batch.get("review_message_ids", {}), dict):
+        return None
+    return batch
+
+
+def _all_batches():
+    folder = dvc_consent.batches_dir()
+    if not folder.is_dir():
+        return []
+    found = []
+    for path in sorted(folder.glob("*.json")):
+        batch = _read_batch(path)
+        if batch is not None:
+            found.append(batch)
+    return found
+
+
+def _save_batch(batch):
+    dvc_consent._atomic_json(_batch_path(batch["id"]), batch)
+    return batch
+
+
+def _get_batch(batch_id):
+    path = _batch_path(batch_id)
+    return _read_batch(path) if path.is_file() else None
+
+
+def _is_broad_pattern(pattern):
+    """True when a glob pattern matches effectively every file."""
+    text = str(pattern).replace("\\", "/").strip()
+    segments = [seg for seg in text.split("/") if seg and seg != "."]
+    if not segments:
+        return True
+    return all(set(seg) <= {"*"} for seg in segments) or segments[-1] == "*.*"
+
+
+def _real_request(request):
+    """Recompute real folder, destination and patterns for one pending request.
+
+    Discards the request as stale when the real destination cannot be read or
+    no longer matches the stored fingerprint.
+    """
+    where = dvc_consent._where_or_none(request["cfg"], request["workdir"])
+    if where is None or dvc_consent.fingerprint(where) != request["fingerprint"]:
+        dvc_consent.discard_stale(
+            request["id"], actor="gateway", via="telegram",
+            reason="the destination changed")
+        return None
+    repo = dvc_consent.repo_path(request["workdir"])
+    allow = dvc_consent.normalize_allow(request.get("allow", []))
+    return {
+        "request": request,
+        "repo": repo,
+        "where": where,
+        "fingerprint": dvc_consent.fingerprint(where),
+        "owner": dvc_consent._owner(where),
+        "allow": allow,
+    }
+
+
+def _groups_from_requests(requests):
+    """Build card group snapshots strictly from real folder, destination and patterns."""
+    grouped = {}
+    for request in requests:
+        real = _real_request(request)
+        if real is None:
+            continue
+        key = (os.path.normcase(real["repo"]), real["fingerprint"])
+        grouped.setdefault(key, []).append(real)
+    groups = []
+    for (_repo_key, fp), members in sorted(grouped.items(),
+                                           key=lambda item: item[1][0]["repo"]):
+        newest = max(members, key=lambda item: (
+            item["request"].get("created", 0), item["request"]["id"]))
+        combined = dvc_consent.combine_allow([item["allow"] for item in members])
+        real_repo = newest["repo"]
+        real_where = newest["where"]
+        real_terms = dvc_consent.terms(
+            real_repo, newest["request"]["cfg"], real_where,
+            newest["request"]["workdir"], combined, None)
+        groups.append({
+            "repo": real_repo,
+            "fingerprint": fp,
+            "owner": newest["owner"],
+            "destination_text": dvc_consent.describe(real_where),
+            "allow": combined,
+            "request_ids": sorted(item["request"]["id"] for item in members),
+            "terms": real_terms,
+        })
+    return groups
+
+
+def _new_batch(requests, bridge, now):
+    groups = _groups_from_requests(requests)
+    if not groups:
+        return None
+    batch = {
+        "format": BATCH_FORMAT,
+        "id": os.urandom(6).hex(),
+        "created": int(now),
+        "groups": groups,
+        "state": "pending",
+        "chat_id": str(bridge.chat_id),
+        "thread_id": bridge.thread_id,
+        "message_ids": [],
+        "review_message_ids": {},
+        "last_boot_id": "",
+        "sent_at": None,
+    }
+    return _save_batch(batch)
+
+
+def _refresh_batch(batch):
+    """Rebuild an unsent batch's snapshots from real pending request files."""
+    if batch.get("message_ids"):
+        return batch
+    requests = []
+    for group in batch.get("groups", []):
+        for request_id in group.get("request_ids", []):
+            if not dvc_consent.request_id_valid(request_id):
+                continue
+            if (dvc_consent.used_dir() / f"{request_id}.json").is_file():
+                continue
+            pending_path = dvc_consent.pending_dir() / f"{request_id}.json"
+            if not pending_path.is_file():
+                continue
+            request = dvc_consent._read_request(pending_path)
+            if request is not None:
+                requests.append(request)
+    batch["groups"] = _groups_from_requests(requests)
+    return _save_batch(batch)
+
+
+def _batch_text(batch):
+    groups = batch.get("groups", [])
+    count = len(groups)
+    lines = [f"{count} repo{'s' if count != 1 else ''} waiting"]
+    for group in groups[:MAX_REPO_LINES]:
+        repo = str(group.get("repo", ""))
+        destination = group.get("destination_text") or ""
+        allow = dvc_consent.normalize_allow(group.get("allow", []))
+        allow_text = ", ".join(allow) if allow else "none"
+        lines.append(f"- {repo} -> {destination}\n  --allow: {allow_text}")
+        for pattern in allow:
+            if _is_broad_pattern(pattern):
+                lines.append(f"  WARNING: {pattern} matches every file.")
+    if count > MAX_REPO_LINES:
+        lines.append(f"+ {count - MAX_REPO_LINES} more (Review each)")
+    lines.append(
+        "Only files the build creates or changes are sent; the secret check "
+        "tries to catch secret-like files but can miss things; up to 50 files "
+        "of 100 KB each; to the destination shown. Tap Review each for the "
+        "full terms.")
+    text = "\n".join(lines)
+    return text if len(text) <= MAX_CARD_TEXT else text[:MAX_CARD_TEXT - 3] + "..."
+
+
+def _batch_keyboard(batch_id):
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    prefix = dvc_consent.CARD_PREFIX
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("Approve all",
+                              callback_data=f"{prefix}:all:{batch_id}"),
+         InlineKeyboardButton("Review each",
+                              callback_data=f"{prefix}:each:{batch_id}")],
+        [InlineKeyboardButton("Deny", callback_data=f"{prefix}:deny:{batch_id}")],
+    ])
+
+
+def _review_keyboard(batch_id, index):
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    prefix = dvc_consent.CARD_PREFIX
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("Approve",
+                             callback_data=f"{prefix}:ar:{batch_id}:{index}"),
+        InlineKeyboardButton("Deny",
+                             callback_data=f"{prefix}:dr:{batch_id}:{index}"),
+    ]])
+
+
+def _revoke_keyboard(grants):
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    prefix = dvc_consent.CARD_PREFIX
+    rows = []
+    for grant in grants:
+        repo = str(grant.get("repo", ""))
+        name = Path(repo.rstrip("\\/")).name or repo
+        rows.append([InlineKeyboardButton(
+            f"Revoke {name}", callback_data=f"{prefix}:revoke:{grant['id']}")])
+    return InlineKeyboardMarkup(rows) if rows else None
+
+
+async def _send_message(bridge, text, keyboard):
+    kwargs = {"chat_id": bridge.chat_id, "text": text, "reply_markup": keyboard}
+    if bridge.thread_id not in (None, ""):
+        try:
+            kwargs["message_thread_id"] = int(bridge.thread_id)
+        except (TypeError, ValueError):
+            kwargs["message_thread_id"] = bridge.thread_id
+    result = bridge.bot.send_message(**kwargs)
+    if inspect.isawaitable(result):
+        result = await result
+    if result is None:
+        raise RuntimeError("send_message returned nothing")
+    return result
+
+
+async def _edit_message(bridge, message_id, text, keyboard):
+    kwargs = {"chat_id": bridge.chat_id, "text": text, "reply_markup": keyboard}
+    try:
+        kwargs["message_id"] = int(message_id)
+    except (TypeError, ValueError):
+        kwargs["message_id"] = message_id
+    result = bridge.bot.edit_message_text(**kwargs)
+    if inspect.isawaitable(result):
+        result = await result
+    return result
+
+
+def _message_id_of(message):
+    return str(getattr(message, "message_id", message))
+
+
+async def _try_send_batch(bridge, batch, resent, now):
+    text = _batch_text(batch)
+    keyboard = _batch_keyboard(batch["id"])
+    try:
+        message = await _send_message(bridge, text, keyboard)
+    except Exception as exc:
+        logger.warning("dvc_consent_card send failed batch=%s: %s",
+                       batch["id"], type(exc).__name__)
+        dvc_consent.record_event("card_send_failed", batch=batch["id"],
+                                 error=type(exc).__name__, boot_id=bridge.boot_id)
+        return False
+    message_id = _message_id_of(message)
+    batch.setdefault("message_ids", []).append(message_id)
+    batch["sent_at"] = int(now)
+    batch["last_boot_id"] = bridge.boot_id
+    _save_batch(batch)
+    request_count = sum(len(group.get("request_ids", []))
+                       for group in batch.get("groups", []))
+    dvc_consent.record_event(
+        "card_sent", batch=batch["id"], repos=len(batch.get("groups", [])),
+        requests=request_count, message_id=message_id,
+        boot_id=bridge.boot_id, resent=bool(resent))
+    logger.info("dvc_consent_card sent batch=%s repos=%s requests=%s message=%s resent=%s",
+                batch["id"], len(batch.get("groups", [])), request_count,
+                message_id, bool(resent))
+    return True
+
+
+def _batch_has_pending(batch):
+    for group in batch.get("groups", []):
+        for request_id in group.get("request_ids", []):
+            if isinstance(request_id, str) and not (dvc_consent.used_dir() / f"{request_id}.json").is_file() and (dvc_consent.pending_dir() / f"{request_id}.json").is_file():
+                return True
+    return False
+
+
+async def _watch_once(bridge, now=None, seat=None):
+    """One watcher tick: hold the single sender seat, batch, then send or re-send."""
+    owns_seat = False
+    if seat is None:
+        seat = SenderSeat()
+        if not seat.try_acquire():
+            return False
+        owns_seat = True
+    elif not seat.is_held() and not seat.try_acquire():
+        return False
+    try:
+        now = time.time() if now is None else now
+        batches = _all_batches()
+        batched_ids = {request_id
+                       for batch in batches
+                       for group in batch.get("groups", [])
+                       for request_id in group.get("request_ids", [])
+                       if isinstance(request_id, str)}
+        unbatched = [request for request in dvc_consent.open_requests()
+                     if request["id"] not in batched_ids]
+        if unbatched:
+            newest = max(request.get("created", 0) for request in unbatched)
+            oldest = min(request.get("created", 0) for request in unbatched)
+            if (now - newest >= BATCH_QUIET_SECONDS
+                    or now - oldest >= BATCH_MAX_WAIT_SECONDS):
+                created = _new_batch(unbatched, bridge, now)
+                if created is not None:
+                    batches.append(created)
+        for batch in batches:
+            if not batch.get("message_ids"):
+                batch = _refresh_batch(batch)
+                if not batch.get("groups") or not _batch_has_pending(batch):
+                    continue
+                await _try_send_batch(bridge, batch, resent=False, now=now)
+            elif _batch_has_pending(batch) and batch.get("last_boot_id") != bridge.boot_id:
+                await _try_send_batch(bridge, batch, resent=True, now=now)
+        return True
+    finally:
+        if owns_seat:
+            seat.release()
+
+
+# ---------- taps and card editing ----------
+
+def _parse_payload(payload):
+    if not isinstance(payload, str):
+        return None
+    parts = payload.split(":")
+    action = parts[0]
+    if action in ("all", "each", "deny") and len(parts) == 2 \
+            and dvc_consent.BATCH_ID_RE.fullmatch(parts[1]):
+        return action, parts[1], None
+    if action in ("ar", "dr") and len(parts) == 3 \
+            and dvc_consent.BATCH_ID_RE.fullmatch(parts[1]) and parts[2].isdigit():
+        return action, parts[1], int(parts[2])
+    if action == "revoke" and len(parts) == 2 \
+            and dvc_consent.GRANT_ID_RE.fullmatch(parts[1]):
+        return action, parts[1], None
+    return None
+
+
+def _adapter_allows(bridge, tap):
+    auth = getattr(getattr(bridge, "adapter", None),
+                   "_is_callback_user_authorized", None)
+    if not callable(auth):
+        return False
+    try:
+        return bool(auth(str(tap.user_id), chat_id=str(tap.chat_id), chat_type="dm",
+                         thread_id=getattr(tap, "thread_id", None)))
+    except Exception:
+        return False
+
+
+def _record_tap(action, batch_id, tap, allowed):
+    dvc_consent.record_event("tap", action=str(action),
+                             batch=str(batch_id or ""),
+                             user_id=str(getattr(tap, "user_id", "")),
+                             chat_id=str(getattr(tap, "chat_id", "")),
+                             allowed=allowed)
+
+
+def _scan_grants():
+    found = []
+    for path in sorted(dvc_consent.consent_dir().glob("*.json")):
+        grant = dvc_consent._read_grant(path)
+        if grant is not None:
+            found.append(grant)
+    return found
+
+
+def _grant_by_id(grant_id):
+    for grant in _scan_grants():
+        if grant.get("id") == grant_id:
+            return grant
+    return None
+
+
+def _batch_grants(batch):
+    pairs = {(os.path.normcase(str(group.get("repo", ""))), group.get("fingerprint"))
+             for group in batch.get("groups", [])}
+    return [grant for grant in _scan_grants()
+            if (os.path.normcase(str(grant.get("repo", ""))),
+                grant.get("fingerprint")) in pairs]
+
+
+def _approved_text_keyboard(grants):
+    if not grants:
+        return "Approved: none (all revoked)", None
+    names = [Path(str(grant.get("repo", "")).rstrip("\\/")).name
+             or str(grant.get("repo", "")) for grant in grants]
+    return "Approved: " + ", ".join(names), _revoke_keyboard(grants)
+
+
+def _find_batch_for_message(message_id):
+    wanted = str(message_id)
+    for batch in _all_batches():
+        if any(str(item) == wanted for item in batch.get("message_ids", [])):
+            return batch
+        if any(str(item) == wanted
+               for item in batch.get("review_message_ids", {}).values()):
+            return batch
+    return None
+
+
+def _run_on_gateway_loop(bridge, awaitable):
+    """Run a coroutine on the gateway's own event loop, never a new loop.
+
+    Falls back to ``asyncio.run`` only for synthetic unit-test bridges that
+    never attached a gateway loop.
+    """
+    loop = getattr(bridge, "loop", None)
+    if loop is not None:
+        if not loop.is_running():
+            awaitable.close()
+            raise RuntimeError("gateway event loop is not running")
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            awaitable.close()
+            raise RuntimeError("cannot block the gateway event loop from itself")
+        future = asyncio.run_coroutine_threadsafe(awaitable, loop)
+        return future.result(timeout=30)
+    return asyncio.run(awaitable)
+
+
+def _edit_safely(bridge, message_id, text, keyboard):
+    try:
+        _run_on_gateway_loop(bridge, _edit_message(bridge, message_id, text, keyboard))
+    except Exception as exc:
+        logger.warning("dvc_consent_card edit failed message=%s: %s",
+                       message_id, type(exc).__name__)
+
+
+def _send_review_safely(bridge, text, keyboard):
+    try:
+        return _message_id_of(
+            _run_on_gateway_loop(bridge, _send_message(bridge, text, keyboard)))
+    except Exception as exc:
+        logger.warning("dvc_consent_card review send failed: %s",
+                       type(exc).__name__)
+        return None
+
+
+def _derive_state(batch):
+    statuses = []
+    for group in batch.get("groups", []):
+        outcomes = []
+        for request_id in group.get("request_ids", []):
+            used_path = dvc_consent.used_dir() / f"{request_id}.json"
+            if used_path.is_file():
+                try:
+                    used = json.loads(used_path.read_text(encoding="utf-8"))
+                    outcomes.append(used["used"]["outcome"])
+                except (OSError, ValueError, KeyError, TypeError):
+                    outcomes.append("unknown")
+            elif (dvc_consent.pending_dir() / f"{request_id}.json").is_file():
+                outcomes.append("pending")
+            else:
+                outcomes.append("unknown")
+        if not outcomes or any(outcome == "pending" for outcome in outcomes):
+            statuses.append("pending")
+        elif all(outcome == "approved" for outcome in outcomes):
+            statuses.append("approved")
+        elif all(outcome == "denied" for outcome in outcomes):
+            statuses.append("denied")
+        else:
+            statuses.append("mixed")
+    if not statuses:
+        return "partly"
+    if all(status == "approved" for status in statuses):
+        return "approved"
+    if all(status == "denied" for status in statuses):
+        return "denied"
+    if all(status == "pending" for status in statuses):
+        return "pending"
+    return "partly"
+
+
+def _repo_name(repo):
+    return Path(str(repo).rstrip("\\/")).name or str(repo)
+
+
+def _on_tap(tap, bridge=None):
+    """Handle one allowlist-checked Telegram button tap from disk state."""
+    bridge = bridge or _BRIDGE
+    payload = getattr(tap, "payload", "")
+    parsed = _parse_payload(payload)
+    if parsed is None:
+        _record_tap(str(payload)[:32], "", tap, None)
+        logger.info("dvc_consent_card tap malformed user=%s",
+                    getattr(tap, "user_id", ""))
+        return "This button is not valid."
+    action, target, index = parsed
+    is_batch_action = action in ("all", "each", "deny", "ar", "dr")
+    batch_ref = target if is_batch_action else ""
+    if getattr(tap, "platform", "") != "telegram":
+        _record_tap(action, batch_ref, tap, None)
+        return "This button is not valid."
+    if bridge is None:
+        _record_tap(action, batch_ref, tap, None)
+        logger.warning("dvc_consent_card tap with no active bridge user=%s",
+                       getattr(tap, "user_id", ""))
+        return "DVC consent is not connected to Telegram right now."
+    if not _adapter_allows(bridge, tap):
+        _record_tap(action, batch_ref, tap, False)
+        logger.info("dvc_consent_card tap action=%s batch=%s user=%s allowed=false",
+                    action, batch_ref, tap.user_id)
+        return "You are not allowed to approve DVC consent."
+    _record_tap(action, batch_ref, tap, True)
+    logger.info("dvc_consent_card tap action=%s batch=%s user=%s allowed=true",
+                action, batch_ref, tap.user_id)
+    user_id = str(tap.user_id)
+
+    if action == "revoke":
+        batch = _find_batch_for_message(getattr(tap, "message_id", None))
+        if batch is None or str(tap.chat_id) != str(batch.get("chat_id")):
+            return "This approval button is not for this chat."
+        victim = _grant_by_id(target)
+        removed = dvc_consent.revoke_grant_by_id(target, actor=user_id, via="telegram")
+        text, keyboard = _approved_text_keyboard(_batch_grants(batch))
+        _edit_safely(bridge, tap.message_id, text, keyboard)
+        if removed:
+            return f"Revoked {_repo_name(victim['repo'])}" if victim else "Revoked"
+        return "Already revoked"
+
+    batch = _get_batch(target)
+    if batch is None:
+        return "This approval request is no longer available."
+    if str(tap.chat_id) != str(batch.get("chat_id")):
+        return "This approval button is not for this chat."
+
+    if action == "all":
+        grants, refused = [], []
+        for group in batch.get("groups", []):
+            result = dvc_consent.approve_group(group, actor=user_id, via="telegram")
+            if result.get("grant") is not None:
+                grants.append(result["grant"])
+            refused.extend(result.get("refused", []))
+        reasons = sorted({str(item.get("reason", "")) for item in refused
+                          if item.get("reason")})
+        if grants:
+            text, keyboard = _approved_text_keyboard(grants)
+            if refused:
+                text += f" ({len(refused)} refused)"
+            toast = f"Approved {len(grants)} repo{'s' if len(grants) != 1 else ''}"
+            if reasons:
+                toast += f"; {len(refused)} refused ({'; '.join(reasons)})"
+        else:
+            text = "Nothing was approved: " + ("; ".join(reasons) if reasons
+                                                else "no request remains")
+            keyboard = None
+            toast = text
+        batch["state"] = "partly" if refused else "approved"
+        _save_batch(batch)
+        for message_id in batch.get("message_ids", []):
+            _edit_safely(bridge, message_id, text, keyboard)
+        return toast
+
+    if action == "deny":
+        for group in batch.get("groups", []):
+            dvc_consent.deny_group(group, actor=user_id, via="telegram")
+        batch["state"] = "denied"
+        _save_batch(batch)
+        for message_id in batch.get("message_ids", []):
+            _edit_safely(bridge, message_id, "Denied; nothing was approved", None)
+        count = len(batch.get("groups", []))
+        return f"Denied {count} repo{'s' if count != 1 else ''}"
+
+    if action == "each":
+        review_ids = batch.setdefault("review_message_ids", {})
+        sent_count = 0
+        for group_index, group in enumerate(batch.get("groups", [])):
+            text = group.get("terms", "")
+            keyboard = _review_keyboard(batch["id"], group_index)
+            message_id = _send_review_safely(bridge, text, keyboard)
+            if message_id is None:
+                continue
+            review_ids[str(group_index)] = message_id
+            sent_count += 1
+        _save_batch(batch)
+        return f"Sent {sent_count} review cards"
+
+    groups = batch.get("groups", [])
+    if index is None or not 0 <= index < len(groups):
+        return "This button is not valid."
+    group = groups[index]
+    repo_name = _repo_name(group.get("repo", ""))
+    if action == "ar":
+        result = dvc_consent.approve_group(group, actor=user_id, via="telegram")
+        grant = result.get("grant")
+        if grant is not None:
+            text = f"Approved {group.get('repo', '')}"
+            keyboard = _revoke_keyboard([grant])
+            toast = f"Approved {repo_name}"
+        else:
+            reasons = sorted({str(item.get("reason", "")) for item in
+                              result.get("refused", []) if item.get("reason")})
+            text = f"Not approved {group.get('repo', '')}: " \
+                   + ("; ".join(reasons) or "refused")
+            keyboard = None
+            toast = f"Not approved: {'; '.join(reasons) or 'refused'}"
+    else:
+        dvc_consent.deny_group(group, actor=user_id, via="telegram")
+        text = f"Denied {group.get('repo', '')}"
+        keyboard = None
+        toast = f"Denied {repo_name}"
+    batch["state"] = _derive_state(batch)
+    _save_batch(batch)
+    review_message_id = batch.get("review_message_ids", {}).get(str(index))
+    if review_message_id is not None:
+        _edit_safely(bridge, review_message_id, text, keyboard)
+    return toast
+
+
+# ---------- /consents ----------
+
+def _consents_actor(source):
+    if source is not None:
+        user_id = getattr(source, "user_id", None)
+        if user_id:
+            return str(user_id)
+    return "local"
+
+
+def _command_allowed(platform_name, source):
+    """Re-check the gateway allowlist and home chat for any non-local platform."""
+    if platform_name in LOCAL_PLATFORMS:
+        return True
+    if source is None or not getattr(source, "user_id", None) or _BRIDGE is None:
+        return False
+    chat_id = getattr(source, "chat_id", None)
+    if chat_id is None or str(chat_id) != str(_BRIDGE.chat_id):
+        return False
+    auth = getattr(getattr(_BRIDGE, "adapter", None), "_is_callback_user_authorized", None)
+    if not callable(auth):
+        return False
+    try:
+        return bool(auth(str(source.user_id), chat_id=str(chat_id),
+                         chat_type=getattr(source, "chat_type", "dm") or "dm",
+                         thread_id=getattr(source, "thread_id", None),
+                         user_name=getattr(source, "user_name", None)))
+    except Exception:
+        return False
+
+
+def _cmd_consents(raw_args, *, platform="", source=None, **kwargs):
+    """List grants and waiting requests, or revoke by id or unique prefix."""
+    platform_name = (platform or "").strip().lower()
+    if platform_name not in LOCAL_PLATFORMS:
+        user_id = getattr(source, "user_id", None) if source is not None else None
+        if not user_id:
+            return "Open this from a chat so Hermes can check who you are."
+        if not _command_allowed(platform_name, source):
+            return "You are not allowed to view DVC approvals here."
+    args = (raw_args or "").strip().split()
+    if not args:
+        grants = dvc_consent.list_grants_text()
+        pending = dvc_consent.pending_text()
+        if pending:
+            if grants and grants != "no approvals":
+                return grants + "\n\n" + pending
+            return pending
+        return grants
+    if args[0] == "revoke":
+        if len(args) != 2:
+            return "Use /consents revoke <id>."
+        wanted = args[1]
+        matches = [grant for grant in _scan_grants()
+                   if str(grant.get("id", "")) == wanted
+                   or str(grant.get("id", "")).startswith(wanted)]
+        if not matches:
+            return "No approval with that id."
+        if len({grant["id"] for grant in matches}) > 1:
+            return "That id is ambiguous; give more characters or the full id."
+        match = matches[0]
+        removed = dvc_consent.revoke_grant_by_id(
+            match["id"], actor=_consents_actor(source), via=platform_name or "local")
+        return f"Revoked {match['repo']}" if removed else "No approval with that id."
+    return "Use /consents or /consents revoke <id>."

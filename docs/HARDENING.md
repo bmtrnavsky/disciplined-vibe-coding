@@ -19,9 +19,23 @@ user's approval for the repo and destination (`scripts/dvc_consent.py`), for
 both the Hermes call and the direct one. Secret detection
 (`scripts/dvc_select.py`) is a tripwire, not a guarantee.
 
+Phone and desktop approval reuse that gate. `request` writes only a pending
+file under `~/.dvc/consent/pending/` and never a grant. One isolated adapter
+file at the plugin root (`dvc_consent_cards.py`) uses the Hermes gateway's own
+Telegram bot through `register_platform_handler`, `register_sdk_button` and
+`/consents`; taps are allowlist-checked by the gateway and re-checked in the
+handler against the stored adapter and batch chat id. All ids, batches, used
+requests, grants and events live on disk, so a restart neither loses a button
+nor repeats a decided request. `scripts/dvc_consent_desktop.py` serves the
+same pending requests on a loopback-only page with a random one-time path, Host
+and Origin checks, and POST-only decisions; it holds no bot token. When Hermes
+lacks the host internals the adapter logs an ERROR, writes
+`~/.dvc/consent/adapter-status.json` with `available: false`, and the terminal
+`grant` remains the fallback. No bot token is stored in DVC.
+
 ## Behavior-to-test table (fixes A–G and N1–N8)
 
-Every row is covered by `tests/dvc_behavioural.py` (263/263 green; run it
+Every row is covered by `tests/dvc_behavioural.py` (307/307 green; run it
 with `python tests/dvc_behavioural.py`). Fix details live in
 `plugins/disciplined-vibe-coding/CHANGELOG.md` (fixes A–G, SHAs
 b6668c8/75c31a0/adf1718/64841c0/2a6694c/e1146dd/74b6ca9; the N1–N8 round
@@ -110,6 +124,11 @@ is under `## Unreleased`).
 | The grill skill says where `grilled-by` goes and that the answered round flips its status line | `test_step_8_says_where_the_marker_and_the_answer_go` |
 | The grill skill states the job-slug rule and that a run reads only its own rounds | `test_round_file_slug_is_the_runners_own` |
 | G3 rejects prefix headings, empty sections and template slots; the runner's micro plan and a filled full plan pass | `test_prefix_heading_is_not_a_micro_plan`, `test_empty_micro_plan_heading_fails`, `test_stepsister_heading_is_not_steps`, `test_all_headings_empty_fails`, `test_template_slots_only_fail`, `test_purpose_only_section_fails`, `test_runner_micro_plan_passes`, `test_filled_full_plan_passes` |
+| `request` writes only a pending file and never a grant (even under an agent marker), exits 4 NEEDS CONSENT with the exact terms, pending id and terminal grant command, exits 0 with no pending file when already approved, stores terms/fingerprint/owner matching `grant`, and rejects `--until` | `test_request_writes_pending_and_never_a_grant`, `test_request_returns_zero_when_already_approved`, `test_request_terms_match_grant_terms`, `test_request_rejects_until_flag` |
+| Phone cards: 8 requests across 3 repos become one card with short callback data; Approve all writes one grant per repo and marks all requests used; Review each sends each repo's full terms and approving one grants only that repo; Deny writes no grant; a Revoke button removes only that grant and re-renders; unknown/used/malformed request ids refuse without disk access; a changed destination marks stale and writes no grant; non-allowlisted users and other chats are refused; a pre-restart card still works from disk; a pending batch is re-sent once on a new boot; wiring attaches the home chat and spawns one watcher; missing Hermes internals fail loudly and leave the terminal fallback; `/consents` lists, revokes by id or unique prefix, refuses ambiguous prefixes, and fails closed without chat identity; card events log sends, taps, approvals and revocations without changing the model-send log | `test_one_card_batches_close_requests`, `test_approve_all_tap_writes_one_grant_per_repo_and_marks_every_request_used`, `test_review_each_posts_full_terms_per_repo`, `test_deny_tap_uses_requests_without_any_grant`, `test_revoke_button_removes_only_that_grant`, `test_unknown_or_used_request_id_fails`, `test_changed_fingerprint_does_not_approve_when_destination_changed`, `test_user_id_not_on_allowlist_fails`, `test_tap_from_another_chat_is_refused`, `test_old_card_button_works_after_gateway_restart`, `test_restart_resends_pending_once`, `test_adapter_wires_home_chat_and_spawns_one_watcher`, `test_adapter_fails_loudly_when_host_internals_missing`, `test_consents_command_lists_and_revokes`, `test_card_events_log_records_send_tap_approve_and_revoke` |
+| Adversarial and property checks: under every agent marker with no TTY, `grant`, `request`, `list`, `revoke`, the desktop prompt and an unauthorized card tap can never create a grant; truncated or corrupted grant files never validate and an atomically written grant works again; request ids accept only 16 lowercase hex and invalid ones refuse without touching disk; destination fingerprints ignore key order, change with any field, and a changed destination raises NeedsConsent | `test_no_tty_agent_subprocess_cannot_create_grant_by_any_path`, `test_half_written_grant_never_valid`, `test_hypothesis_request_id_and_fingerprint`, `test_hypothesis_fingerprint_stability` |
+| Desktop prompt: an agent or no-TTY start is refused; the localhost page needs the one-time nonce path, the right Host header, no cross-site Origin, POST-only decisions, and no-store/no-frame headers; individual approve/deny and approve-all use the same checks, replays return 409, and `main` shuts down after decisions | `test_guard_refuses_agent_and_no_terminal`, `test_nonce_host_origin_get_post_and_decisions`, `test_desktop_approve_all_and_main_shutdown` |
+| Consent repair: `approve_request` saves the grant before writing used or unlinking pending (and a crash leaves pending intact with no used record); `approve_group` grants the combined `--allow` list (or unrestricted `[]` when any member has none) and refuses when folder, destination or patterns differ from the snapshot; unknown platforms stay closed on `/consents`; the main card lists every `--allow` pattern, warns on broad patterns (`*`, `**/*`, `*.*`), and states the secret check can miss things; cards rebuild from real folder/destination/patterns before first send and refuse at tap if changed; one `SenderSeat` OS lock coordinates senders across installs and subprocesses with one resend on takeover/restart; tap sends and edits run on the gateway's own event loop with the real `python-telegram-bot` `Bot` against a localhost server; plugin registration failure writes `adapter-status.json` | `test_approve_request_saves_grant_before_marking_used`, `test_approve_request_crash_leaves_pending_and_no_used`, `test_approve_crash_before_grant_leaves_no_used_request`, `test_approve_group_grants_every_requests_allow_patterns`, `test_old_cards_keep_unknown_platform_closed`, `test_main_card_lists_patterns_warns_broad_and_says_secrets_can_be_missed`, `test_broad_patterns_and_mixed_empty_allow`, `test_card_built_from_real_folder_destination_and_patterns`, `test_refresh_batch_updates_snapshot_before_first_send`, `test_tap_refuses_when_patterns_change_after_card`, `test_tap_refuses_when_folder_changes_after_card`, `test_one_gateway_sends_and_another_takes_over_once`, `test_one_gateway_sender_lock_across_subprocesses`, `test_tap_send_and_edit_run_on_gateway_loop_with_real_telegram`, `test_plugin_registration_failure_writes_adapter_status` |
 
 ## Accepted risks (not fixed, with revisit dates)
 
@@ -131,3 +150,14 @@ is under `## Unreleased`).
   2026-12-01.
 - LOW-3 (`spec_lock.py` accepts an arbitrary `--spec` path): not worth
   fixing.
+- Phone approval cards depend on Hermes internals (`register_platform_handler`,
+  `register_sdk_button`, `native.bot`, `adapter.config.home_channel`). When
+  those change the adapter fails loudly and terminal `grant` still works;
+  revisit when Hermes ships the first-class surface requested in
+  `docs/HERMES-APPROVAL-CARD-API.md`. No revisit date set.
+- Phone card sends call `native.bot.send_message` directly and do not use
+  Hermes's flood-wait wrapper; a failed send is logged and retried on the next
+  watcher tick, never marked sent until Telegram confirms. No revisit date set.
+- The no-TTY, phone and desktop gates stop accidents and ordinary agent calls;
+  they are not a sandbox against same-user code importing `save_grant`, as the
+  README says. No revisit date set.
