@@ -1,0 +1,25 @@
+name: Bug report
+description: Something is broken or unsafe
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Do not include secrets, tokens, or private file contents. For security problems use SECURITY.md instead."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include version/commit, OS, steps, and the exact error.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else?
+      description: Logs with secrets removed, or anything that helps reproduce it.
