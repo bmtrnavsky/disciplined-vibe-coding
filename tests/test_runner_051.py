@@ -498,14 +498,156 @@ class TestRunnerStageLogWithDoneHook(RunnerBaseCase):
         self.assertIn("--review-only", output)
         self.assertNotIn("Tap Approve in Telegram, or", output)
 
-        cfg = {"hermes_profile": str(self.profile), "model": "chosen by Hermes"}
-        where = consent.destination(cfg, self.repo)
-        request = consent.write_request(self.repo, cfg, where, (), "test")
+        waiting = consent.open_requests()
+        self.assertEqual(len(waiting), 1, waiting)
+        request = waiting[0]
         consent.record_event("card_sent", request_ids=[request["id"]])
         exit_code_two, output_two = self._run_pipeline("--review-only")
         self.assertEqual(exit_code_two, 4, output_two)
         self.assertIn("Tap Approve in Telegram, or", output_two)
         self.assertIn(f"Request: {request['id']}", output_two)
+
+
+class TestAutoFiledAndDeduplicatedConsentRequests(RunnerBaseCase):
+    """Fix round 2 item 1: unapproved runs file one waiting request and reuse duplicates."""
+
+    def test_needs_consent_run_files_one_waiting_request_and_reuses_it(self):
+        """An unapproved run writes exactly one pending request, no grant, and reuses it."""
+        exit_code, output = self._run_pipeline("--allow-thin-spec")
+        self.assertEqual(exit_code, 4, output)
+        self.assertIsNone(consent.load_grant(self.repo))
+        waiting = consent.open_requests()
+        self.assertEqual(len(waiting), 1, waiting)
+        first_request = waiting[0]
+        self.assertIn(f"Request: {first_request['id']}", output)
+        self.assertEqual(first_request["repo"], consent.repo_path(self.repo))
+        self.assertEqual(first_request["cfg"]["hermes_profile"], os.path.realpath(self.profile))
+        self.assertEqual(first_request["allow"], [])
+
+        exit_code_two, output_two = self._run_pipeline("--review-only")
+        self.assertEqual(exit_code_two, 4, output_two)
+        self.assertIsNone(consent.load_grant(self.repo))
+        waiting_after = consent.open_requests()
+        self.assertEqual([item["id"] for item in waiting_after], [first_request["id"]])
+        self.assertIn(f"Request: {first_request['id']}", output_two)
+
+    def test_dvc_consent_request_reuses_matching_open_request(self):
+        """Repeated consent request calls reuse a matching waiting request instead of duplicating."""
+        buf_one = io.StringIO()
+        with contextlib.redirect_stdout(buf_one):
+            code_one = consent.main([
+                "request", "--workdir", str(self.repo),
+                "--hermes-profile", str(self.profile),
+            ])
+        self.assertEqual(code_one, 4)
+        waiting_one = consent.open_requests()
+        self.assertEqual(len(waiting_one), 1)
+
+        buf_two = io.StringIO()
+        with contextlib.redirect_stdout(buf_two):
+            code_two = consent.main([
+                "request", "--workdir", str(self.repo),
+                "--hermes-profile", str(self.profile),
+            ])
+        self.assertEqual(code_two, 4)
+        waiting_two = consent.open_requests()
+        self.assertEqual([item["id"] for item in waiting_two], [waiting_one[0]["id"]])
+        self.assertIn(f"Request: {waiting_one[0]['id']}", buf_two.getvalue())
+        self.assertIsNone(consent.load_grant(self.repo))
+
+        other_repo = self._make_folder("other-repo")
+        buf_three = io.StringIO()
+        with contextlib.redirect_stdout(buf_three):
+            code_three = consent.main([
+                "request", "--workdir", str(other_repo),
+                "--hermes-profile", str(self.profile),
+            ])
+        self.assertEqual(code_three, 4)
+        self.assertEqual(len(consent.open_requests()), 2)
+
+    def test_needs_consent_run_preserves_existing_grant_allow_patterns(self):
+        """An expired grant's allow patterns carry into the waiting request filed by dvc_run."""
+        where = consent.destination(self.cfg, self.repo)
+        (self.repo / "src").mkdir(exist_ok=True)
+        consent.save_grant(self.repo, where, globs=("src/*.py",), until=1)
+        exit_code, output = self._run_pipeline(
+            "--allow-thin-spec", outputs={"src/app.py": "print('hello')\n"})
+        self.assertEqual(exit_code, 4, output)
+        waiting = consent.open_requests()
+        self.assertEqual(len(waiting), 1, waiting)
+        self.assertEqual(waiting[0]["allow"], ["src/*.py"])
+        self.assertIn('--allow "src/*.py"', output)
+
+    def test_needs_consent_end_to_end_visible_to_telegram_desktop_and_consents(self):
+        """One unapproved run request is visible to Telegram cards, desktop route, and /consents."""
+        import asyncio
+        import time
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import dvc_consent_cards as cards
+        import dvc_consent_desktop as desktop_page
+        import dvc_desktop_routes as desktop_routes
+
+        class FakeBot:
+            """In-memory Telegram bot recording sent approval cards."""
+
+            def __init__(self):
+                self.sent = []
+
+            async def send_message(self, **message):
+                self.sent.append(message)
+                return SimpleNamespace(message_id=len(self.sent))
+
+        class FakeAdapter:
+            """Minimal Telegram adapter allowing the test user id."""
+
+            def _is_callback_user_authorized(self, *args, **kwargs):
+                return True
+
+        exit_code, output = self._run_pipeline("--allow-thin-spec")
+        self.assertEqual(exit_code, 4, output)
+        self.assertIsNone(consent.load_grant(self.repo))
+        waiting = consent.open_requests()
+        self.assertEqual(len(waiting), 1, waiting)
+        req_id = waiting[0]["id"]
+
+        # Telegram watcher/card path sees the single request.
+        bot = FakeBot()
+        bridge = cards.Bridge(bot, FakeAdapter(), "1", None, None, "test-boot")
+        old_bridge, old_ctx = cards._BRIDGE, cards._CTX
+        self.addCleanup(lambda: setattr(cards, "_BRIDGE", old_bridge))
+        self.addCleanup(lambda: setattr(cards, "_CTX", old_ctx))
+        cards._BRIDGE = bridge
+        asyncio.run(cards._watch_once(bridge, now=time.time() + 20))
+        self.assertEqual(len(bot.sent), 1)
+        self.assertTrue(consent.card_sent_for_request(req_id))
+
+        # Desktop read-only route and standalone desktop page both see it.
+        api_items = desktop_routes.list_waiting_requests()
+        self.assertEqual([item["id"] for item in api_items], [req_id])
+        page = object.__new__(desktop_page.DesktopHandler)
+        page.server = SimpleNamespace(snapshots={}, snapshot_lock=None)
+        html = page._listing("/nonce/")
+        self.assertIn(consent.repo_path(self.repo), html)
+
+        # /consents sees it, shows full terms, and approval lets --review-only finish.
+        seen_questions = []
+
+        def fake_ask(question, _choices):
+            seen_questions.append(question)
+            return "approve"
+
+        cards._CTX = SimpleNamespace(ask_choice=fake_ask)
+        source = SimpleNamespace(user_id="1", chat_id="1", chat_type="dm", thread_id=None)
+        reply = cards._cmd_consents("", platform="telegram", source=source)
+        self.assertEqual(len(seen_questions), 1)
+        self.assertIn(waiting[0]["terms"], seen_questions[0])
+        self.assertIn("Approved", reply)
+
+        resumed_code, resumed_output = self._run_pipeline("--review-only")
+        self.assertEqual(resumed_code, 0, resumed_output)
+        self.assertTrue(self.calls)
+
 
 
 class TestInstalledProfileConsentRequest(unittest.TestCase):

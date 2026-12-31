@@ -25,10 +25,14 @@ read-only waiting-requests route (`dvc_desktop_routes.py`, which cannot approve,
 deny, or revoke), reviewer packet selection and withholding, the local desktop
 approval prompt, and the optional start/done hooks in this repository.
 
-Notes on the desktop notifier: `desktop/plugin.js` ships disabled by default
-(`defaultEnabled: false`) until the user enables it in Hermes Desktop
-(**Hermes Market → Plugins** or **Capabilities → Plugins**). Windows OS
-notifications have no action buttons; clicking the notification opens the
-`/consents` prompt in the focused chat rather than approving directly.
+Notes on the consent queue and desktop notifier: when `dvc_run.py` stops for
+`NEEDS CONSENT` because a repo or destination is unapproved, it writes only a
+waiting request (never a grant) and reuses any already-waiting request for the
+same repo and destination; `dvc_consent.py request` does the same.
+`desktop/plugin.js` ships disabled by default (`defaultEnabled: false`) until
+the user enables it in Hermes Desktop (**Hermes Market → Plugins** or
+**Capabilities → Plugins**). Windows OS notifications have no action buttons;
+clicking the notification opens the `/consents` prompt in the focused chat
+rather than approving directly.
 
 Out of scope: vulnerabilities in third-party dependencies or reviewer model providers, and attacks that require the user's own machine or accounts to already be compromised.

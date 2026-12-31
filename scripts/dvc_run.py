@@ -1011,17 +1011,13 @@ def _add_unreviewed(workdir, job_description, changed):
 
 def _matching_open_request_id(repo, where):
     """Return the newest pending request id matching repo and destination, or None."""
-    target_fingerprint = dvc_consent.fingerprint(where)
-    matches = [
-        item for item in dvc_consent.open_requests()
-        if item.get("repo") == repo and item.get("fingerprint") == target_fingerprint
-    ]
-    return matches[-1]["id"] if matches else None
+    match = dvc_consent.find_open_request(repo, where)
+    return match["id"] if match else None
 
 
 def _park_for_consent(args, workdir, run_record, spec_at_define, declared, stop,
                       cfg=None):
-    """End the run as NEEDS CONSENT (exit 4) and save what a review needs."""
+    """End the run as NEEDS CONSENT (exit 4), file/reuse a waiting request, and save review state."""
     kept = [dvc_report.LOCK_REL, "build-log.txt"]
     kept += [p.relative_to(workdir).as_posix()
              for p in (workdir / dvc_report.PLANS_REL).glob("*.md")]
@@ -1048,9 +1044,16 @@ def _park_for_consent(args, workdir, run_record, spec_at_define, declared, stop,
                                           hermes_profile=args.hermes_profile)
         destination = cfg.get("destination") or dvc_consent.destination(cfg, workdir)
         repo = dvc_consent.repo_path(workdir)
+        grant = dvc_consent.load_grant(workdir, destination)
+        allow = grant["allow"] if grant else ()
         approve = dvc_consent.grant_command(
-            workdir, cfg, hermes_profile=args.hermes_profile)
-        matching_id = _matching_open_request_id(repo, destination)
+            workdir, cfg, allow, hermes_profile=args.hermes_profile)
+        with dvc_consent._request_lock():
+            matching_id = _matching_open_request_id(repo, destination)
+            if matching_id is None:
+                request = dvc_consent.write_request(
+                    workdir, cfg, destination, allow, dvc_env.agent_program())
+                matching_id = request["id"]
         block = dvc_consent.approval_message(
             repo, destination, approve, request_id=matching_id, review_cmd=review)
         print(f"{block}\nReason: {stop}", flush=True)

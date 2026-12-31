@@ -190,11 +190,13 @@ and do not pass `--allow-thin-spec` on real work.
 each repo once. It sees what `--build` creates or changes, plus the spec, plan
 and build log; with `--since REF` it also reviews tracked files differing from
 REF, and with `--include GLOB` untracked files only where an approved `--allow`
-pattern matches. When the repo has no valid approval, run
-`python scripts/dvc_consent.py request --workdir PATH` yourself at the start of
-the card: it writes a waiting request and exits NEEDS CONSENT (4). When either
-`dvc_consent.py request` or `dvc_run.py` stops with `NEEDS CONSENT` (exit 4),
-it prints one short waiting-for-consent block (repo, reviewer model, exact
+pattern matches. When the repo has no valid approval, `dvc_run.py` files a waiting request
+itself (or reuses an already-waiting request for the same repo and destination;
+it only writes a waiting request, never a grant), or you can run
+`python scripts/dvc_consent.py request --workdir PATH` at the start of the card
+(it also reuses any matching waiting request instead of writing a duplicate,
+and exits NEEDS CONSENT (4)). When either `dvc_consent.py request` or
+`dvc_run.py` stops with `NEEDS CONSENT` (exit 4), it prints one short waiting-for-consent block (repo, reviewer model, exact
 terminal command, and Telegram or `/consents` instructions only when actually
 available/sent). **Put that printed block in your chat reply word for word,
 then wait** (and on a card, block the card for input). **Never run

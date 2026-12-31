@@ -216,10 +216,14 @@ python scripts/dvc_consent.py request --workdir PATH
 ```
 
 `request` writes a waiting request and exits `NEEDS CONSENT` (4); it never
-approves anything. Both `request` and a parked `dvc_run.py` print one short
-waiting block naming the repo, reviewer model, and exact terminal `grant`
-command, adding "Tap Approve in Telegram, or" only when a `card_sent` event is
-actually recorded for that request. Hermes's own bot sends one card covering
+approves anything, and both `request` and a parked `dvc_run.py` reuse an
+already-waiting request for the same repo and destination instead of writing a
+duplicate. When `dvc_run.py` stops for `NEEDS CONSENT`, it files the waiting
+request itself (only a waiting request, never a grant), so Telegram cards,
+the desktop route, and `/consents` all see it right away. Both `request` and a
+parked `dvc_run.py` print one short waiting block naming the repo, reviewer
+model, and exact terminal `grant` command, adding "Tap Approve in Telegram, or"
+only when a `card_sent` event is actually recorded for that request. Hermes's own bot sends one card covering
 the waiting repos, with **Approve all**, **Review each** and **Deny**. Only a
 sender the gateway's allowed-user list admits can tap a button, and the handler
 re-checks the same allowlist and the home chat before changing any file.

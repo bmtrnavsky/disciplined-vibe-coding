@@ -537,6 +537,18 @@ def open_requests():
     return found
 
 
+def find_open_request(repo, where):
+    """Return the newest waiting request matching repo and destination, or None."""
+    target_fingerprint = fingerprint(where)
+    repo_key = os.path.normcase(repo)
+    matches = [
+        item for item in open_requests()
+        if os.path.normcase(item.get("repo", "")) == repo_key
+        and item.get("fingerprint") == target_fingerprint
+    ]
+    return matches[-1] if matches else None
+
+
 def _request_lock():
     return dvc_lock.FileLock(consent_dir() / "requests.lock", blocking=True)
 
@@ -1009,7 +1021,7 @@ def _grant_command(args, cfg, workdir, globs):
 
 
 def _cmd_request(args):
-    """Create a pending approval request and print the shared approval block."""
+    """Create or reuse a pending approval request and print the shared approval block."""
     import dvc_goldfish  # here, not at the top: it imports this module
 
     workdir = Path(args.workdir)
@@ -1034,10 +1046,17 @@ def _cmd_request(args):
     if already:
         print(f"Already approved for {repo}: {describe(where)}", flush=True)
         return 0
-    request = write_request(workdir, cfg, where, globs, dvc_env.agent_program())
+    with _request_lock():
+        request = find_open_request(repo, where)
+        reused = request is not None
+        if request is None:
+            request = write_request(workdir, cfg, where, globs, dvc_env.agent_program())
     print(text, flush=True)
     print("", flush=True)
-    print(f"Request {request['id']} is waiting for approval.", flush=True)
+    if reused:
+        print(f"Request {request['id']} is already waiting for approval.", flush=True)
+    else:
+        print(f"Request {request['id']} is waiting for approval.", flush=True)
     approve = _grant_command(args, cfg, workdir, globs)
     print(approval_message(repo, where, approve, request_id=request["id"]),
           flush=True)
