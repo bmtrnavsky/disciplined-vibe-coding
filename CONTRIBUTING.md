@@ -2,6 +2,10 @@
 
 Thanks for helping improve Disciplined Vibe Coding.
 
+## Questions and ideas
+
+Use [GitHub Discussions](https://github.com/bmtrnavsky/disciplined-vibe-coding/discussions) for setup questions, ideas, and show-and-tell. Keep Issues for bugs and concrete feature requests.
+
 ## Issues
 
 Use the issue templates. For a bug, include the version or commit, OS, what you ran, what happened, and what you expected. Remove tokens, credentials, and private file contents.

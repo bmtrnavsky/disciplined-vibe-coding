@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Ask a question or share an idea
+    url: https://github.com/bmtrnavsky/disciplined-vibe-coding/discussions
+    about: Use GitHub Discussions for usage questions, ideas, and show-and-tell.
   - name: Report a security vulnerability
     url: https://github.com/bmtrnavsky/disciplined-vibe-coding/security/advisories/new
     about: Report vulnerabilities privately, not in a public issue.
