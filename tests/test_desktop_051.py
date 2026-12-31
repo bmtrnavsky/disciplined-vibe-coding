@@ -691,9 +691,10 @@ class DesktopPluginJsTests(unittest.TestCase):
 
     def test_settings_page_registers_and_renders_exact_guidance(self):
         expected_heading = "Approving DVC jobs"
+        expected_primary = "To approve a job, type /consents in any Hermes chat."
+        removed_bullet = "To approve: type /consents in any Hermes chat, or click the button below."
         expected_bullets = [
             "DVC asks before it sends your code to the reviewer model, once per project.",
-            "To approve: type /consents in any Hermes chat, or click the button below.",
             "Telegram connected? Tap Approve on the card.",
             "Prefer a terminal? Run the command DVC prints in the chat.",
             "To see or undo approvals: type /consents when nothing is waiting. To undo one, type /consents revoke and its ID.",
@@ -733,8 +734,34 @@ class DesktopPluginJsTests(unittest.TestCase):
         list_items = [n for n in nodes if n.get("type") == "li"]
 
         self.assertGreaterEqual(len(list_rows), 1)
-        self.assertIn(expected_heading, [text_of(r["props"].get("title")) for r in list_rows])
-        self.assertEqual([text_of(li) for li in list_items], expected_bullets)
+        matching_rows = [r for r in list_rows if text_of(r["props"].get("title")) == expected_heading]
+        self.assertEqual(len(matching_rows), 1)
+        row = matching_rows[0]
+
+        desc = row["props"].get("description")
+        self.assertIsInstance(desc, dict)
+        self.assertIn(desc.get("type"), ("p", "div"))
+        self.assertEqual(text_of(desc), expected_primary)
+        font_size = str((desc.get("props", {}).get("style") or {}).get("fontSize", ""))
+        self.assertTrue(font_size, "Primary approval line must set a larger inline fontSize")
+        if font_size.endswith(("rem", "em")):
+            unit_len = 3 if font_size.endswith("rem") else 2
+            self.assertGreater(float(font_size[:-unit_len]), 1.0)
+        elif font_size.endswith("px"):
+            self.assertGreater(float(font_size[:-2]), 16.0)
+        else:
+            self.fail(f"Unexpected fontSize unit on primary approval line: {font_size!r}")
+
+        below_nodes = list(walk(row["props"].get("below")))
+        below_types = [n.get("type") for n in below_nodes]
+        self.assertIn("Button", below_types)
+        self.assertIn("ul", below_types)
+        self.assertLess(below_types.index("Button"), below_types.index("ul"))
+
+        bullet_texts = [text_of(li) for li in list_items]
+        self.assertEqual(bullet_texts, expected_bullets)
+        self.assertNotIn(removed_bullet, bullet_texts)
+        self.assertNotIn(expected_primary, bullet_texts)
         self.assertEqual(len(buttons), 1)
         self.assertEqual(text_of(buttons[0]), expected_button)
         self.assertTrue(buttons[0]["props"].get("hasOnClick"))
