@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
-[![Version](https://img.shields.io/badge/version-0.4.0-orange.svg)](plugins/disciplined-vibe-coding/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.5.0-orange.svg)](plugins/disciplined-vibe-coding/CHANGELOG.md)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
 > **On version 0.3.0 to 0.3.5? Update now.** Those versions can send your
@@ -42,7 +42,7 @@ by watching it applied the same way each time. Full pipeline with stages
 and artifacts: `plugins/disciplined-vibe-coding/SKILL.md`. Using another
 agent? See `READERS.md`.
 
-What the loop refuses is covered by `tests/dvc_behavioural.py` (307/307
+What the loop refuses is covered by `tests/dvc_behavioural.py` (324/324
 green; run it with `python tests/dvc_behavioural.py`): no building before
 done is written down, no shipping past a failed check, no claiming success
 because a command did not error, no committing secrets, no rounding a
@@ -116,6 +116,12 @@ cd disciplined-vibe-coding
 
 No git? Use the green Code button on the repo page, choose Download ZIP, and
 unzip it. Everything after that is the same.
+
+## Optional hooks
+
+Two optional hooks ship switched off and are never registered by the plugin: `hooks/dvc_start.py` (`pre_llm_call`) nudges a coding job to load DVC, and `hooks/dvc_done.py` (`pre_tool_call` on `kanban_complete`) refuses a done claim when code changed and no fresh DVC stage logs exist. To turn them on for one profile, add both under that profile's `hooks:` config and approve them once; `HOOKS.md` has copyable steps for Windows and Linux.
+
+Unattended review has a separate consent step: the first run on a repo stops at `NEEDS CONSENT` until you approve it once at a terminal (`scripts/dvc_consent.py grant`) or from a phone card / desktop prompt (`scripts/dvc_consent.py request`).
 
 ## How to use it
 

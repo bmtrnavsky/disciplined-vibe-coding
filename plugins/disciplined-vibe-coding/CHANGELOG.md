@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 - 2026-12-30
 
 **You can approve a waiting repo from your phone or a local desktop page.** The
 terminal `grant` command and every existing guard stay as they were.

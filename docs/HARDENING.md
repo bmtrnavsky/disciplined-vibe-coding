@@ -35,7 +35,7 @@ lacks the host internals the adapter logs an ERROR, writes
 
 ## Behavior-to-test table (fixes A–G and N1–N8)
 
-Every row is covered by `tests/dvc_behavioural.py` (307/307 green; run it
+Every row is covered by `tests/dvc_behavioural.py` (324/324 green; run it
 with `python tests/dvc_behavioural.py`). Fix details live in
 `plugins/disciplined-vibe-coding/CHANGELOG.md` (fixes A–G, SHAs
 b6668c8/75c31a0/adf1718/64841c0/2a6694c/e1146dd/74b6ca9; the N1–N8 round

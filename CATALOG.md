@@ -14,7 +14,7 @@ description: Define/Plan/Build/Verify pipeline with five folded-in practices, fo
 maintainer: bmtrnavsky
 tier: community
 category: general
-version: "0.4.0"
+version: "0.5.0"
 docs_url: https://github.com/bmtrnavsky/disciplined-vibe-coding#readme
 readme: true
 capabilities:
@@ -78,9 +78,7 @@ capabilities:
   the terminal `grant` still works.
 - `spec_lock.py` and `scripts/` are standard-library Python and shell that the
   agent or user runs; nothing there runs by itself.
-- Ships one optional shell hook (`hooks/`, documented in `HOOKS.md`): a
-  research-freshness nudge. Runs only if the user installs it; reads
-  nothing outside its own state file.
+- Ships three optional hooks in `hooks/`, documented in `HOOKS.md`, switched off and never registered by the plugin (`provides_hooks: []`): a research-freshness shell hook (`readcheck.sh`) and two stdlib Python hooks (`dvc_start.py`, `dvc_done.py`). `dvc_start.py` nudges a coding job to load DVC; `dvc_done.py` refuses a done claim when code changed and fresh DVC stage logs are missing. Each runs only if the user adds it to a profile's `hooks:` config; `HOOKS.md` gives the steps for Windows and Linux.
 - No `requires_env` and no OAuth. As a Hermes plugin it needs no key: Hermes
   makes the call with its own. The runner starts `hermes` with a reduced
   environment, so keys in the caller's environment do not reach it:
