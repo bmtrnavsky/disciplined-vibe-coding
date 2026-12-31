@@ -22,11 +22,11 @@ import hashlib
 import json
 import os
 import stat
-import tempfile
 import time
 from pathlib import Path
 
 import dvc_env
+from dvc_files import atomic_write_json as _atomic_write_json, file_sha256 as _file_sha256
 
 REPORT_REL = ".pipeline/run-report.md"
 SPEC_REL = ".pipeline/to-spec.md"
@@ -59,26 +59,6 @@ def history_path_for(workdir):
 def review_path_for(workdir):
     """The pending review set: files not yet passed by a reviewer."""
     return history_path_for(workdir).with_suffix(".review.json")
-
-
-def _atomic_write_json(path, payload):
-    """Write JSON outside the workdir atomically (tmp + replace)."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle, temp_name = tempfile.mkstemp(
-        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.write(json.dumps(payload, indent=2) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp_name, path)
-    except BaseException:
-        try:
-            os.unlink(temp_name)
-        except OSError:
-            pass
-        raise
 
 
 def load_pending(workdir):
@@ -211,15 +191,6 @@ def new_record(job_description):
 
 def _short_hash(full_hash):
     return (full_hash or "?")[:12]
-
-
-def _file_sha256(path):
-    """The file's sha256, read in pieces so its size does not matter."""
-    digest = hashlib.sha256()
-    with open(path, "rb") as file_handle:
-        for chunk in iter(lambda: file_handle.read(65536), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _rung_line(spec_text):

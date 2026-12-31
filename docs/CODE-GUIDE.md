@@ -16,6 +16,7 @@ stops at the first check that fails.
 | `scripts/dvc_select.py` | Which files may be sent: what the build changed, `--since`/`--include` scoped by the grant, nested-repo skip, ignore rules, secret names and the secret tripwire. |
 | `scripts/dvc_env.py` | The account's real home folder (even if `HOME` changed) and which agent program started the process. |
 | `scripts/dvc_lock.py` | The one-run-per-folder OS lock and the lock that keeps audit lines whole. |
+| `scripts/dvc_files.py` | Shared atomic JSON write and chunked SHA-256 helpers used by consent, report, and tickets. |
 | `scripts/dvc_hermes.py` | Asks Hermes to make the review call when DVC is a Hermes plugin. The other end, `hermes dvc-review`, is in `__init__.py`. |
 | `scripts/dvc_report.py` | Writes the run report and the run history (`~/.dvc/history`, with a copy in the workdir); holds the symlink-safe writer. |
 | `scripts/dvc_stage.py` | Records stage results in interactive sessions and checks none were skipped. |
@@ -24,7 +25,7 @@ stops at the first check that fails.
 | `spec_lock.py` | Hashes the spec at Define and records declared changes to it. |
 | `__init__.py` | Registers the skills with the plugin host, the reviewer model slot, the `dvc-review` command, and the guarded consent-card registration. |
 | `scripts/selfcheck.sh` | Looks for required wording in files. It does not test behaviour. |
-| `scripts/update.sh`, `hooks/readcheck.sh`, `hooks/dvc_start.py`, `hooks/dvc_done.py` | Install update and optional hooks (all switched off; see `HOOKS.md`). |
+| `scripts/update.sh`, `hooks/readcheck.sh`, `hooks/dvc_hook_common.py`, `hooks/dvc_start.py`, `hooks/dvc_done.py` | Install update and optional hooks plus shared hook helpers (all switched off; see `HOOKS.md`). |
 | `tests/dvc_behavioural.py` | The real test suite. `tests/golden/` holds recorded output. |
 
 ## The order a run follows (`dvc_run.py`)

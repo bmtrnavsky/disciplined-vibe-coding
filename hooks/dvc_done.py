@@ -24,6 +24,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+_HOOKS_DIR = str(Path(__file__).resolve().parent)
+if _HOOKS_DIR not in sys.path:
+    sys.path.insert(0, _HOOKS_DIR)
+from dvc_hook_common import _kanban_db, _real_home, run_main
+
 PACK = Path(__file__).resolve().parent.parent
 SKIP_DIRS = {".pipeline", ".turing", ".git", "__pycache__", ".venv", "venv",
              "node_modules", ".hg", ".svn"}
@@ -32,32 +37,6 @@ CODE_EXT = {".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".c",
             ".h", ".cpp", ".rb", ".php", ".sh", ".ps1", ".cs", ".swift",
             ".kt", ".sql", ".css"}
 STAGES = ("Define", "Economy", "Plan", "Teardown", "Build", "Verify")
-
-
-def _real_home():
-    """Return the user's real home directory, honoring HERMES_REAL_HOME and USERPROFILE."""
-    if os.environ.get("HERMES_REAL_HOME"):
-        return Path(os.environ["HERMES_REAL_HOME"])
-    if os.name == "nt" and os.environ.get("USERPROFILE"):
-        return Path(os.environ["USERPROFILE"])
-    try:
-        import pwd
-        return Path(pwd.getpwuid(os.getuid()).pw_dir)
-    except Exception:
-        return Path.home()
-
-
-def _log_error(workdir, exc):
-    """Append a hook error line to ~/.dvc/hooks/errors.log; ignore write errors."""
-    try:
-        folder = _real_home() / ".dvc" / "hooks"
-        folder.mkdir(parents=True, exist_ok=True)
-        with open(folder / "errors.log", "a", encoding="utf-8") as handle:
-            handle.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} "
-                         f"dvc_done workdir={workdir} "
-                         f"{type(exc).__name__}: {exc}\n")
-    except Exception:
-        pass
 
 
 def _state_path(task_id):
@@ -83,23 +62,6 @@ def _save_state(task_id, state):
     temp = path.with_name(path.name + ".tmp")
     temp.write_text(json.dumps(state, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(temp, path)
-
-
-def _kanban_db():
-    """Return the first existing kanban.db path from env or default locations, or None."""
-    candidates = []
-    if os.environ.get("HERMES_KANBAN_DB"):
-        candidates.append(Path(os.environ["HERMES_KANBAN_DB"]))
-    home = os.environ.get("HERMES_HOME", "").strip()
-    if home:
-        p = Path(home)
-        root = p.parent.parent if p.parent.name == "profiles" else p
-        candidates.append(root / "kanban.db")
-    candidates.append(_real_home() / ".hermes-home" / "kanban.db")
-    for path in candidates:
-        if path.is_file():
-            return path
-    return None
 
 
 def _card_started_at(task_id):
@@ -307,20 +269,7 @@ def _clear_state(task_id):
 
 def main():
     """Read a hook JSON payload from stdin, print the decision JSON, and log crashes."""
-    payload = {}
-    try:
-        raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
-        if raw.strip():
-            payload = json.loads(raw)
-    except Exception:
-        payload = {}
-    try:
-        answer = decide(payload if isinstance(payload, dict) else {})
-    except Exception as exc:
-        _log_error(payload.get("cwd") if isinstance(payload, dict) else "?", exc)
-        answer = {}
-    print(json.dumps(answer))
-    return 0
+    return run_main(decide, "dvc_done")
 
 
 if __name__ == "__main__":

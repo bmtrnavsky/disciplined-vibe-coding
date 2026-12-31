@@ -24,7 +24,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -33,6 +32,7 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 import dvc_env  # noqa: E402
+from dvc_files import atomic_write_json as _atomic_json  # noqa: E402
 import dvc_hermes  # noqa: E402
 import dvc_lock  # noqa: E402
 import dvc_select  # noqa: E402
@@ -91,27 +91,6 @@ def batches_dir():
 
 def new_request_id():
     return os.urandom(8).hex()
-
-
-def _atomic_json(path, data):
-    """Write one JSON file atomically: temp file, fsync, then replace."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle, temp_name = tempfile.mkstemp(
-        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.write(json.dumps(data, indent=2) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp_name, path)
-    except BaseException:
-        try:
-            os.unlink(temp_name)
-        except OSError:
-            pass
-        raise
-    return data
 
 
 def _real(path):
@@ -920,14 +899,23 @@ def _cmd_grant(args):
     return 0
 
 
-def reviewer_model_text(where):
-    """Short reviewer model label from a destination dictionary."""
-    if where["route"] == "direct":
-        return str(where["model"])
-    reviewer = where["reviewer"]
-    if reviewer != UNSET:
-        return str(reviewer)
-    return f"{where.get('main') or UNSET} (profile default)"
+def reviewer_model_text(where, *, show_profile_default=True):
+    """Return reviewer model label; strict legacy format by default, tolerant short label when False."""
+    if show_profile_default:
+        if where["route"] == "direct":
+            return str(where["model"])
+        reviewer = where["reviewer"]
+        if reviewer != UNSET:
+            return str(reviewer)
+        return f"{where.get('main') or UNSET} (profile default)"
+    if not isinstance(where, dict):
+        return UNSET
+    if where.get("route") == "direct":
+        return str(where.get("model") or UNSET)
+    raw_reviewer = str(where.get("reviewer") or "")
+    if not raw_reviewer or raw_reviewer == UNSET:
+        return str(where.get("main") or UNSET)
+    return raw_reviewer
 
 
 def grant_command(workdir, cfg, globs=(), hermes_profile=None):

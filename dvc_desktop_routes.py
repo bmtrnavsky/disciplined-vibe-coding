@@ -15,25 +15,14 @@ if _SCRIPTS_DIR not in sys.path:
 import dvc_consent  # noqa: E402
 
 
-def _reviewer_label(destination):
-    """Return a short reviewer model label from a consent destination dict."""
-    if not isinstance(destination, dict):
-        return dvc_consent.UNSET
-    if destination.get("route") == "direct":
-        return str(destination.get("model") or dvc_consent.UNSET)
-    raw_reviewer = str(destination.get("reviewer") or "")
-    if not raw_reviewer or raw_reviewer == dvc_consent.UNSET:
-        return str(destination.get("main") or dvc_consent.UNSET)
-    return raw_reviewer
-
-
 def _safe_request_item(request):
     """Project one pending consent request to read-only display metadata."""
     return {
         "id": str(request["id"]),
         "created": int(request.get("created") or 0),
         "repo": str(request.get("repo") or ""),
-        "reviewer": _reviewer_label(request.get("destination")),
+        "reviewer": dvc_consent.reviewer_model_text(
+            request.get("destination"), show_profile_default=False),
         "allow": list(request.get("allow") or []),
     }
 

@@ -154,7 +154,7 @@ def changed_since(before: dict, after: dict) -> dict:
 
 
 def _git(workdir, arguments, timeout=60):
-    """Run git in workdir; return CompletedProcess or None when unavailable."""
+    """Run git in workdir; return CompletedProcess or None when unavailable so review planning works without git (kept separate from dvc_cleancode._git)."""
     path = os.pathsep.join(dvc_hermes._safe_path_folders(workdir))
     git = shutil.which("git", path=path)
     if not git:
