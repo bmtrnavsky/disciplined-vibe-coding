@@ -214,8 +214,8 @@ class DesktopHandler(BaseHTTPRequestHandler):
             if dvc_consent.fingerprint(where) != entry["fingerprint"]:
                 dvc_consent.discard_stale(
                     request_id, actor="local", via="desktop",
-                    reason="the destination changed")
-                refused.append("the destination changed; run request again")
+                    reason=dvc_consent.DESTINATION_CHANGED_REASON)
+                refused.append(dvc_consent.DESTINATION_CHANGED_TEXT)
                 continue
             repo = dvc_consent.repo_path(request["workdir"])
             current_fingerprint = dvc_consent.fingerprint(where)

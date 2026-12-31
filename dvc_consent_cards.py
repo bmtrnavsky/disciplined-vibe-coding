@@ -311,7 +311,7 @@ def _real_request(request, cache=None, now=None):
     if dvc_consent.fingerprint(where) != request["fingerprint"]:
         dvc_consent.discard_stale(
             request["id"], actor="gateway", via="telegram",
-            reason="the destination changed")
+            reason=dvc_consent.DESTINATION_CHANGED_REASON)
         return None, False
     repo = dvc_consent.repo_path(request["workdir"])
     allow = dvc_consent.normalize_allow(request.get("allow", []))
@@ -1192,8 +1192,8 @@ def _prompt_groups_for_consents(requests):
         if dvc_consent.fingerprint(where) != request["fingerprint"]:
             dvc_consent.discard_stale(
                 request["id"], actor="consents", via="consents",
-                reason="the destination changed")
-            notes.append(f"{request['repo']}: the destination changed; run request again")
+                reason=dvc_consent.DESTINATION_CHANGED_REASON)
+            notes.append(f"{request['repo']}: {dvc_consent.DESTINATION_CHANGED_TEXT}")
             continue
         repo = dvc_consent.repo_path(request["workdir"])
         key = (os.path.normcase(repo), dvc_consent.fingerprint(where))

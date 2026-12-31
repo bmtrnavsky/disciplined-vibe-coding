@@ -47,6 +47,11 @@ BATCH_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 GRANT_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 CARD_WAIT_SECONDS = 12
 HERMES_UNAVAILABLE_TEXT = "Hermes didn't answer, tap again."
+ALREADY_ANSWERED_TEXT = "This request was already answered or is unknown."
+FOLDER_CHANGED_REASON = "the folder changed"
+FOLDER_CHANGED_TEXT = FOLDER_CHANGED_REASON + "; run request again"
+DESTINATION_CHANGED_REASON = "the destination changed"
+DESTINATION_CHANGED_TEXT = DESTINATION_CHANGED_REASON + "; run request again"
 
 
 class NeedsConsent(Exception):
@@ -534,16 +539,24 @@ def _request_lock():
     return dvc_lock.FileLock(consent_dir() / "requests.lock", blocking=True)
 
 
-def _load_pending(request_id):
-    """The pending request for one id, or raise RequestRefused."""
+def _live_request(request_id):
+    """Return ``(request, pending_path, used_path)`` if still pending and readable, else None."""
     used_path = used_dir() / f"{request_id}.json"
     pending_path = pending_dir() / f"{request_id}.json"
     if used_path.exists() or not pending_path.is_file():
-        raise RequestRefused("This request was already answered or is unknown.")
+        return None
     request = _read_request(pending_path)
     if request is None or request["id"] != request_id:
-        raise RequestRefused("This request was already answered or is unknown.")
+        return None
     return request, pending_path, used_path
+
+
+def _load_pending(request_id):
+    """The pending request for one id, or raise RequestRefused."""
+    live = _live_request(request_id)
+    if live is None:
+        raise RequestRefused(ALREADY_ANSWERED_TEXT)
+    return live
 
 
 def _read_destination(cfg, workdir, cache=None):
@@ -588,18 +601,15 @@ def _mark_stale(request, pending_path, used_path, *, actor, via, reason):
 
 
 def discard_stale(request_id, *, actor="gateway", via="telegram",
-                  reason="the destination changed"):
+                  reason=DESTINATION_CHANGED_REASON):
     """Mark one pending request stale under the lock if it still exists."""
     if not request_id_valid(request_id):
         return None
     with _request_lock():
-        used_path = used_dir() / f"{request_id}.json"
-        pending_path = pending_dir() / f"{request_id}.json"
-        if used_path.exists() or not pending_path.is_file():
+        live = _live_request(request_id)
+        if live is None:
             return None
-        request = _read_request(pending_path)
-        if request is None or request["id"] != request_id:
-            return None
+        request, pending_path, used_path = live
         return _mark_stale(request, pending_path, used_path,
                            actor=actor, via=via, reason=reason)
 
@@ -612,20 +622,20 @@ def approve_request(request_id, *, actor, via, workdir_override=None):
     a pending file.
     """
     if not request_id_valid(request_id):
-        raise RequestRefused("This request was already answered or is unknown.")
+        raise RequestRefused(ALREADY_ANSWERED_TEXT)
     with _request_lock():
         request, pending_path, used_path = _load_pending(request_id)
         effective_workdir = workdir_override or request["workdir"]
         real_repo = repo_path(effective_workdir)
         if os.path.normcase(real_repo) != os.path.normcase(request["repo"]):
             _mark_stale(request, pending_path, used_path,
-                        actor=actor, via=via, reason="the folder changed")
-            raise RequestRefused("the folder changed; run request again")
+                        actor=actor, via=via, reason=FOLDER_CHANGED_REASON)
+            raise RequestRefused(FOLDER_CHANGED_TEXT)
         where = _read_destination(request["cfg"], effective_workdir)
         if fingerprint(where) != request["fingerprint"]:
             _mark_stale(request, pending_path, used_path,
-                        actor=actor, via=via, reason="the destination changed")
-            raise RequestRefused("the destination changed; run request again")
+                        actor=actor, via=via, reason=DESTINATION_CHANGED_REASON)
+            raise RequestRefused(DESTINATION_CHANGED_TEXT)
         grant = save_grant(effective_workdir, where,
                            normalize_allow(request["allow"]), until=None)
         used = dict(request, used={
@@ -641,7 +651,7 @@ def approve_request(request_id, *, actor, via, workdir_override=None):
 def deny_request(request_id, *, actor, via):
     """Deny one pending request; no grant is written."""
     if not request_id_valid(request_id):
-        raise RequestRefused("This request was already answered or is unknown.")
+        raise RequestRefused(ALREADY_ANSWERED_TEXT)
     with _request_lock():
         request, pending_path, used_path = _load_pending(request_id)
         used = dict(request, used={
@@ -673,25 +683,20 @@ def approve_group(group, *, actor, via, cache=None):
         for request_id in group.get("request_ids") or []:
             if not request_id_valid(request_id):
                 refused.append({"request": str(request_id),
-                                "reason": "This request was already answered or is unknown."})
+                                "reason": ALREADY_ANSWERED_TEXT})
                 continue
-            used_path = used_dir() / f"{request_id}.json"
-            pending_path = pending_dir() / f"{request_id}.json"
-            if used_path.exists() or not pending_path.is_file():
+            live = _live_request(request_id)
+            if live is None:
                 refused.append({"request": request_id,
-                                "reason": "This request was already answered or is unknown."})
+                                "reason": ALREADY_ANSWERED_TEXT})
                 continue
-            request = _read_request(pending_path)
-            if request is None or request["id"] != request_id:
-                refused.append({"request": request_id,
-                                "reason": "This request was already answered or is unknown."})
-                continue
+            request, pending_path, used_path = live
             real_repo = repo_path(request["workdir"])
             if expected_repo and os.path.normcase(real_repo) != os.path.normcase(expected_repo):
                 _mark_stale(request, pending_path, used_path,
-                            actor=actor, via=via, reason="the folder changed")
+                            actor=actor, via=via, reason=FOLDER_CHANGED_REASON)
                 refused.append({"request": request_id,
-                                "reason": "the folder changed; run request again"})
+                                "reason": FOLDER_CHANGED_TEXT})
                 continue
             try:
                 where = _read_destination(request["cfg"], request["workdir"], cache)
@@ -703,9 +708,9 @@ def approve_group(group, *, actor, via, cache=None):
             if (fingerprint(where) != request["fingerprint"]
                     or request["fingerprint"] != expected_fp):
                 _mark_stale(request, pending_path, used_path,
-                            actor=actor, via=via, reason="the destination changed")
+                            actor=actor, via=via, reason=DESTINATION_CHANGED_REASON)
                 refused.append({"request": request_id,
-                                "reason": "the destination changed; run request again"})
+                                "reason": DESTINATION_CHANGED_TEXT})
                 continue
             claimed.append((request, real_repo, where, used_path, pending_path))
         if not claimed:
@@ -739,19 +744,14 @@ def deny_group(group, *, actor, via):
         for request_id in group.get("request_ids") or []:
             if not request_id_valid(request_id):
                 refused.append({"request": str(request_id),
-                                "reason": "This request was already answered or is unknown."})
+                                "reason": ALREADY_ANSWERED_TEXT})
                 continue
-            used_path = used_dir() / f"{request_id}.json"
-            pending_path = pending_dir() / f"{request_id}.json"
-            if used_path.exists() or not pending_path.is_file():
+            live = _live_request(request_id)
+            if live is None:
                 refused.append({"request": request_id,
-                                "reason": "This request was already answered or is unknown."})
+                                "reason": ALREADY_ANSWERED_TEXT})
                 continue
-            request = _read_request(pending_path)
-            if request is None or request["id"] != request_id:
-                refused.append({"request": request_id,
-                                "reason": "This request was already answered or is unknown."})
-                continue
+            request, pending_path, used_path = live
             used = dict(request, used={
                 "at": int(time.time()), "by": actor, "via": via,
                 "outcome": "denied", "grant": None})
