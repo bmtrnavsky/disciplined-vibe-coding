@@ -1,0 +1,11 @@
+{
+  "name": "disciplined-vibe-coding",
+  "label": "Disciplined Vibe Coding",
+  "description": "Read-only waiting approval feed for DVC desktop notifications.",
+  "version": "0.5.0",
+  "tab": {
+    "path": "/disciplined-vibe-coding",
+    "hidden": true
+  },
+  "api": "plugin_api.py"
+}

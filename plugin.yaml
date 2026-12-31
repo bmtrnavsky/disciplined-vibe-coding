@@ -8,3 +8,7 @@ tags: [coding, skill, planning, testing, verification]
 contents:
   - __init__.py
   - dvc_consent_cards.py
+  - dvc_desktop_routes.py
+  - dashboard/manifest.json
+  - dashboard/plugin_api.py
+  - desktop/plugin.js
