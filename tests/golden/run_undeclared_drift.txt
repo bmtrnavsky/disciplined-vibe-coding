@@ -83,6 +83,16 @@ report: <tmp>/work/.pipeline/run-report.md
       "alternatives"
     ],
     "failures_total": 0
+  },
+  "selection": {
+    "sent_code": [
+      "out.txt"
+    ],
+    "withheld_code": [],
+    "withheld_other": [],
+    "left_out": [],
+    "partial": false,
+    "code_total": 1
   }
 }
 
@@ -91,6 +101,7 @@ report: <tmp>/work/.pipeline/run-report.md
 === work: packet file spec.lock
 === work: packet file to-spec.md
 === work: packet file build-log.txt
+=== work: packet file out.txt
 === work: .pipeline/plans/01-add-a-retry.md
 # Plan (micro: 3 bullets)
 
@@ -130,6 +141,11 @@ report: <tmp>/work/.pipeline/run-report.md
       {
         "bytes": <n>,
         "path": "build-log.txt",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
+        "path": "out.txt",
         "sha256": "<hex>"
       },
       {
@@ -192,6 +208,11 @@ report: <tmp>/work/.pipeline/run-report.md
       },
       {
         "bytes": <n>,
+        "path": "out.txt",
+        "sha256": "<hex>"
+      },
+      {
+        "bytes": <n>,
         "path": ".pipeline/outputs-inventory.txt",
         "sha256": "<hex>"
       }
@@ -229,7 +250,7 @@ Run: <run> - <date> - took <secs>s - workdir <tmp>/work
 - Spec: .pipeline/to-spec.md (locked sha256:<hex>)
   Rung: rung: micro-spec, reversible single-file change inside the workdir.
 - Plan: 01-add-a-retry.md in .pipeline/plans/
-- Build: `"<python>" -c "open('.pipeline/to-spec.md','ab').write(b'x')"` exited 0
+- Build: `"<python>" -c "open('.pipeline/to-spec.md','ab').write(b'x'); open('out.txt','w').write('built')"` exited 0
 - Outputs on disk: .pipeline/to-spec.md, .pipeline/spec.lock, .pipeline/goldfish.json, .pipeline/wayfinder.md, .pipeline/plans/01-add-a-retry.md, .pipeline/packets/<hex>/, .pipeline/reviews/goldfish/call-0001.json, .pipeline/reviews/goldfish/call-0002.json, .pipeline/run-report.md
 
 ## 2. What the goldfish objected to
@@ -329,11 +350,13 @@ x
 - G7: FAIL — spec changed mid-run (lock <hex> != current <hex>) with no declaration; declare it via `spec_lock.py declare --by NAME --why REASON`
 
 === work: build-log.txt
-$ "<python>" -c "open('.pipeline/to-spec.md','ab').write(b'x')"
+$ "<python>" -c "open('.pipeline/to-spec.md','ab').write(b'x'); open('out.txt','w').write('built')"
 exit: 0
 --- stdout ---
 --- stderr ---
 
+=== work: out.txt
+built
 === history: <hex>.json
 [
   {

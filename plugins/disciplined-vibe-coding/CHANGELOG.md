@@ -1,5 +1,95 @@
 # Changelog
 
+## 0.5.0 - 2026-12-30
+
+**You can approve a waiting repo from your phone or a local desktop page.** The
+terminal `grant` command and every existing guard stay as they were.
+
+- Added `scripts/dvc_consent.py request`: it writes only a waiting request in
+  `~/.dvc/consent/pending/`, never a grant, and exits `NEEDS CONSENT` (4); exit
+  0 means a valid approval already covers that repo and destination. It takes
+  no `--until`.
+- Added phone cards through Hermes's own Telegram bot (`dvc_consent_cards.py`,
+  registered by a guarded lazy call in `__init__.py`): one card covers the
+  waiting repos with **Approve all**, **Review each** and **Deny**; batching
+  waits for a quiet window; only a sender the gateway's allowlist admits, in
+  the home chat, can tap; restart-safe button state lives on disk and still
+  pending batches are re-posted once after a gateway restart. Approved cards
+  carry **Revoke `<repo>`** buttons, and `/consents` lists or revokes by id. No
+  bot token is stored in this pack or read from `TELEGRAM_BOT_TOKEN`.
+- Added `scripts/dvc_consent_desktop.py`: a 127.0.0.1-only localhost prompt
+  with one random one-time path, Host/Origin checks, POST-only decisions, and
+  the same approval code and checks; no bot, no token.
+- Added `docs/HERMES-APPROVAL-CARD-API.md`: an upstream request for a
+  first-class approval-card API, marked **not filed**. The adapter is an
+  isolated temporary bridge; when Hermes lacks the internals it logs an ERROR,
+  writes `~/.dvc/consent/adapter-status.json`, and `request` says phone approval
+  is not available while terminal `grant` still works.
+- Added card events in `~/.dvc/consent/events.log`; the model-send `log` keeps
+  its existing shape. Tests now include adversarial agent/no-TTY paths and
+  Hypothesis property tests (Hypothesis is test-only, in
+  `tests/requirements-test.txt`).
+
+**The unattended review now asks first, and works across installs, profiles and
+parallel agents.** It sends nothing until you approve the repo once, at a
+terminal, and it sends less than before.
+
+What may need a change from you:
+
+- **First run on each repo** ends `NEEDS CONSENT` (exit 4). Run the `grant`
+  command it prints, then `--review-only`. The run is not recorded as FAILED.
+- **Only what `--build` creates or changes is reviewed by default.** Before,
+  every file in the work folder was. Add `--since REF` to review tracked files
+  that differ from REF (committed or not), and `--include GLOB` for new files git
+  does not track — only where a pattern you approved with `--allow` matches.
+- **No code to review** ends `NO CODE` (exit 6), not a pass and not FAILED; it
+  prints the exact rerun command. Withheld or unapproved files are named in the
+  local report, and the run ends `PARTLY REVIEWED` (exit 9) when any code was
+  withheld or left out.
+- **Hermes keys** must be in the profile's `.env` or saved by `hermes auth`.
+  Your shell's environment variables, proxy settings included, no longer reach
+  the reviewer.
+- **Main model.** With `auxiliary.dvc_reviewer` unset, the profile's main model
+  is part of the approval. Changing only `fallback_providers` does not ask
+  again.
+
+- Added: `scripts/dvc_consent.py` (`grant`, `revoke`, `list`). One approval per
+  repo and destination owner, covering all its git worktrees; another program's
+  approval is never replaced. Approvals, history and parked work use the real
+  home folder even if a program changes `HOME`.
+- Added: `dvc_run.py --review-only`, which reviews a parked run without
+  rebuilding it, plus `--since`, `--include`, `--hermes-profile PATH`, and
+  `--fresh` over a rejected file.
+- Added: a log of every send, with file hashes and the program that started the
+  run, in `~/.dvc/consent/log`; approvals and parked state are written
+  atomically.
+- Agents cannot approve: `grant` refuses when an agent program's environment
+  marker is detected. This stops accidents, not a determined agent.
+- Concurrency: one run per folder, using an OS lock that disappears if the
+  process dies; the second run exits `BUSY` (exit 8) and says to use its own
+  worktree. Separate worktrees run in parallel, and nested git repositories such
+  as `.claude/worktrees/*` are skipped whole so workers never see each other's
+  files.
+- Setup: a restricted sandbox that cannot write DVC's state folder or start
+  `hermes` stops before Build as `SETUP NEEDED` (exit 7), not FAILED. A plain
+  clone uses a named profile's reviewer with `--hermes-profile PATH`; the direct
+  route is never chosen silently, and no route stops before Build with the exact
+  command that works.
+- Times are shown in the computer's local time, not US Central.
+- Security: ignored files, nested-repo files, files with secret-like names and
+  files whose text looks like a secret are no longer sent, whatever flags are
+  used. The secret check has fewer false alarms on ordinary code and is still a
+  tripwire, not a guarantee.
+- Security: `hermes` is started with a short list of environment variables
+  instead of all of them.
+
+**Separate change (hooks, not registered by the plugin).** Two optional stdlib
+hooks in `hooks/`, switched off until a profile's `hooks:` config names them
+(see `HOOKS.md`): `dvc_start.py` (`pre_llm_call`) nudges a coding job to load
+DVC's main skill; `dvc_done.py` (`pre_tool_call` on `kanban_complete`) refuses a
+done-claim when code changed and fresh stage logs are missing, and after three
+refusals tells the agent to block the card. The plugin registers neither.
+
 ## 0.4.0 - 2026-12-23
 
 **If you use 0.3.0 to 0.3.5, update.** Those versions can leak the reviewer API

@@ -2,7 +2,7 @@
 name: disciplined-vibe-coding
 description: Run any coding task through Intake, Define, Economy gate, Plan, Teardown, Build, Verify, Commit — with Wayfinder tracking riding along. Use at the start of any build, fix, or multi-session project.
 phase: Any
-version: 0.4.0
+version: 0.5.0
 ---
 
 # Disciplined vibe-coding pipeline — end to end
@@ -177,6 +177,18 @@ That gap is stated, not implied. An autonomous run has no human and no
 pre-build plan it did not write itself, so it substitutes the post-build
 drift review. Interactive sessions carry the pre-build gate because that
 is where a plan worth reviewing exists.
+
+**Consent to send.** The unattended review sends files, so the user approves
+each repo once. It sees what `--build` creates or changes, plus the spec, plan
+and build log; with `--since REF` it also reviews tracked files differing from
+REF, and with `--include GLOB` untracked files only where an approved `--allow`
+pattern matches. When the repo has no valid approval, run
+`python scripts/dvc_consent.py request --workdir PATH` yourself at the start of
+the card: it writes a waiting request and exits NEEDS CONSENT (4). Never run
+`dvc_consent.py grant` yourself; the approval is the user's. A run that ends
+NEEDS CONSENT (exit 4) has not failed: block the card for input and give the
+user the commands the run printed (the phone card appears when the Hermes
+gateway is running; otherwise run the terminal grant).
 
 **Which model reviews (Hermes).** Hermes makes the unattended review call, so any
 model this profile can use will do and DVC needs no key. Never ask for one. With

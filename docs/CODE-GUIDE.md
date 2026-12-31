@@ -10,30 +10,37 @@ stops at the first check that fails.
 | `scripts/dvc_run.py` | The unattended run: one job in, one report out. No human input. |
 | `scripts/dvc_gates.py` | The machine checks (gates G1–G7) and the list of things no machine can check. |
 | `scripts/dvc_goldfish.py` | The blind review: builds the packet, asks the model, applies the stop rules. |
+| `scripts/dvc_consent.py` | The user's approval per repo, needed before anything is sent: `grant`, `request`, `revoke`, `list`, the pending/used request store and card events (`~/.dvc/consent`). `request` writes only a pending file and exits NEEDS CONSENT (4). |
+| `dvc_consent_cards.py` | The isolated Hermes Telegram adapter: approval cards through the gateway's own bot, allowlist-checked taps and `/consents`, batch and revoke buttons, disk-backed state; fails loudly to `adapter-status.json` when Hermes lacks the host internals. |
+| `scripts/dvc_consent_desktop.py` | The localhost-only desktop prompt (127.0.0.1, random path, POST-only) using the same approval code; no bot and no token. |
+| `scripts/dvc_select.py` | Which files may be sent: what the build changed, `--since`/`--include` scoped by the grant, nested-repo skip, ignore rules, secret names and the secret tripwire. |
+| `scripts/dvc_env.py` | The account's real home folder (even if `HOME` changed) and which agent program started the process. |
+| `scripts/dvc_lock.py` | The one-run-per-folder OS lock and the lock that keeps audit lines whole. |
 | `scripts/dvc_hermes.py` | Asks Hermes to make the review call when DVC is a Hermes plugin. The other end, `hermes dvc-review`, is in `__init__.py`. |
 | `scripts/dvc_report.py` | Writes the run report and the run history (`~/.dvc/history`, with a copy in the workdir); holds the symlink-safe writer. |
 | `scripts/dvc_stage.py` | Records stage results in interactive sessions and checks none were skipped. |
 | `scripts/dvc_tickets.py` | Blocks ticket publishing unless a named person approved that exact plan. |
 | `scripts/dvc_cleancode.py` | Advice on new or changed Python functions. Never a gate. The rules: `plugins/disciplined-vibe-coding/references/clean-code.md`. |
 | `spec_lock.py` | Hashes the spec at Define and records declared changes to it. |
-| `__init__.py` | Registers the skills with the plugin host. |
+| `__init__.py` | Registers the skills with the plugin host, the reviewer model slot, the `dvc-review` command, and the guarded consent-card registration. |
 | `scripts/selfcheck.sh` | Looks for required wording in files. It does not test behaviour. |
-| `scripts/update.sh`, `hooks/readcheck.sh` | Install update and read-check helpers. |
+| `scripts/update.sh`, `hooks/readcheck.sh`, `hooks/dvc_start.py`, `hooks/dvc_done.py` | Install update and optional hooks (all switched off; see `HOOKS.md`). |
 | `tests/dvc_behavioural.py` | The real test suite. `tests/golden/` holds recorded output. |
 
 ## The order a run follows (`dvc_run.py`)
 
 | Step | What happens | Stops with |
 |---|---|---|
-| Start | Refuse if the last run here FAILED (a crash or Ctrl-C counts) or history was tampered with (`--fresh` overrides). | exit 3 |
+| Start | Refuse if the last run here FAILED (a crash or Ctrl-C counts) or history was tampered with (`--fresh` overrides); take the one-run-per-folder OS lock (`BUSY` if another run holds it). | exit 3 or 8 |
 | Grill check | An unanswered grill round for this job, or answered rounds with no grilled spec, means a person is needed. | exit 4 |
+| Setup check | The state folder is writable and, when Hermes is the route, `hermes` can start. | exit 7 |
 | Define | Write the spec (or keep a grilled one) and lock its hash. | exit 1 |
 | Rung ceiling | A spec bigger than micro-spec is out of scope. | exit 5 |
 | **G1** spec locked | The spec records this job and still matches the lock. | exit 1 |
 | **G2** rung declared | The spec names a rung on the ladder. | exit 1 |
 | Plan, **G3** plan shaped | Write the plan; check it has the required shape. | exit 1 |
-| Build, **G5** proof green | Run `--build`. No command: exit 2. Failure or timeout: exit 1. | exit 1 or 2 |
-| Teardown, **G4** review pass | The goldfish reviews the spec, plan and build output. | exit 1 |
+| Build, **G5** proof green | Run `--build`. No command: exit 2. Failure or timeout: exit 1. If no code file is in the review set, stop before any model call as NO CODE. | exit 1, 2 or 6 |
+| Teardown, **G4** review pass | The goldfish reviews the spec, plan, build output and review set. Without the user's approval nothing is sent and the run parks (NEEDS CONSENT); withheld or left-out code ends PARTLY REVIEWED. | exit 1, 4 or 9 |
 | **G6** done-claim mapped | G1–G5 are all recorded PASS. | exit 1 |
 | **G7** spec stable | The spec is unchanged, or the change was declared outside Build. | exit 1 |
 | End | Every exit after "Start" writes `.pipeline/run-report.md`. | exit 0 on success |

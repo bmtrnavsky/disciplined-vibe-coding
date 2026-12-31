@@ -24,6 +24,7 @@ for _p in (str(ROOT), str(ROOT / "scripts")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import dvc_consent  # noqa: E402
 import dvc_gates  # noqa: E402
 import dvc_goldfish  # noqa: E402
 import dvc_report  # noqa: E402
@@ -195,12 +196,14 @@ def run_review_error(session):
 
 
 def run_undeclared_drift(session):
-    session.run(build=f"{PY} -c \"open('.pipeline/to-spec.md','ab').write(b'x')\"")
+    session.run(build=(f"{PY} -c \"open('.pipeline/to-spec.md','ab').write(b'x'); "
+                       f"open('out.txt','w').write('built')\""))
 
 
 def run_self_declared_drift(session):
     """The build changes the spec and declares it itself."""
-    build = (f"{PY} -c \"open('.pipeline/to-spec.md','ab').write(b'x')\" && "
+    build = (f"{PY} -c \"open('.pipeline/to-spec.md','ab').write(b'x'); "
+             f"open('out.txt','w').write('built')\" && "
              f"{PY} \"{ROOT / 'spec_lock.py'}\" --workdir . declare "
              "--by builder --why convenient")
     session.run(build=build)
@@ -406,12 +409,23 @@ SCENARIOS = {name: fn for name, fn in globals().items()
 def play(name):
     """Run one scenario in a fresh directory and return its transcript."""
     tmp = Path(tempfile.mkdtemp(prefix="dvc-golden-"))
-    env = {k: v for k, v in os.environ.items() if not k.startswith("DVC_")}
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("DVC_", "ANTIGRAVITY_", "CODE_"))
+           and not k.startswith(("CODEX_", "CLAUDE_CODE_"))
+           and k not in ("CLAUDECODE", "AI_AGENT", "HERMES_AGENT",
+                         "_HERMES_GATEWAY", "HERMES_KANBAN_TASK",
+                         "HERMES_DELEGATED_CHILD_CONTEXT")}
     env.update(DVC_HISTORY_DIR=str(tmp / "history"), DVC_TEST_MODE="1",
-               DVC_GOLDFISH_STUB="P,P", DVC_BUILD_TIMEOUT="60")
+               DVC_GOLDFISH_STUB="P,P", DVC_BUILD_TIMEOUT="60",
+               HERMES_REAL_HOME=str(tmp / "home"))
     try:
         with mock.patch.dict(os.environ, env, clear=True):
             session = Session(tmp)
+            # The runner needs a standing approval, as a person would give it.
+            dvc_consent.save_grant(
+                session.work,
+                dvc_consent.destination(dvc_goldfish._config(test_mode=True),
+                                        session.work))
             SCENARIOS[name](session)
             session.dump_saved_files()
             return session.transcript()

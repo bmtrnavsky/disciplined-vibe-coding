@@ -9,7 +9,9 @@ command. Hermes makes the model call and holds the keys; no key is ever here.
 """
 
 import json
+import logging
 import sys
+import time
 from pathlib import Path
 
 REVIEWER_TASK = "dvc_reviewer"  # settings: auxiliary.dvc_reviewer
@@ -63,3 +65,35 @@ def register(ctx):
     # An older Hermes has no model slots for plugins; the skills still work.
     if hasattr(ctx, "register_auxiliary_task"):
         _register_reviewer(ctx)
+    _register_consent_cards(ctx)
+
+
+def _register_consent_cards(ctx):
+    """Attach phone approval cards when this Hermes exposes the host internals."""
+    try:
+        from .dvc_consent_cards import register_consent_cards
+    except Exception as exc:  # an older Hermes without the SDK, or a broken install
+        logging.getLogger("gateway.dvc_consent_cards").error(
+            "DVC consent cards unavailable: %s; terminal grant still works", type(exc).__name__)
+        _write_consent_status(exc)
+        return
+    try:
+        register_consent_cards(ctx)
+    except Exception as exc:
+        logging.getLogger("gateway.dvc_consent_cards").error(
+            "DVC consent cards failed to register: %s; terminal grant still works",
+            type(exc).__name__)
+        _write_consent_status(exc)
+
+
+def _write_consent_status(exc):
+    try:
+        scripts = str(Path(__file__).resolve().parent / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        import dvc_consent
+        dvc_consent._atomic_json(dvc_consent.consent_dir() / "adapter-status.json",
+            {"available": False, "reason": type(exc).__name__ + ": " + str(exc),
+             "boot_id": "", "chat_id": "", "updated": int(time.time())})
+    except Exception:
+        pass

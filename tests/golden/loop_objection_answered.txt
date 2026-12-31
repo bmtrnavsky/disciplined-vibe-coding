@@ -91,6 +91,16 @@ goldfish loop: PASS STUB — no model consulted -- 2 rounds, 1 objection(s) answ
       "alternatives"
     ],
     "failures_total": 1
+  },
+  "selection": {
+    "sent_code": [
+      "out.txt"
+    ],
+    "withheld_code": [],
+    "withheld_other": [],
+    "left_out": [],
+    "partial": false,
+    "code_total": 1
   }
 }
 
