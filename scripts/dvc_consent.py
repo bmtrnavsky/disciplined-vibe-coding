@@ -45,6 +45,7 @@ CARD_PREFIX = "dvcconsent"
 REQUEST_ID_RE = re.compile(r"^[0-9a-f]{16}$")
 BATCH_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 GRANT_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+HERMES_UNAVAILABLE_TEXT = "Hermes didn't answer, tap again."
 
 
 class NeedsConsent(Exception):
@@ -62,6 +63,10 @@ class NeedsConsent(Exception):
 
 class RequestRefused(Exception):
     """An approval request cannot be answered: unknown, used, or stale."""
+
+
+class LookupUnavailable(Exception):
+    """Hermes settings could not be read; the request stays waiting."""
 
 
 # ---------- where grants live, and what a repo is ----------
@@ -547,12 +552,21 @@ def _load_pending(request_id):
     return request, pending_path, used_path
 
 
-def _where_or_none(cfg, workdir, cache=None):
+def _read_destination(cfg, workdir, cache=None):
+    """Compute destination or raise LookupUnavailable when Hermes cannot answer."""
     try:
         if cache is None:
             return destination(cfg, workdir)
         return destination(cfg, workdir, cache)
-    except Exception:
+    except (dvc_hermes.HermesReviewError, OSError) as exc:
+        raise LookupUnavailable(HERMES_UNAVAILABLE_TEXT) from exc
+
+
+def _where_or_none(cfg, workdir, cache=None):
+    """Compute destination or return None when settings cannot be read."""
+    try:
+        return _read_destination(cfg, workdir, cache)
+    except LookupUnavailable:
         return None
 
 
@@ -621,8 +635,8 @@ def approve_request(request_id, *, actor, via, workdir_override=None):
             _mark_stale(request, pending_path, used_path,
                         actor=actor, via=via, reason="the folder changed")
             raise RequestRefused("the folder changed; run request again")
-        where = _where_or_none(request["cfg"], effective_workdir)
-        if where is None or fingerprint(where) != request["fingerprint"]:
+        where = _read_destination(request["cfg"], effective_workdir)
+        if fingerprint(where) != request["fingerprint"]:
             _mark_stale(request, pending_path, used_path,
                         actor=actor, via=via, reason="the destination changed")
             raise RequestRefused("the destination changed; run request again")
@@ -691,9 +705,14 @@ def approve_group(group, *, actor, via, cache=None):
                 refused.append({"request": request_id,
                                 "reason": "the folder changed; run request again"})
                 continue
-            where = _where_or_none(request["cfg"], request["workdir"], cache)
-            if (where is None
-                    or fingerprint(where) != request["fingerprint"]
+            try:
+                where = _read_destination(request["cfg"], request["workdir"], cache)
+            except LookupUnavailable:
+                refused.append({"request": request_id,
+                                "reason": HERMES_UNAVAILABLE_TEXT,
+                                "transient": True})
+                return {"grant": None, "refused": refused, "transient": True}
+            if (fingerprint(where) != request["fingerprint"]
                     or request["fingerprint"] != expected_fp):
                 _mark_stale(request, pending_path, used_path,
                             actor=actor, via=via, reason="the destination changed")

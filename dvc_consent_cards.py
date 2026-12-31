@@ -33,6 +33,7 @@ BATCH_MAX_WAIT_SECONDS = 10
 MAX_REPO_LINES = 12
 MAX_CARD_TEXT = 4096
 CARD_EDIT_BACKOFF_SECONDS = (2, 4, 8, 16, 32, 60)
+LOOKUP_BACKOFF_SECONDS = (0, 2, 4, 8, 16, 32, 60)
 LOCAL_PLATFORMS = {"", "local", "cli", "tui", "desktop"}
 CHECKING_TEXT = "Checking..."
 STILL_WORKING_TEXT = "Still working on your last tap. Check the card."
@@ -42,6 +43,8 @@ _BOOT_ID = os.urandom(4).hex()
 _BRIDGE = None
 _WATCH_TASK = None
 _CTX = None
+_LOOKUP_LOCK = threading.Lock()
+_LOOKUP_RETRIES = {}
 
 
 @dataclass
@@ -253,18 +256,57 @@ def _is_broad_pattern(pattern):
     return all(set(seg) <= {"*"} for seg in segments) or segments[-1] == "*.*"
 
 
-def _real_request(request, cache=None):
+def _lookup_ready(request_id, now):
+    """True when a request may retry reading Hermes settings at ``now``."""
+    with _LOOKUP_LOCK:
+        entry = _LOOKUP_RETRIES.get(request_id)
+        if entry is None:
+            return True
+        return now >= entry["next_retry"]
+
+
+def _record_lookup_failure(request_id, now):
+    """Schedule the next Hermes lookup retry with a growing delay."""
+    with _LOOKUP_LOCK:
+        previous = _LOOKUP_RETRIES.get(request_id)
+        attempts = (previous["attempts"] + 1) if previous else 1
+        delay = LOOKUP_BACKOFF_SECONDS[
+            min(attempts - 1, len(LOOKUP_BACKOFF_SECONDS) - 1)]
+        _LOOKUP_RETRIES[request_id] = {
+            "attempts": attempts,
+            "next_retry": now + delay,
+        }
+
+
+def _clear_lookup_retry(request_id):
+    """Clear backoff state after Hermes settings were read successfully."""
+    with _LOOKUP_LOCK:
+        _LOOKUP_RETRIES.pop(request_id, None)
+
+
+def _real_request(request, cache=None, now=None):
     """Recompute real folder, destination and patterns for one pending request.
 
-    Discards the request as stale when the real destination cannot be read or
-    no longer matches the stored fingerprint.
+    Keeps the request waiting on transient lookup errors with growing retry
+    delay; discards it as stale only after a successful read shows a change.
     """
-    where = dvc_consent._where_or_none(request["cfg"], request["workdir"], cache)
-    if where is None or dvc_consent.fingerprint(where) != request["fingerprint"]:
+    current_time = time.time() if now is None else now
+    if not _lookup_ready(request["id"], current_time):
+        return None, True
+    try:
+        where = dvc_consent._read_destination(
+            request["cfg"], request["workdir"], cache)
+    except dvc_consent.LookupUnavailable:
+        _record_lookup_failure(request["id"], current_time)
+        logger.warning("dvc_consent_card lookup unavailable request=%s; keeping waiting",
+                       request["id"])
+        return None, True
+    _clear_lookup_retry(request["id"])
+    if dvc_consent.fingerprint(where) != request["fingerprint"]:
         dvc_consent.discard_stale(
             request["id"], actor="gateway", via="telegram",
             reason="the destination changed")
-        return None
+        return None, False
     repo = dvc_consent.repo_path(request["workdir"])
     allow = dvc_consent.normalize_allow(request.get("allow", []))
     return {
@@ -274,17 +316,20 @@ def _real_request(request, cache=None):
         "fingerprint": dvc_consent.fingerprint(where),
         "owner": dvc_consent._owner(where),
         "allow": allow,
-    }
+    }, False
 
 
-def _groups_from_requests(requests):
+def _groups_from_requests(requests, now=None, *, track_deferred=False):
     """Build card group snapshots strictly from real folder, destination and patterns."""
     # Per-build cache only: each profile setting is read once per card build.
     # Taps stay uncached so the destination is checked fresh on every tap.
     cache = {}
     grouped = {}
+    deferred = False
     for request in requests:
-        real = _real_request(request, cache)
+        real, was_deferred = _real_request(request, cache, now=now)
+        if was_deferred:
+            deferred = True
         if real is None:
             continue
         key = (os.path.normcase(real["repo"]), real["fingerprint"])
@@ -297,9 +342,15 @@ def _groups_from_requests(requests):
         combined = dvc_consent.combine_allow([item["allow"] for item in members])
         real_repo = newest["repo"]
         real_where = newest["where"]
-        real_terms = dvc_consent.terms(
-            real_repo, newest["request"]["cfg"], real_where,
-            newest["request"]["workdir"], combined, None, cache)
+        try:
+            real_terms = dvc_consent.terms(
+                real_repo, newest["request"]["cfg"], real_where,
+                newest["request"]["workdir"], combined, None, cache)
+        except (dvc_consent.dvc_hermes.HermesReviewError, OSError):
+            _record_lookup_failure(newest["request"]["id"],
+                                   time.time() if now is None else now)
+            deferred = True
+            continue
         groups.append({
             "repo": real_repo,
             "fingerprint": fp,
@@ -309,11 +360,13 @@ def _groups_from_requests(requests):
             "request_ids": sorted(item["request"]["id"] for item in members),
             "terms": real_terms,
         })
+    if track_deferred:
+        return groups, deferred
     return groups
 
 
 def _new_batch(requests, bridge, now):
-    groups = _groups_from_requests(requests)
+    groups = _groups_from_requests(requests, now=now)
     if not groups:
         return None
     batch = {
@@ -332,7 +385,7 @@ def _new_batch(requests, bridge, now):
     return _save_batch(batch)
 
 
-def _refresh_batch(batch):
+def _refresh_batch(batch, now=None):
     """Rebuild an unsent batch's snapshots from real pending request files."""
     if batch.get("message_ids"):
         return batch
@@ -349,7 +402,10 @@ def _refresh_batch(batch):
             request = dvc_consent._read_request(pending_path)
             if request is not None:
                 requests.append(request)
-    batch["groups"] = _groups_from_requests(requests)
+    groups, deferred = _groups_from_requests(requests, now=now, track_deferred=True)
+    if deferred and not groups:
+        return batch
+    batch["groups"] = groups
     return _save_batch(batch)
 
 
@@ -500,8 +556,15 @@ def _due_edit_retries(batches, now):
     return due
 
 
-def _rebuild_edit_keyboard(entry):
+def _rebuild_edit_keyboard(batch_id, entry):
     """Recreate the card keyboard saved with a pending card edit."""
+    kind = entry.get("keyboard_kind") or ""
+    if kind == "batch":
+        return _batch_keyboard(batch_id)
+    if kind.startswith("review:"):
+        index = kind.split(":", 1)[1]
+        if index.isdigit():
+            return _review_keyboard(batch_id, int(index))
     grant_ids = entry.get("grant_ids") or []
     if not grant_ids:
         return None
@@ -531,12 +594,13 @@ def _finish_edit_retry(batch_id, message_id, succeeded, now):
     _save_batch(batch)
 
 
-def _queue_pending_edit(batch, message_id, text, grant_ids, now):
+def _queue_pending_edit(batch, message_id, text, grant_ids, now, keyboard_kind=""):
     """Persist a failed result edit so later ticks retry only the card update."""
     pending_edits = batch.setdefault("pending_edits", {})
     pending_edits[str(message_id)] = {
         "text": str(text),
         "grant_ids": list(grant_ids),
+        "keyboard_kind": keyboard_kind,
         "retries": 0,
         "next_retry": int(now) + CARD_EDIT_BACKOFF_SECONDS[0],
     }
@@ -547,13 +611,15 @@ def _queue_pending_edit(batch, message_id, text, grant_ids, now):
                    batch["id"], message_id)
 
 
-def _apply_result_edit(bridge, batch, message_id, text, keyboard, grant_ids=()):
+def _apply_result_edit(bridge, batch, message_id, text, keyboard,
+                       grant_ids=(), keyboard_kind=""):
     """Apply a post-save card edit; retry once inline, then queue on failure."""
     if _try_edit(bridge, message_id, text, keyboard):
         return True
     if _try_edit(bridge, message_id, text, keyboard):
         return True
-    _queue_pending_edit(batch, message_id, text, grant_ids, time.time())
+    _queue_pending_edit(batch, message_id, text, grant_ids, time.time(),
+                        keyboard_kind=keyboard_kind)
     return False
 
 
@@ -581,7 +647,7 @@ def _prepare_watch(bridge, now):
     for batch in batches:
         if not batch.get("message_ids"):
             if batch["id"] not in new_ids:
-                batch = _refresh_batch(batch)
+                batch = _refresh_batch(batch, now=now)
             if not batch.get("groups") or not _batch_has_pending(batch):
                 continue
             sends.append((batch, False))
@@ -606,7 +672,7 @@ async def _watch_once(bridge, now=None, seat=None):
         for batch, resent in sends:
             await _try_send_batch(bridge, batch, resent=resent, now=now)
         for batch_id, message_id, entry in edit_retries:
-            keyboard = await asyncio.to_thread(_rebuild_edit_keyboard, entry)
+            keyboard = await asyncio.to_thread(_rebuild_edit_keyboard, batch_id, entry)
             try:
                 succeeded = bool(await _edit_message(
                     bridge, message_id, entry.get("text", ""), keyboard))
@@ -844,21 +910,30 @@ def _start_tap(bridge, key, message_id, restore_keyboard, work):
 def _tap_all(bridge, batch, user_id):
     """Approve every group, then edit the card only after the grants are saved."""
     grants, refused = [], []
+    had_transient = False
     cache = {}
     for group in batch.get("groups", []):
         result = dvc_consent.approve_group(group, actor=user_id, via="telegram",
                                            cache=cache)
         if result.get("grant") is not None:
             grants.append(result["grant"])
+        if result.get("transient"):
+            had_transient = True
         refused.extend(result.get("refused", []))
     reasons = sorted({str(item.get("reason", "")) for item in refused
                       if item.get("reason")})
     if grants:
         text, keyboard = _approved_text_keyboard(grants)
-        if refused:
+        if had_transient:
+            text += f" ({dvc_consent.HERMES_UNAVAILABLE_TEXT})"
+            keyboard = _batch_keyboard(batch["id"])
+        elif refused:
             text += f" ({len(refused)} refused)"
         logger.info("dvc_consent_card approved batch=%s repos=%s refused=%s",
                     batch["id"], len(grants), len(refused))
+    elif had_transient:
+        text = dvc_consent.HERMES_UNAVAILABLE_TEXT
+        keyboard = _batch_keyboard(batch["id"])
     else:
         text = "Nothing was approved: " + ("; ".join(reasons) if reasons
                                             else "no request remains")
@@ -866,9 +941,10 @@ def _tap_all(bridge, batch, user_id):
     batch["state"] = _derive_state(batch)
     _save_batch(batch)
     grant_ids = [grant["id"] for grant in grants]
+    keyboard_kind = "batch" if had_transient else ""
     for message_id in batch.get("message_ids", []):
         _apply_result_edit(bridge, batch, message_id, text, keyboard,
-                           grant_ids=grant_ids)
+                           grant_ids=grant_ids, keyboard_kind=keyboard_kind)
 
 
 def _tap_deny(bridge, batch, user_id):
@@ -909,10 +985,15 @@ def _tap_group(bridge, batch, action, index, user_id, message_id=None):
         result = dvc_consent.approve_group(group, actor=user_id, via="telegram",
                                            cache={})
         grant = result.get("grant")
+        keyboard_kind = ""
         if grant is not None:
             text = f"Approved {group.get('repo', '')}"
             keyboard = _revoke_keyboard([grant])
             grant_ids = (grant["id"],)
+        elif result.get("transient"):
+            text = dvc_consent.HERMES_UNAVAILABLE_TEXT
+            keyboard = _review_keyboard(batch["id"], index)
+            keyboard_kind = f"review:{index}"
         else:
             reasons = sorted({str(item.get("reason", "")) for item in
                               result.get("refused", []) if item.get("reason")})
@@ -923,6 +1004,7 @@ def _tap_group(bridge, batch, action, index, user_id, message_id=None):
         dvc_consent.deny_group(group, actor=user_id, via="telegram")
         text = f"Denied {group.get('repo', '')}"
         keyboard = None
+        keyboard_kind = ""
     batch["state"] = _derive_state(batch)
     _save_batch(batch)
     review_message_id = batch.get("review_message_ids", {}).get(str(index))
@@ -930,7 +1012,7 @@ def _tap_group(bridge, batch, action, index, user_id, message_id=None):
         review_message_id = message_id
     if review_message_id is not None:
         _apply_result_edit(bridge, batch, review_message_id, text, keyboard,
-                           grant_ids=grant_ids)
+                           grant_ids=grant_ids, keyboard_kind=keyboard_kind)
 
 
 def _tap_revoke(bridge, batch, tap, target, user_id):

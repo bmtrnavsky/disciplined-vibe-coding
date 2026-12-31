@@ -150,6 +150,9 @@ class DesktopHandler(BaseHTTPRequestHandler):
             try:
                 grant = dvc_consent.approve_request(
                     request_id, actor="local", via="desktop")
+            except dvc_consent.LookupUnavailable as exc:
+                return self._send(503, self._page(
+                    f"<p>Not approved: {html.escape(str(exc))}</p>"))
             except dvc_consent.RequestRefused as exc:
                 return self._send(409, self._page(
                     f"<p>Not approved: {html.escape(str(exc))}</p>"))
@@ -198,8 +201,12 @@ class DesktopHandler(BaseHTTPRequestHandler):
             if request is None or not _matches_snapshot(request, entry):
                 refused.append("displayed terms changed; refresh and try again")
                 continue
-            where = dvc_consent._where_or_none(request["cfg"], request["workdir"])
-            if where is None or dvc_consent.fingerprint(where) != entry["fingerprint"]:
+            try:
+                where = dvc_consent._read_destination(request["cfg"], request["workdir"])
+            except dvc_consent.LookupUnavailable:
+                refused.append(dvc_consent.HERMES_UNAVAILABLE_TEXT)
+                continue
+            if dvc_consent.fingerprint(where) != entry["fingerprint"]:
                 dvc_consent.discard_stale(
                     request_id, actor="local", via="desktop",
                     reason="the destination changed")
