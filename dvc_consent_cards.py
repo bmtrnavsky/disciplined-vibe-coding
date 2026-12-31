@@ -32,6 +32,7 @@ BATCH_QUIET_SECONDS = 5
 BATCH_MAX_WAIT_SECONDS = 10
 MAX_REPO_LINES = 12
 MAX_CARD_TEXT = 4096
+CARD_EDIT_BACKOFF_SECONDS = (2, 4, 8, 16, 32, 60)
 LOCAL_PLATFORMS = {"", "local", "cli", "tui", "desktop"}
 CHECKING_TEXT = "Checking..."
 STILL_WORKING_TEXT = "Still working on your last tap. Check the card."
@@ -484,6 +485,78 @@ def _batch_has_pending(batch):
     return any(_group_has_pending(group) for group in batch.get("groups", []))
 
 
+def _due_edit_retries(batches, now):
+    """Collect saved card edits whose retry time has arrived."""
+    due = []
+    for batch in batches:
+        pending_edits = batch.get("pending_edits")
+        if not isinstance(pending_edits, dict):
+            continue
+        for message_id, entry in sorted(pending_edits.items()):
+            if not isinstance(entry, dict):
+                continue
+            if now >= entry.get("next_retry", 0):
+                due.append((batch["id"], str(message_id), dict(entry)))
+    return due
+
+
+def _rebuild_edit_keyboard(entry):
+    """Recreate the card keyboard saved with a pending card edit."""
+    grant_ids = entry.get("grant_ids") or []
+    if not grant_ids:
+        return None
+    grants = [grant for grant in _scan_grants() if grant.get("id") in grant_ids]
+    return _revoke_keyboard(grants) if grants else None
+
+
+def _finish_edit_retry(batch_id, message_id, succeeded, now):
+    """Clear a landed pending edit or push its next retry delay forward."""
+    batch = _get_batch(batch_id)
+    if batch is None:
+        return
+    pending_edits = batch.get("pending_edits")
+    if not isinstance(pending_edits, dict) or message_id not in pending_edits:
+        return
+    if succeeded:
+        del pending_edits[message_id]
+        if not pending_edits:
+            batch.pop("pending_edits", None)
+    else:
+        entry = pending_edits[message_id]
+        retries = int(entry.get("retries", 0)) + 1
+        delay = CARD_EDIT_BACKOFF_SECONDS[
+            min(retries - 1, len(CARD_EDIT_BACKOFF_SECONDS) - 1)]
+        entry["retries"] = retries
+        entry["next_retry"] = int(now) + delay
+    _save_batch(batch)
+
+
+def _queue_pending_edit(batch, message_id, text, grant_ids, now):
+    """Persist a failed result edit so later ticks retry only the card update."""
+    pending_edits = batch.setdefault("pending_edits", {})
+    pending_edits[str(message_id)] = {
+        "text": str(text),
+        "grant_ids": list(grant_ids),
+        "retries": 0,
+        "next_retry": int(now) + CARD_EDIT_BACKOFF_SECONDS[0],
+    }
+    _save_batch(batch)
+    dvc_consent.record_event("card_edit_failed", batch=batch["id"],
+                             message_id=str(message_id))
+    logger.warning("dvc_consent_card result saved; edit queued for retry batch=%s message=%s",
+                   batch["id"], message_id)
+
+
+def _apply_result_edit(bridge, batch, message_id, text, keyboard, grant_ids=()):
+    """Apply a post-save card edit; retry once inline, then queue on failure."""
+    if _try_edit(bridge, message_id, text, keyboard):
+        return True
+    if _try_edit(bridge, message_id, text, keyboard):
+        return True
+    _queue_pending_edit(batch, message_id, text, grant_ids, time.time())
+    return False
+
+
 def _prepare_watch(bridge, now):
     """Blocking part of one watcher tick; never runs on the gateway loop."""
     batches = _all_batches()
@@ -514,11 +587,11 @@ def _prepare_watch(bridge, now):
             sends.append((batch, False))
         elif _batch_has_pending(batch) and batch.get("last_boot_id") != bridge.boot_id:
             sends.append((batch, True))
-    return sends
+    return sends, _due_edit_retries(batches, now)
 
 
 async def _watch_once(bridge, now=None, seat=None):
-    """One watcher tick: hold the single sender seat, batch, then send or re-send."""
+    """One watcher tick: hold the single sender seat, batch, send, and retry edits."""
     owns_seat = False
     if seat is None:
         seat = SenderSeat()
@@ -529,9 +602,20 @@ async def _watch_once(bridge, now=None, seat=None):
         return False
     try:
         now = time.time() if now is None else now
-        sends = await asyncio.to_thread(_prepare_watch, bridge, now)
+        sends, edit_retries = await asyncio.to_thread(_prepare_watch, bridge, now)
         for batch, resent in sends:
             await _try_send_batch(bridge, batch, resent=resent, now=now)
+        for batch_id, message_id, entry in edit_retries:
+            keyboard = await asyncio.to_thread(_rebuild_edit_keyboard, entry)
+            try:
+                succeeded = bool(await _edit_message(
+                    bridge, message_id, entry.get("text", ""), keyboard))
+            except Exception as exc:
+                logger.warning("dvc_consent_card edit retry failed message=%s: %s",
+                               message_id, type(exc).__name__)
+                succeeded = False
+            await asyncio.to_thread(
+                _finish_edit_retry, batch_id, message_id, succeeded, now)
         return True
     finally:
         if owns_seat:
@@ -781,8 +865,10 @@ def _tap_all(bridge, batch, user_id):
         keyboard = None
     batch["state"] = _derive_state(batch)
     _save_batch(batch)
+    grant_ids = [grant["id"] for grant in grants]
     for message_id in batch.get("message_ids", []):
-        _edit_or_raise(bridge, message_id, text, keyboard)
+        _apply_result_edit(bridge, batch, message_id, text, keyboard,
+                           grant_ids=grant_ids)
 
 
 def _tap_deny(bridge, batch, user_id):
@@ -792,7 +878,8 @@ def _tap_deny(bridge, batch, user_id):
     batch["state"] = _derive_state(batch)
     _save_batch(batch)
     for message_id in batch.get("message_ids", []):
-        _edit_or_raise(bridge, message_id, "Denied; nothing was approved", None)
+        _apply_result_edit(bridge, batch, message_id,
+                           "Denied; nothing was approved", None)
     count = len(batch.get("groups", []))
     logger.info("dvc_consent_card denied batch=%s repos=%s", batch["id"], count)
 
@@ -817,6 +904,7 @@ def _tap_each(bridge, batch):
 def _tap_group(bridge, batch, action, index, user_id, message_id=None):
     """Approve or deny one review-card group and edit that review card."""
     group = batch.get("groups", [])[index]
+    grant_ids = ()
     if action == "ar":
         result = dvc_consent.approve_group(group, actor=user_id, via="telegram",
                                            cache={})
@@ -824,6 +912,7 @@ def _tap_group(bridge, batch, action, index, user_id, message_id=None):
         if grant is not None:
             text = f"Approved {group.get('repo', '')}"
             keyboard = _revoke_keyboard([grant])
+            grant_ids = (grant["id"],)
         else:
             reasons = sorted({str(item.get("reason", "")) for item in
                               result.get("refused", []) if item.get("reason")})
@@ -840,15 +929,18 @@ def _tap_group(bridge, batch, action, index, user_id, message_id=None):
     if review_message_id is None:
         review_message_id = message_id
     if review_message_id is not None:
-        _edit_or_raise(bridge, review_message_id, text, keyboard)
+        _apply_result_edit(bridge, batch, review_message_id, text, keyboard,
+                           grant_ids=grant_ids)
 
 
 def _tap_revoke(bridge, batch, tap, target, user_id):
     """Remove one grant and re-render the card's remaining revoke buttons."""
     victim = _grant_by_id(target)
     removed = dvc_consent.revoke_grant_by_id(target, actor=user_id, via="telegram")
-    text, keyboard = _approved_text_keyboard(_batch_grants(batch))
-    _edit_or_raise(bridge, tap.message_id, text, keyboard)
+    remaining = _batch_grants(batch)
+    text, keyboard = _approved_text_keyboard(remaining)
+    _apply_result_edit(bridge, batch, tap.message_id, text, keyboard,
+                       grant_ids=[grant["id"] for grant in remaining])
     if removed:
         logger.info("dvc_consent_card revoked grant=%s repo=%s", target,
                     victim.get("repo", "") if victim else "")
