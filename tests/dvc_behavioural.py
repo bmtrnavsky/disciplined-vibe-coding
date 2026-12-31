@@ -5369,6 +5369,7 @@ class ConsentCase(unittest.TestCase):
         cards._BRIDGE = None
         cards._WATCH_TASK = None
         self.addCleanup(self.clear_cards)
+        self.addCleanup(cards._join_taps, 10)
 
     def restore_home(self):
         if self._old_real_home is None:
@@ -5417,6 +5418,12 @@ class ConsentCase(unittest.TestCase):
 
     def pending(self):
         return sorted(dvc_consent.pending_dir().glob("*.json"))
+
+    def add_profile(self, name="turing"):
+        profile = self.root / "profiles" / name
+        profile.mkdir(parents=True, exist_ok=True)
+        (profile / "config.yaml").write_text("model: main\n", encoding="utf-8")
+        return profile
 
     def staged_batch(self, repos=("repoA", "repoB", "repoC"), counts=(3, 3, 2),
                      boot_id="aaaa1111"):
@@ -5527,7 +5534,8 @@ class CardBehavior(ConsentCase):
         result = self.cards._on_tap(
             fake_tap(f"all:{batch['id']}", message_id=str(batch["message_ids"][0])),
             bridge=bridge)
-        self.assertIn("Approved", result)
+        self.assertEqual(result, "Checking...")
+        self.cards._join_taps(10)
         grants = self.grants()
         self.assertEqual(len(grants), 3)
         self.assertTrue(all(g["until"] is None for g in grants))
@@ -5551,7 +5559,8 @@ class CardBehavior(ConsentCase):
         result = self.cards._on_tap(
             fake_tap(f"each:{batch['id']}", message_id=str(batch["message_ids"][0])),
             bridge=bridge)
-        self.assertIn("Sent 3 review cards", result)
+        self.assertEqual(result, "Checking...")
+        self.cards._join_taps(10)
         self.assertEqual(len(bridge.bot.sent), 4)
         for index, (group, sent) in enumerate(zip(batch["groups"], bridge.bot.sent[1:])):
             self.assertEqual(sent["text"], group["terms"])
@@ -5563,9 +5572,11 @@ class CardBehavior(ConsentCase):
         after = self.batch()
         self.assertEqual(len(after["review_message_ids"]), 3)
         review_mid = after["review_message_ids"]["0"]
-        self.cards._on_tap(
+        tapped = self.cards._on_tap(
             fake_tap(f"ar:{batch['id']}:0", message_id=str(review_mid)),
             bridge=bridge)
+        self.assertEqual(tapped, "Checking...")
+        self.cards._join_taps(10)
         grants = self.grants()
         self.assertEqual(len(grants), 1)
         self.assertEqual(grants[0]["repo"], batch["groups"][0]["repo"])
@@ -5583,12 +5594,14 @@ class CardBehavior(ConsentCase):
         result = self.cards._on_tap(
             fake_tap(f"deny:{batch['id']}", message_id=str(batch["message_ids"][0])),
             bridge=bridge)
-        self.assertIn("Denied", result)
+        self.assertEqual(result, "Checking...")
+        self.cards._join_taps(10)
         self.assertEqual(self.grants(), [])
         used = self.used()
         self.assertEqual(len(used), 8)
         self.assertTrue(all(u["used"]["outcome"] == "denied" for u in used))
         self.assertEqual(self.pending(), [])
+        self.assertEqual(self.batch()["state"], "denied")
         edit = bridge.bot.edited[-1]
         self.assertIn("Denied", edit["text"])
 
@@ -5598,12 +5611,14 @@ class CardBehavior(ConsentCase):
         message_id = batch["message_ids"][0]
         self.cards._on_tap(
             fake_tap(f"all:{batch['id']}", message_id=str(message_id)), bridge=bridge)
+        self.cards._join_taps(10)
         grants = self.grants()
         self.assertEqual(len(grants), 3)
         victim = grants[0]
         result = self.cards._on_tap(
             fake_tap(f"revoke:{victim['id']}", message_id=str(message_id)), bridge=bridge)
-        self.assertIn("Revoked", result)
+        self.assertEqual(result, "Checking...")
+        self.cards._join_taps(10)
         remaining = self.grants()
         self.assertEqual(len(remaining), 2)
         self.assertNotIn(victim["id"], {g["id"] for g in remaining})
@@ -5614,7 +5629,9 @@ class CardBehavior(ConsentCase):
                           for g in remaining})
         again = self.cards._on_tap(
             fake_tap(f"revoke:{victim['id']}", message_id=str(message_id)), bridge=bridge)
-        self.assertIn("Already revoked", again)
+        self.assertEqual(again, "Checking...")
+        self.cards._join_taps(10)
+        self.assertEqual(len(self.grants()), 2)
 
     def test_unknown_or_used_request_id_fails(self):
         _, request = self.make_request("repoA")
@@ -5632,18 +5649,162 @@ class CardBehavior(ConsentCase):
 
     def test_changed_fingerprint_does_not_approve_when_destination_changed(self):
         bridge, _, batch = self.staged_batch(repos=("repoA",), counts=(1,))
-        from unittest import mock
         moved = {"route": "direct", "base_url": "https://api.example/v1",
                  "model": "changed"}
         with mock.patch.object(dvc_consent, "destination", return_value=moved):
             result = self.cards._on_tap(
                 fake_tap(f"all:{batch['id']}", message_id=str(batch["message_ids"][0])),
                 bridge=bridge)
-        self.assertIn("destination changed", result)
+            self.assertEqual(result, "Checking...")
+            self.cards._join_taps(10)
         self.assertEqual(self.grants(), [])
         used = self.used()
         self.assertEqual(len(used), 1)
         self.assertEqual(used[0]["used"]["outcome"], "stale")
+        edit = bridge.bot.edited[-1]
+        self.assertIn("destination changed", edit["text"])
+        self.assertNotIn("Approved", edit["text"])
+
+    def test_destination_change_after_card_sent_is_refused_without_cache(self):
+        profile = self.add_profile()
+        settings = {"auxiliary.dvc_reviewer": {"provider": "p", "model": "m"},
+                    "model": {"provider": "p", "default": "main-m"},
+                    "fallback_providers": []}
+        cfg = {"hermes_profile": os.path.realpath(profile)}
+        now = int(time.time())
+        repo = self.root / "movedRepo"
+        repo.mkdir()
+        calls = []
+
+        def config_value(profile_path, workdir, key):
+            calls.append(key)
+            return settings.get(key)
+
+        with mock.patch.object(dvc_hermes, "config_value", config_value):
+            where = dvc_consent.destination(cfg, repo)
+            request = dvc_consent.write_request(repo, cfg, where, [], "claude-code")
+            dvc_consent._atomic_json(
+                dvc_consent.pending_dir() / f"{request['id']}.json",
+                dict(request, created=now - 20))
+            bridge = fake_bridge(self.cards)
+            asyncio.run(self.cards._watch_once(bridge, now=now + 6))
+            self.assertEqual(len(bridge.bot.sent), 1)
+            batch = self.batch()
+            edits_before = len(bridge.bot.edited)
+            calls_before = len(calls)
+            settings["auxiliary.dvc_reviewer"] = {"provider": "p", "model": "other-m"}
+            reply = self.cards._on_tap(
+                fake_tap(f"all:{batch['id']}", message_id=str(batch["message_ids"][0])),
+                bridge=bridge)
+            self.assertEqual(reply, "Checking...")
+            self.cards._join_taps(10)
+        self.assertEqual(self.grants(), [])
+        used = self.used()
+        self.assertEqual(len(used), 1)
+        self.assertEqual(used[0]["used"]["outcome"], "stale")
+        self.assertEqual(self.pending(), [])
+        self.assertGreater(len(calls), calls_before)
+        self.assertEqual(len(bridge.bot.edited), edits_before + 1)
+        edit = bridge.bot.edited[-1]
+        self.assertIn("destination changed", edit["text"])
+        self.assertNotIn("Approved", edit["text"])
+
+    def test_double_tap_approves_once_and_keeps_card_approved(self):
+        bridge, _, batch = self.staged_batch(repos=("repoA",), counts=(1,))
+        real_destination = dvc_consent.destination
+        gate = threading.Event()
+
+        def slow_destination(cfg, workdir):
+            gate.wait(2)
+            return real_destination(cfg, workdir)
+
+        payload = f"all:{batch['id']}"
+        message_id = str(batch["message_ids"][0])
+        with mock.patch.object(dvc_consent, "destination", slow_destination):
+            first = self.cards._on_tap(
+                fake_tap(payload, message_id=message_id), bridge=bridge)
+            second = self.cards._on_tap(
+                fake_tap(payload, message_id=message_id), bridge=bridge)
+            overlapping = self.cards._on_tap(
+                fake_tap(f"deny:{batch['id']}", message_id=message_id), bridge=bridge)
+            gate.set()
+            self.assertEqual(first, "Checking...")
+            self.assertEqual(second, "Checking...")
+            self.assertEqual(overlapping, "Checking...")
+            self.cards._join_taps(10)
+        self.assertEqual(len(self.grants()), 1)
+        approved = [edit for edit in bridge.bot.edited
+                    if edit["text"].startswith("Approved")]
+        self.assertEqual(len(approved), 1)
+        self.assertFalse([edit for edit in bridge.bot.edited
+                          if edit["text"].startswith("Denied")])
+        self.assertEqual(self.batch()["state"], "approved")
+        edits_before = len(bridge.bot.edited)
+        again = self.cards._on_tap(
+            fake_tap(payload, message_id=message_id), bridge=bridge)
+        self.cards._join_taps(10)
+        self.assertNotEqual(again, "Checking...")
+        self.assertEqual(len(bridge.bot.edited), edits_before)
+        self.assertTrue(bridge.bot.edited[-1]["text"].startswith("Approved"))
+
+    def test_slow_lookup_with_8_requests_never_stalls_loop(self):
+        import telegram  # noqa: F401  # the real gateway already has the SDK loaded
+        profile = self.add_profile()
+        settings = {"auxiliary.dvc_reviewer": {"provider": "p", "model": "m"},
+                    "model": {"provider": "p", "default": "main-m"},
+                    "fallback_providers": []}
+        cfg = {"hermes_profile": os.path.realpath(profile)}
+        now = int(time.time())
+        repo = self.root / "slowRepo"
+        repo.mkdir()
+        with mock.patch.object(dvc_hermes, "config_value",
+                               lambda p, w, key: settings.get(key)):
+            where = dvc_consent.destination(cfg, repo)
+            for _ in range(8):
+                request = dvc_consent.write_request(repo, cfg, where, [], "claude-code")
+                dvc_consent._atomic_json(
+                    dvc_consent.pending_dir() / f"{request['id']}.json",
+                    dict(request, created=now - 20))
+        calls = []
+
+        def slow(profile_path, workdir, key):
+            calls.append(key)
+            time.sleep(0.55)
+            return settings.get(key)
+
+        bridge = fake_bridge(self.cards)
+
+        async def scenario():
+            loop = asyncio.get_running_loop()
+            gaps = []
+            stop = asyncio.Event()
+
+            async def heartbeat():
+                last = loop.time()
+                while not stop.is_set():
+                    await asyncio.sleep(0.02)
+                    moment = loop.time()
+                    gaps.append(moment - last)
+                    last = moment
+                    if len(gaps) > 2000:
+                        break
+
+            beat = asyncio.create_task(heartbeat())
+            await asyncio.sleep(0)
+            try:
+                with mock.patch.object(dvc_hermes, "config_value", slow):
+                    await self.cards._watch_once(bridge, now=now + 21)
+            finally:
+                stop.set()
+                await beat
+            return gaps
+
+        gaps = asyncio.run(scenario())
+        self.assertEqual(len(bridge.bot.sent), 1)
+        batch = self.batch()
+        self.assertEqual(sum(len(g["request_ids"]) for g in batch["groups"]), 8)
+        self.assertLess(max(gaps), 0.5, max(gaps))
+        self.assertLessEqual(len(calls), 3, calls)
 
     def test_user_id_not_on_allowlist_fails(self):
         bridge, _, batch = self.staged_batch(repos=("repoA",), counts=(1,))
@@ -5691,7 +5852,8 @@ class CardBehavior(ConsentCase):
         result = self.cards._on_tap(
             fake_tap(f"ar:{batch['id']}:0", message_id=str(batch["message_ids"][0])),
             bridge=bridge1)
-        self.assertIn("Approved", result)
+        self.assertEqual(result, "Checking...")
+        self.cards._join_taps(10)
         self.assertEqual(len(self.grants()), 1)
         self.assertEqual(len(self.pending()), 1)
         self.assertEqual(self.batch()["state"], "partly")
@@ -5746,7 +5908,8 @@ class CardBehavior(ConsentCase):
         result = self.cards._on_tap(
             fake_tap(f"all:{batch['id']}", message_id=str(batch["message_ids"][0])),
             bridge=bridge)
-        self.assertIn("Approved", result)
+        self.assertEqual(result, "Checking...")
+        self.cards._join_taps(10)
         grants = self.grants()
         self.assertEqual(len(grants), 1)
         self.assertEqual(grants[0]["allow"], ["*", "src/*"])
@@ -5796,7 +5959,8 @@ class CardBehavior(ConsentCase):
         reply = self.cards._on_tap(
             fake_tap(f"each:{batch['id']}", message_id=str(batch["message_ids"][0])),
             bridge=bridge)
-        self.assertIn("Sent 1 review card", reply)
+        self.assertEqual(reply, "Checking...")
+        self.cards._join_taps(10)
         review_text = bridge.bot.sent[-1]["text"]
         self.assertIn(real_repo, review_text)
         self.assertIn("src/*", review_text)
@@ -5816,7 +5980,9 @@ class CardBehavior(ConsentCase):
         result = self.cards._on_tap(
             fake_tap(f"all:{batch['id']}", message_id=str(batch["message_ids"][0])),
             bridge=bridge)
-        self.assertIn("patterns changed", result)
+        self.assertEqual(result, "Checking...")
+        self.cards._join_taps(10)
+        self.assertIn("patterns changed", bridge.bot.edited[-1]["text"])
         self.assertEqual(self.grants(), [])
         used = self.used()
         self.assertEqual(len(used), 1)
@@ -5838,7 +6004,9 @@ class CardBehavior(ConsentCase):
         result = self.cards._on_tap(
             fake_tap(f"all:{batch['id']}", message_id=str(batch["message_ids"][0])),
             bridge=bridge)
-        self.assertIn("folder changed", result)
+        self.assertEqual(result, "Checking...")
+        self.cards._join_taps(10)
+        self.assertIn("folder changed", bridge.bot.edited[-1]["text"])
         self.assertEqual(self.grants(), [])
         used = self.used()
         self.assertEqual(len(used), 1)
@@ -5912,13 +6080,15 @@ class CardBehavior(ConsentCase):
             reply = await asyncio.to_thread(
                 self.cards._on_tap,
                 fake_tap(f"each:{batch['id']}", message_id="501"), bridge)
-            self.assertIn("Sent 1 review card", reply)
+            self.assertEqual(reply, "Checking...")
+            await asyncio.to_thread(self.cards._join_taps, 10)
             self.assertIn("sendMessage", server.calls()[before:])
             before = len(server.requests)
             reply = await asyncio.to_thread(
                 self.cards._on_tap,
                 fake_tap(f"all:{batch['id']}", message_id="501"), bridge)
-            self.assertIn("Approved", reply)
+            self.assertEqual(reply, "Checking...")
+            await asyncio.to_thread(self.cards._join_taps, 10)
             self.assertIn("editMessageText", server.calls()[before:])
             self.assertTrue(bot._loop_ids)
             self.assertTrue(all(loop_id == id(loop) for loop_id in bot._loop_ids),
@@ -6054,7 +6224,8 @@ class CardBehavior(ConsentCase):
         result = self.cards._on_tap(
             fake_tap(f"all:{batch['id']}", message_id=str(message_id)),
             bridge=bridge2)
-        self.assertIn("Approved", result)
+        self.assertEqual(result, "Checking...")
+        self.cards._join_taps(10)
         self.assertEqual(len(self.grants()), 3)
         self.assertEqual(len(self.pending()), 0)
         self.assertEqual(bridge2.bot.edited[-1]["message_id"], int(message_id))
@@ -6192,13 +6363,17 @@ class CardBehavior(ConsentCase):
         consent.mkdir(parents=True, exist_ok=True)
         (consent / "log").write_text("sentinel\n", encoding="utf-8")
         bridge, _, batch = self.staged_batch(repos=("repoA",), counts=(1,))
-        self.cards._on_tap(
+        reply = self.cards._on_tap(
             fake_tap(f"all:{batch['id']}", message_id=str(batch["message_ids"][0])),
             bridge=bridge)
+        self.assertEqual(reply, "Checking...")
+        self.cards._join_taps(10)
         grant = self.grants()[0]
-        self.cards._on_tap(
+        reply = self.cards._on_tap(
             fake_tap(f"revoke:{grant['id']}", message_id=str(batch["message_ids"][0])),
             bridge=bridge)
+        self.assertEqual(reply, "Checking...")
+        self.cards._join_taps(10)
         kinds = {event["kind"] for event in self.events()}
         self.assertTrue({"card_sent", "tap", "approved", "revoked"} <= kinds, kinds)
         self.assertEqual((consent / "log").read_text(encoding="utf-8"), "sentinel\n")

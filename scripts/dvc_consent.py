@@ -224,7 +224,17 @@ def _main_model_name(entry):
     return f"{provider or 'auto'}/{model or '(its default model)'}"
 
 
-def destination(cfg, workdir):
+def _config_value(profile, workdir, key, cache=None):
+    """One profile setting, optionally reused within one card build."""
+    if cache is None:
+        return dvc_hermes.config_value(profile, workdir, key)
+    cache_key = (os.path.normcase(os.path.realpath(profile)), key)
+    if cache_key not in cache:
+        cache[cache_key] = dvc_hermes.config_value(profile, workdir, key)
+    return cache[cache_key]
+
+
+def destination(cfg, workdir, cache=None):
     """Where a review would go with this configuration.
 
     ``cfg`` is what dvc_goldfish._config() returns. Raises HermesReviewError
@@ -236,7 +246,7 @@ def destination(cfg, workdir):
         return {"route": "direct", "base_url": cfg["base_url"].rstrip("/"),
                 "model": cfg["model"]}
     profile = Path(cfg["hermes_profile"])
-    slot = dvc_hermes.config_value(profile, workdir, "auxiliary.dvc_reviewer")
+    slot = _config_value(profile, workdir, "auxiliary.dvc_reviewer", cache)
     slot = slot if isinstance(slot, dict) else {}
     chain = slot.get("fallback_chain")
     where = {"route": "hermes", "profile": os.path.realpath(profile),
@@ -245,7 +255,7 @@ def destination(cfg, workdir):
                                 if isinstance(entry, dict)]}
     if where["reviewer"] == UNSET:
         where["main"] = _main_model_name(
-            dvc_hermes.config_value(profile, workdir, "model"))
+            _config_value(profile, workdir, "model", cache))
     return where
 
 
@@ -369,14 +379,14 @@ def _at_a_terminal():
     return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
 
 
-def _hermes_destination_notes(cfg, workdir):
+def _hermes_destination_notes(cfg, workdir, cache=None):
     """What else a person should know about a Hermes destination."""
     profile = Path(cfg["hermes_profile"])
-    main = dvc_hermes.config_value(profile, workdir, "model")
+    main = _config_value(profile, workdir, "model", cache)
     if isinstance(main, dict):
         main = (f"{main.get('provider') or 'auto'}/"
                 f"{main.get('default') or '?'}")
-    others = dvc_hermes.config_value(profile, workdir, "fallback_providers")
+    others = _config_value(profile, workdir, "fallback_providers", cache)
     lines = [f"  The profile's own model is {main or 'not set'}.",
              "  If the reviewer model fails, Hermes may send the same files to "
              "the profile's own model or another fallback. DVC cannot turn "
@@ -388,7 +398,7 @@ def _hermes_destination_notes(cfg, workdir):
     return lines
 
 
-def terms(repo, cfg, where, workdir, globs, until):
+def terms(repo, cfg, where, workdir, globs, until, cache=None):
     """Exactly what approving means."""
     lines = [
         f"Approve unattended reviews for: {repo}",
@@ -414,7 +424,7 @@ def terms(repo, cfg, where, workdir, globs, until):
         f"  {describe(where)}",
     ]
     if where["route"] == "hermes":
-        lines += _hermes_destination_notes(cfg, workdir)
+        lines += _hermes_destination_notes(cfg, workdir, cache)
     lines += ["", "Lasts: " + (f"until {local_time(until)}" if until else
                                "until you revoke it or the destination changes")]
     return "\n".join(lines)
@@ -537,9 +547,11 @@ def _load_pending(request_id):
     return request, pending_path, used_path
 
 
-def _where_or_none(cfg, workdir):
+def _where_or_none(cfg, workdir, cache=None):
     try:
-        return destination(cfg, workdir)
+        if cache is None:
+            return destination(cfg, workdir)
+        return destination(cfg, workdir, cache)
     except Exception:
         return None
 

@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -248,13 +249,13 @@ def _is_broad_pattern(pattern):
     return all(set(seg) <= {"*"} for seg in segments) or segments[-1] == "*.*"
 
 
-def _real_request(request):
+def _real_request(request, cache=None):
     """Recompute real folder, destination and patterns for one pending request.
 
     Discards the request as stale when the real destination cannot be read or
     no longer matches the stored fingerprint.
     """
-    where = dvc_consent._where_or_none(request["cfg"], request["workdir"])
+    where = dvc_consent._where_or_none(request["cfg"], request["workdir"], cache)
     if where is None or dvc_consent.fingerprint(where) != request["fingerprint"]:
         dvc_consent.discard_stale(
             request["id"], actor="gateway", via="telegram",
@@ -274,9 +275,12 @@ def _real_request(request):
 
 def _groups_from_requests(requests):
     """Build card group snapshots strictly from real folder, destination and patterns."""
+    # Per-build cache only: each profile setting is read once per card build.
+    # Taps stay uncached so the destination is checked fresh on every tap.
+    cache = {}
     grouped = {}
     for request in requests:
-        real = _real_request(request)
+        real = _real_request(request, cache)
         if real is None:
             continue
         key = (os.path.normcase(real["repo"]), real["fingerprint"])
@@ -291,7 +295,7 @@ def _groups_from_requests(requests):
         real_where = newest["where"]
         real_terms = dvc_consent.terms(
             real_repo, newest["request"]["cfg"], real_where,
-            newest["request"]["workdir"], combined, None)
+            newest["request"]["workdir"], combined, None, cache)
         groups.append({
             "repo": real_repo,
             "fingerprint": fp,
@@ -463,12 +467,51 @@ async def _try_send_batch(bridge, batch, resent, now):
     return True
 
 
-def _batch_has_pending(batch):
-    for group in batch.get("groups", []):
-        for request_id in group.get("request_ids", []):
-            if isinstance(request_id, str) and not (dvc_consent.used_dir() / f"{request_id}.json").is_file() and (dvc_consent.pending_dir() / f"{request_id}.json").is_file():
-                return True
+def _group_has_pending(group):
+    """True when any request in a card group is still pending on disk."""
+    for request_id in group.get("request_ids", []):
+        if isinstance(request_id, str) \
+                and not (dvc_consent.used_dir() / f"{request_id}.json").is_file() \
+                and (dvc_consent.pending_dir() / f"{request_id}.json").is_file():
+            return True
     return False
+
+
+def _batch_has_pending(batch):
+    return any(_group_has_pending(group) for group in batch.get("groups", []))
+
+
+def _prepare_watch(bridge, now):
+    """Blocking part of one watcher tick; never runs on the gateway loop."""
+    batches = _all_batches()
+    batched_ids = {request_id
+                   for batch in batches
+                   for group in batch.get("groups", [])
+                   for request_id in group.get("request_ids", [])
+                   if isinstance(request_id, str)}
+    unbatched = [request for request in dvc_consent.open_requests()
+                 if request["id"] not in batched_ids]
+    new_ids = set()
+    if unbatched:
+        newest = max(request.get("created", 0) for request in unbatched)
+        oldest = min(request.get("created", 0) for request in unbatched)
+        if (now - newest >= BATCH_QUIET_SECONDS
+                or now - oldest >= BATCH_MAX_WAIT_SECONDS):
+            created = _new_batch(unbatched, bridge, now)
+            if created is not None:
+                batches.append(created)
+                new_ids.add(created["id"])
+    sends = []
+    for batch in batches:
+        if not batch.get("message_ids"):
+            if batch["id"] not in new_ids:
+                batch = _refresh_batch(batch)
+            if not batch.get("groups") or not _batch_has_pending(batch):
+                continue
+            sends.append((batch, False))
+        elif _batch_has_pending(batch) and batch.get("last_boot_id") != bridge.boot_id:
+            sends.append((batch, True))
+    return sends
 
 
 async def _watch_once(bridge, now=None, seat=None):
@@ -483,30 +526,9 @@ async def _watch_once(bridge, now=None, seat=None):
         return False
     try:
         now = time.time() if now is None else now
-        batches = _all_batches()
-        batched_ids = {request_id
-                       for batch in batches
-                       for group in batch.get("groups", [])
-                       for request_id in group.get("request_ids", [])
-                       if isinstance(request_id, str)}
-        unbatched = [request for request in dvc_consent.open_requests()
-                     if request["id"] not in batched_ids]
-        if unbatched:
-            newest = max(request.get("created", 0) for request in unbatched)
-            oldest = min(request.get("created", 0) for request in unbatched)
-            if (now - newest >= BATCH_QUIET_SECONDS
-                    or now - oldest >= BATCH_MAX_WAIT_SECONDS):
-                created = _new_batch(unbatched, bridge, now)
-                if created is not None:
-                    batches.append(created)
-        for batch in batches:
-            if not batch.get("message_ids"):
-                batch = _refresh_batch(batch)
-                if not batch.get("groups") or not _batch_has_pending(batch):
-                    continue
-                await _try_send_batch(bridge, batch, resent=False, now=now)
-            elif _batch_has_pending(batch) and batch.get("last_boot_id") != bridge.boot_id:
-                await _try_send_batch(bridge, batch, resent=True, now=now)
+        sends = await asyncio.to_thread(_prepare_watch, bridge, now)
+        for batch, resent in sends:
+            await _try_send_batch(bridge, batch, resent=resent, now=now)
         return True
     finally:
         if owns_seat:
@@ -671,12 +693,140 @@ def _derive_state(batch):
     return "partly"
 
 
-def _repo_name(repo):
-    return Path(str(repo).rstrip("\\/")).name or str(repo)
+_TAP_LOCK = threading.Lock()
+_TAP_IN_FLIGHT = set()
+_TAP_THREADS = []
+
+
+def _join_taps(timeout=10):
+    """Wait for background tap work to finish."""
+    with _TAP_LOCK:
+        threads = list(_TAP_THREADS)
+    for thread in threads:
+        thread.join(timeout)
+
+
+def _spawn_tap(key, work):
+    """Run one tap's slow work off the caller's thread; False if it is in flight."""
+    with _TAP_LOCK:
+        if key in _TAP_IN_FLIGHT:
+            return False
+        _TAP_IN_FLIGHT.add(key)
+
+    def run():
+        try:
+            work()
+        except Exception as exc:
+            logger.warning("dvc_consent_card tap work error: %s",
+                           type(exc).__name__)
+        finally:
+            with _TAP_LOCK:
+                _TAP_IN_FLIGHT.discard(key)
+
+    thread = threading.Thread(target=run, name="dvc-consent-tap", daemon=True)
+    with _TAP_LOCK:
+        _TAP_THREADS[:] = [item for item in _TAP_THREADS if item.is_alive()]
+        _TAP_THREADS.append(thread)
+        thread.start()
+    return True
+
+
+def _tap_all(bridge, batch, user_id):
+    """Approve every group, then edit the card only after the grants are saved."""
+    grants, refused = [], []
+    for group in batch.get("groups", []):
+        result = dvc_consent.approve_group(group, actor=user_id, via="telegram")
+        if result.get("grant") is not None:
+            grants.append(result["grant"])
+        refused.extend(result.get("refused", []))
+    reasons = sorted({str(item.get("reason", "")) for item in refused
+                      if item.get("reason")})
+    if grants:
+        text, keyboard = _approved_text_keyboard(grants)
+        if refused:
+            text += f" ({len(refused)} refused)"
+        logger.info("dvc_consent_card approved batch=%s repos=%s refused=%s",
+                    batch["id"], len(grants), len(refused))
+    else:
+        text = "Nothing was approved: " + ("; ".join(reasons) if reasons
+                                            else "no request remains")
+        keyboard = None
+    batch["state"] = _derive_state(batch)
+    _save_batch(batch)
+    for message_id in batch.get("message_ids", []):
+        _edit_safely(bridge, message_id, text, keyboard)
+
+
+def _tap_deny(bridge, batch, user_id):
+    """Deny every group in a batch and edit its card."""
+    for group in batch.get("groups", []):
+        dvc_consent.deny_group(group, actor=user_id, via="telegram")
+    batch["state"] = _derive_state(batch)
+    _save_batch(batch)
+    for message_id in batch.get("message_ids", []):
+        _edit_safely(bridge, message_id, "Denied; nothing was approved", None)
+    count = len(batch.get("groups", []))
+    logger.info("dvc_consent_card denied batch=%s repos=%s", batch["id"], count)
+
+
+def _tap_each(bridge, batch):
+    """Send one review card per group and remember the message ids."""
+    review_ids = batch.setdefault("review_message_ids", {})
+    sent_count = 0
+    for group_index, group in enumerate(batch.get("groups", [])):
+        text = group.get("terms", "")
+        keyboard = _review_keyboard(batch["id"], group_index)
+        message_id = _send_review_safely(bridge, text, keyboard)
+        if message_id is None:
+            continue
+        review_ids[str(group_index)] = message_id
+        sent_count += 1
+    _save_batch(batch)
+    logger.info("dvc_consent_card review_cards batch=%s sent=%s",
+                batch["id"], sent_count)
+
+
+def _tap_group(bridge, batch, action, index, user_id):
+    """Approve or deny one review-card group and edit that review card."""
+    group = batch.get("groups", [])[index]
+    if action == "ar":
+        result = dvc_consent.approve_group(group, actor=user_id, via="telegram")
+        grant = result.get("grant")
+        if grant is not None:
+            text = f"Approved {group.get('repo', '')}"
+            keyboard = _revoke_keyboard([grant])
+        else:
+            reasons = sorted({str(item.get("reason", "")) for item in
+                              result.get("refused", []) if item.get("reason")})
+            text = f"Not approved {group.get('repo', '')}: " \
+                   + ("; ".join(reasons) or "refused")
+            keyboard = None
+    else:
+        dvc_consent.deny_group(group, actor=user_id, via="telegram")
+        text = f"Denied {group.get('repo', '')}"
+        keyboard = None
+    batch["state"] = _derive_state(batch)
+    _save_batch(batch)
+    review_message_id = batch.get("review_message_ids", {}).get(str(index))
+    if review_message_id is not None:
+        _edit_safely(bridge, review_message_id, text, keyboard)
+
+
+def _tap_revoke(bridge, batch, tap, target, user_id):
+    """Remove one grant and re-render the card's remaining revoke buttons."""
+    victim = _grant_by_id(target)
+    removed = dvc_consent.revoke_grant_by_id(target, actor=user_id, via="telegram")
+    text, keyboard = _approved_text_keyboard(_batch_grants(batch))
+    _edit_safely(bridge, tap.message_id, text, keyboard)
+    if removed:
+        logger.info("dvc_consent_card revoked grant=%s repo=%s", target,
+                    victim.get("repo", "") if victim else "")
 
 
 def _on_tap(tap, bridge=None):
     """Handle one allowlist-checked Telegram button tap from disk state."""
+    # Long because: it is the single validation gate for every card button,
+    # then each action hands its slow work to _spawn_tap and answers at once.
     bridge = bridge or _BRIDGE
     payload = getattr(tap, "payload", "")
     parsed = _parse_payload(payload)
@@ -710,101 +860,34 @@ def _on_tap(tap, bridge=None):
         batch = _find_batch_for_message(getattr(tap, "message_id", None))
         if batch is None or str(tap.chat_id) != str(batch.get("chat_id")):
             return "This approval button is not for this chat."
-        victim = _grant_by_id(target)
-        removed = dvc_consent.revoke_grant_by_id(target, actor=user_id, via="telegram")
-        text, keyboard = _approved_text_keyboard(_batch_grants(batch))
-        _edit_safely(bridge, tap.message_id, text, keyboard)
-        if removed:
-            return f"Revoked {_repo_name(victim['repo'])}" if victim else "Revoked"
-        return "Already revoked"
+        _spawn_tap(("revoke", batch["id"]),
+                   lambda: _tap_revoke(bridge, batch, tap, target, user_id))
+        return "Checking..."
 
     batch = _get_batch(target)
     if batch is None:
         return "This approval request is no longer available."
     if str(tap.chat_id) != str(batch.get("chat_id")):
         return "This approval button is not for this chat."
-
-    if action == "all":
-        grants, refused = [], []
-        for group in batch.get("groups", []):
-            result = dvc_consent.approve_group(group, actor=user_id, via="telegram")
-            if result.get("grant") is not None:
-                grants.append(result["grant"])
-            refused.extend(result.get("refused", []))
-        reasons = sorted({str(item.get("reason", "")) for item in refused
-                          if item.get("reason")})
-        if grants:
-            text, keyboard = _approved_text_keyboard(grants)
-            if refused:
-                text += f" ({len(refused)} refused)"
-            toast = f"Approved {len(grants)} repo{'s' if len(grants) != 1 else ''}"
-            if reasons:
-                toast += f"; {len(refused)} refused ({'; '.join(reasons)})"
-        else:
-            text = "Nothing was approved: " + ("; ".join(reasons) if reasons
-                                                else "no request remains")
-            keyboard = None
-            toast = text
-        batch["state"] = "partly" if refused else "approved"
-        _save_batch(batch)
-        for message_id in batch.get("message_ids", []):
-            _edit_safely(bridge, message_id, text, keyboard)
-        return toast
-
-    if action == "deny":
-        for group in batch.get("groups", []):
-            dvc_consent.deny_group(group, actor=user_id, via="telegram")
-        batch["state"] = "denied"
-        _save_batch(batch)
-        for message_id in batch.get("message_ids", []):
-            _edit_safely(bridge, message_id, "Denied; nothing was approved", None)
-        count = len(batch.get("groups", []))
-        return f"Denied {count} repo{'s' if count != 1 else ''}"
-
-    if action == "each":
-        review_ids = batch.setdefault("review_message_ids", {})
-        sent_count = 0
-        for group_index, group in enumerate(batch.get("groups", [])):
-            text = group.get("terms", "")
-            keyboard = _review_keyboard(batch["id"], group_index)
-            message_id = _send_review_safely(bridge, text, keyboard)
-            if message_id is None:
-                continue
-            review_ids[str(group_index)] = message_id
-            sent_count += 1
-        _save_batch(batch)
-        return f"Sent {sent_count} review cards"
-
-    groups = batch.get("groups", [])
-    if index is None or not 0 <= index < len(groups):
-        return "This button is not valid."
-    group = groups[index]
-    repo_name = _repo_name(group.get("repo", ""))
-    if action == "ar":
-        result = dvc_consent.approve_group(group, actor=user_id, via="telegram")
-        grant = result.get("grant")
-        if grant is not None:
-            text = f"Approved {group.get('repo', '')}"
-            keyboard = _revoke_keyboard([grant])
-            toast = f"Approved {repo_name}"
-        else:
-            reasons = sorted({str(item.get("reason", "")) for item in
-                              result.get("refused", []) if item.get("reason")})
-            text = f"Not approved {group.get('repo', '')}: " \
-                   + ("; ".join(reasons) or "refused")
-            keyboard = None
-            toast = f"Not approved: {'; '.join(reasons) or 'refused'}"
+    if action in ("ar", "dr"):
+        groups = batch.get("groups", [])
+        if index is None or not 0 <= index < len(groups):
+            return "This button is not valid."
+        if not _group_has_pending(groups[index]):
+            return "This approval request is already answered."
+        work = lambda: _tap_group(bridge, batch, action, index, user_id)
+    elif action == "each":
+        work = lambda: _tap_each(bridge, batch)
+    elif (not _batch_has_pending(batch)
+          and batch.get("state") in ("approved", "denied", "partly")):
+        return "This approval request is already answered."
+    elif action == "all":
+        work = lambda: _tap_all(bridge, batch, user_id)
     else:
-        dvc_consent.deny_group(group, actor=user_id, via="telegram")
-        text = f"Denied {group.get('repo', '')}"
-        keyboard = None
-        toast = f"Denied {repo_name}"
-    batch["state"] = _derive_state(batch)
-    _save_batch(batch)
-    review_message_id = batch.get("review_message_ids", {}).get(str(index))
-    if review_message_id is not None:
-        _edit_safely(bridge, review_message_id, text, keyboard)
-    return toast
+        work = lambda: _tap_deny(bridge, batch, user_id)
+    # One in-flight key per batch so overlapping taps never race the card.
+    _spawn_tap(("batch", target), work)
+    return "Checking..."
 
 
 # ---------- /consents ----------
