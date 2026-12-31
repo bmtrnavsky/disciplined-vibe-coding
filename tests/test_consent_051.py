@@ -429,6 +429,68 @@ class Consent051Tests(unittest.TestCase):
         ask.assert_not_called()
         self.assertIsNone(consent.load_grant(self.repo))
 
+    # ---------- Fix round 2 item 3: /consents mention gated on Hermes install ----------
+
+    def test_approval_message_mentions_consents_in_hermes_without_adapter_status(self):
+        """When installed in Hermes with no adapter-status.json, /consents is still mentioned."""
+        request = self.make_request()
+        where = consent.destination(self.cfg, self.repo)
+        cmd = consent.grant_command(self.repo, self.cfg, hermes_profile=str(self.profile))
+        status_path = consent.consent_dir() / "adapter-status.json"
+        self.assertFalse(status_path.exists())
+        with patch.object(hermes, "installed_in", return_value=self.profile):
+            msg = consent.approval_message(
+                str(self.repo), where, cmd, request_id=request["id"], wait_seconds=0)
+        self.assertIn("/consents", msg)
+        self.assertNotIn("Tap Approve in Telegram, or", msg)
+
+    def test_approval_message_mentions_consents_in_hermes_when_telegram_unavailable(self):
+        """When installed in Hermes with Telegram unavailable, /consents is still mentioned."""
+        request = self.make_request()
+        where = consent.destination(self.cfg, self.repo)
+        cmd = consent.grant_command(self.repo, self.cfg, hermes_profile=str(self.profile))
+        consent._atomic_json(
+            consent.consent_dir() / "adapter-status.json",
+            {"available": False, "reason": "home channel chat id missing"},
+        )
+        with patch.object(hermes, "installed_in", return_value=self.profile):
+            msg = consent.approval_message(
+                str(self.repo), where, cmd, request_id=request["id"], wait_seconds=0)
+        self.assertIn("/consents", msg)
+        self.assertIn("phone approval is not available", msg)
+        self.assertNotIn("Tap Approve in Telegram, or", msg)
+
+        consent.record_event("card_sent", request_ids=[request["id"]])
+        with patch.object(hermes, "installed_in", return_value=self.profile):
+            msg_sent = consent.approval_message(
+                str(self.repo), where, cmd, request_id=request["id"], wait_seconds=0)
+        self.assertIn("/consents", msg_sent)
+        self.assertIn("Tap Approve in Telegram, or", msg_sent)
+
+    def test_approval_message_omits_consents_outside_hermes(self):
+        """An install outside Hermes never mentions /consents regardless of adapter-status."""
+        request = self.make_request()
+        where = {"route": "direct", "base_url": "https://example.invalid", "model": "demo"}
+        cmd = consent.grant_command(self.repo, where)
+        with patch.object(hermes, "installed_in", return_value=None):
+            msg_none = consent.approval_message(
+                str(self.repo), where, cmd, request_id=request["id"], wait_seconds=0)
+            consent._atomic_json(
+                consent.consent_dir() / "adapter-status.json",
+                {"available": False, "reason": "no telegram"},
+            )
+            msg_false = consent.approval_message(
+                str(self.repo), where, cmd, request_id=request["id"], wait_seconds=0)
+            consent._atomic_json(
+                consent.consent_dir() / "adapter-status.json",
+                {"available": True, "reason": "ok"},
+            )
+            msg_true = consent.approval_message(
+                str(self.repo), where, cmd, request_id=request["id"], wait_seconds=0)
+        for text in (msg_none, msg_false, msg_true):
+            self.assertNotIn("/consents", text)
+            self.assertNotIn("Tap Approve in Telegram, or", text)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

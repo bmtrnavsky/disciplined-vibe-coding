@@ -993,7 +993,7 @@ def approval_message(repo, where, grant_cmd, *, request_id=None,
     card_was_sent = (wait_for_card_sent(request_id, timeout=wait_seconds)
                      if request_id else False)
     if consents_available is None:
-        consents_available = bool(status and status.get("available") is True)
+        consents_available = dvc_hermes.installed_in() is not None
     lines = ["STOP: NEEDS CONSENT — waiting for approval."]
     if request_id:
         lines.append(f"Request: {request_id}")
