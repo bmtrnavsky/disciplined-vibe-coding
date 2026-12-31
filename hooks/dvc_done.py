@@ -98,24 +98,23 @@ def _kanban_db():
 
 
 def _card_started_at(task_id):
-    """When this card's current run started, from the kanban DB; None if unknown."""
+    """When this card's first run started, from the kanban DB; None if unknown."""
     path = _kanban_db()
     if not path:
         return None
     try:
         con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
         try:
-            row = con.execute(
-                "select current_run_id, started_at from tasks where id=?",
+            run = con.execute(
+                "select min(started_at) from task_runs where task_id=?",
                 (task_id,)).fetchone()
-            if row and row[0] is not None:
-                run = con.execute(
-                    "select started_at from task_runs where id=?",
-                    (row[0],)).fetchone()
-                if run and run[0]:
-                    return float(run[0])
-            if row and row[1]:
-                return float(row[1])
+            if run and run[0]:
+                return float(run[0])
+            row = con.execute(
+                "select started_at from tasks where id=?",
+                (task_id,)).fetchone()
+            if row and row[0]:
+                return float(row[0])
         finally:
             con.close()
     except (sqlite3.Error, ValueError, TypeError):

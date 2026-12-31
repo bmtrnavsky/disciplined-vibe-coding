@@ -129,13 +129,14 @@ anything.
 renamed since the card started; screenshots, JSON, CSV, HTML reports, logs and
 notes such as `.md` and `.txt` do not count; files already uncommitted before it
 do not count), it runs `scripts/dvc_stage.py check` over only the stage entries
-logged since this card started (from the Kanban database's run start time; if
-the card is unknown it uses its own first sighting). If the check fails, it
+logged since this card started (from the card's first run start time in the
+Kanban database, so a retry keeps the first run's start; if the card is unknown
+it uses its own first sighting). If the check fails, it
 refuses the call with `{"action": "block", "message": ...}`, naming the missing
 stage and telling the agent to do that stage, then log it with
 `scripts/dvc_stage.py log` — never a ready-made PASS command. Work done by
 Codex, Antigravity or Claude Code counts, because the lead agent logs each stage
-when it happens; a log finished before this card started does not count. Cards
+when it happens; a log finished before this card first started does not count. Cards
 that change only non-code files (notes, data, reports, logs, screenshots) or
 that change no code (including one started in a folder with uncommitted
 changes) complete normally.

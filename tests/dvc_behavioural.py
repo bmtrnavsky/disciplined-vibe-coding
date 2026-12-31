@@ -4814,7 +4814,7 @@ class TestOptionalHooks(unittest.TestCase):
         con.execute("create table tasks (id text primary key, title text, "
                     "body text, current_run_id integer, started_at real)")
         con.execute("create table task_runs (id integer primary key, "
-                    "started_at real)")
+                    "task_id text not null, started_at real)")
         con.commit()
         con.close()
 
@@ -4823,6 +4823,17 @@ class TestOptionalHooks(unittest.TestCase):
         con = sqlite3.connect(self.db)
         con.execute("insert into tasks values (?,?,?,?,?)",
                     (task_id, title, body, None, started_at))
+        con.commit()
+        con.close()
+
+    def runs(self, task_id, start_times, current):
+        import sqlite3
+        con = sqlite3.connect(self.db)
+        for run_id, started_at in enumerate(start_times, 1):
+            con.execute("insert into task_runs (id, task_id, started_at) "
+                        "values (?,?,?)", (run_id, task_id, started_at))
+        con.execute("update tasks set current_run_id=? where id=?",
+                    (current, task_id))
         con.commit()
         con.close()
 
@@ -4948,6 +4959,28 @@ class TestOptionalHooks(unittest.TestCase):
         out, _ = self.hook("dvc_done.py", self.done_payload("t_stale"))
         self.assertEqual(out.get("action"), "block")
         self.assertIn("since this card started", out.get("message", ""))
+
+    def test_done_allows_stages_logged_in_the_first_run_after_a_retry(self):
+        now = time.time()
+        first, second = now - 600, now - 200
+        self.card("t_retry_ok", "Fix app", "Fix app", first)
+        self.runs("t_retry_ok", [first, second], current=2)
+        self.touch("app.py", when=now - 300)
+        self.stage_log([(stage, gate, "PASS", now - 300)
+                        for stage, gate in self.FULL])
+        self.touch("app.py", when=now - 100)  # run 2 edits the code again
+        out, _ = self.hook("dvc_done.py", self.done_payload("t_retry_ok"))
+        self.assertEqual(out, {})
+
+    def test_done_refuses_run_1_code_with_no_stages_after_a_retry(self):
+        now = time.time()
+        first, second = now - 600, now - 200
+        self.card("t_retry_bad", "Fix app", "Fix app", first)
+        self.runs("t_retry_bad", [first, second], current=2)
+        self.touch("app.py", when=now - 300)  # run 1 code, no stages logged
+        out, _ = self.hook("dvc_done.py", self.done_payload("t_retry_bad"))
+        self.assertEqual(out.get("action"), "block")
+        self.assertIn("since the card started", out.get("message", ""))
 
     def test_done_lets_a_no_code_card_complete(self):
         started = time.time()
