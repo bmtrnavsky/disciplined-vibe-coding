@@ -143,6 +143,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
         return self._send(404, "Not found.", "text/plain; charset=utf-8")
 
     def _post(self, rest, prefix):
+        """Handle one POST approve, deny, or snapshot-bound approve-all request."""
         if rest.startswith("approve/"):
             request_id = rest[len("approve/"):]
             if not dvc_consent.request_id_valid(request_id):

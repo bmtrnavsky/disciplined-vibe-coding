@@ -677,6 +677,8 @@ def approve_group(group, *, actor, via, cache=None):
     from the group snapshot shown on the card. A tap passes one cache so each
     profile setting is read once across the requests in that tap.
     """
+    # Long because: one locked transaction checks every request, aborts on
+    # transient outages without marking stale, saves one grant, then marks used.
     refused, claimed = [], []
     expected_repo = str(group.get("repo") or "")
     expected_fp = group.get("fingerprint")
@@ -1015,6 +1017,7 @@ def _grant_command(args, cfg, workdir, globs):
 
 
 def _cmd_request(args):
+    """Create a pending approval request and print the shared approval block."""
     import dvc_goldfish  # here, not at the top: it imports this module
 
     workdir = Path(args.workdir)

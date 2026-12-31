@@ -111,7 +111,7 @@ def register_consent_cards(ctx):
     _CTX = ctx
     ctx.register_sdk_button(dvc_consent.CARD_PREFIX, _on_tap)
     ctx.register_command("consents", _cmd_consents,
-                         description="List or revoke DVC approvals",
+                         description="List, review, or revoke DVC approvals",
                          args_hint="[revoke ID]")
     ctx.register_platform_handler("telegram", _wire)
     return True
@@ -335,8 +335,8 @@ def _groups_from_requests(requests, now=None, *, track_deferred=False):
         key = (os.path.normcase(real["repo"]), real["fingerprint"])
         grouped.setdefault(key, []).append(real)
     groups = []
-    for (_repo_key, fp), members in sorted(grouped.items(),
-                                           key=lambda item: item[1][0]["repo"]):
+    for (_repo_key, fingerprint_value), members in sorted(
+            grouped.items(), key=lambda item: item[1][0]["repo"]):
         newest = max(members, key=lambda item: (
             item["request"].get("created", 0), item["request"]["id"]))
         combined = dvc_consent.combine_allow([item["allow"] for item in members])
@@ -353,7 +353,7 @@ def _groups_from_requests(requests, now=None, *, track_deferred=False):
             continue
         groups.append({
             "repo": real_repo,
-            "fingerprint": fp,
+            "fingerprint": fingerprint_value,
             "owner": newest["owner"],
             "destination_text": dvc_consent.describe(real_where),
             "allow": combined,
@@ -366,6 +366,7 @@ def _groups_from_requests(requests, now=None, *, track_deferred=False):
 
 
 def _new_batch(requests, bridge, now):
+    """Create and persist a new pending batch from verified requests."""
     groups = _groups_from_requests(requests, now=now)
     if not groups:
         return None
@@ -500,6 +501,7 @@ def _message_id_of(message):
 
 
 async def _try_send_batch(bridge, batch, resent, now):
+    """Send one batch card to Telegram and record card_sent with request_ids."""
     text = _batch_text(batch)
     keyboard = _batch_keyboard(batch["id"])
     try:
@@ -1142,8 +1144,106 @@ def _command_allowed(platform_name, source):
         return False
 
 
+CONSENT_CHOICES = (
+    {"value": "approve", "label": "Approve"},
+    {"value": "deny", "label": "Deny"},
+    {"value": "later", "label": "Not now"},
+)
+
+
+def _prompt_groups_for_consents(requests):
+    """Build one verified prompt group per repo without discarding on outages."""
+    cache = {}
+    grouped = {}
+    notes = []
+    now = time.time()
+    for request in requests:
+        try:
+            where = dvc_consent._read_destination(
+                request["cfg"], request["workdir"], cache)
+        except dvc_consent.LookupUnavailable:
+            notes.append(f"{request['repo']}: {dvc_consent.HERMES_UNAVAILABLE_TEXT}")
+            continue
+        if dvc_consent.fingerprint(where) != request["fingerprint"]:
+            dvc_consent.discard_stale(
+                request["id"], actor="consents", via="consents",
+                reason="the destination changed")
+            notes.append(f"{request['repo']}: the destination changed; run request again")
+            continue
+        repo = dvc_consent.repo_path(request["workdir"])
+        key = (os.path.normcase(repo), dvc_consent.fingerprint(where))
+        grouped.setdefault(key, []).append((request, repo, where))
+    groups = []
+    for (_repo_key, fingerprint_value), members in sorted(
+            grouped.items(), key=lambda item: item[1][0][1]):
+        newest_req, real_repo, real_where = max(
+            members, key=lambda item: (item[0].get("created", 0), item[0]["id"]))
+        combined = dvc_consent.combine_allow(
+            [item[0].get("allow", []) for item in members])
+        try:
+            full_terms = dvc_consent.terms(
+                real_repo, newest_req["cfg"], real_where,
+                newest_req["workdir"], combined, None, cache)
+        except (dvc_consent.dvc_hermes.HermesReviewError, OSError):
+            notes.append(f"{real_repo}: {dvc_consent.HERMES_UNAVAILABLE_TEXT}")
+            continue
+        groups.append({
+            "repo": real_repo,
+            "fingerprint": fingerprint_value,
+            "allow": combined,
+            "request_ids": sorted(item[0]["id"] for item in members),
+            "terms": full_terms,
+            "workdir": newest_req["workdir"],
+            "cfg": newest_req["cfg"],
+            "created": int(now),
+        })
+    return groups, notes
+
+
+def _grant_command_for_group(group):
+    """Build the terminal grant command matching one /consents prompt group."""
+    cfg = group["cfg"]
+    return dvc_consent.grant_command(
+        group["workdir"], cfg, group["allow"],
+        hermes_profile=cfg.get("hermes_profile"))
+
+
+def _review_waiting_consents(requests, *, actor, via):
+    """Ask Approve / Deny / Not now one repo at a time using ctx.ask_choice."""
+    groups, lines = _prompt_groups_for_consents(requests)
+    ask_choice = getattr(_CTX, "ask_choice", None) if _CTX is not None else None
+    for index, group in enumerate(groups):
+        choice = (ask_choice(group["terms"], list(CONSENT_CHOICES))
+                  if callable(ask_choice) else None)
+        if choice == "approve":
+            result = dvc_consent.approve_group(
+                group, actor=actor, via=via, cache={})
+            if result.get("grant") is not None:
+                lines.append(f"Approved {group['repo']}")
+            elif result.get("transient"):
+                lines.append(f"{group['repo']}: {dvc_consent.HERMES_UNAVAILABLE_TEXT}")
+            else:
+                reasons = sorted({str(item.get("reason", ""))
+                                  for item in result.get("refused", [])
+                                  if item.get("reason")})
+                lines.append(f"Not approved {group['repo']}: "
+                             + ("; ".join(reasons) or "refused"))
+        elif choice == "deny":
+            dvc_consent.deny_group(group, actor=actor, via=via)
+            lines.append(f"Denied {group['repo']}")
+        elif choice == "later":
+            lines.append(f"Left waiting: {group['repo']}")
+        else:
+            for remaining in groups[index:]:
+                command = _grant_command_for_group(remaining)
+                lines.append(f"Waiting for approval: {remaining['repo']}\n"
+                             f"Run this yourself in a terminal: {command}")
+            break
+    return "\n".join(lines) if lines else dvc_consent.pending_text()
+
+
 def _cmd_consents(raw_args, *, platform="", source=None, **kwargs):
-    """List grants and waiting requests, or revoke by id or unique prefix."""
+    """List grants, interactively review waiting requests, or revoke by id."""
     platform_name = (platform or "").strip().lower()
     if platform_name not in LOCAL_PLATFORMS:
         user_id = getattr(source, "user_id", None) if source is not None else None
@@ -1153,13 +1253,12 @@ def _cmd_consents(raw_args, *, platform="", source=None, **kwargs):
             return "You are not allowed to view DVC approvals here."
     args = (raw_args or "").strip().split()
     if not args:
-        grants = dvc_consent.list_grants_text()
-        pending = dvc_consent.pending_text()
-        if pending:
-            if grants and grants != "no approvals":
-                return grants + "\n\n" + pending
-            return pending
-        return grants
+        waiting = dvc_consent.open_requests()
+        if waiting:
+            return _review_waiting_consents(
+                waiting, actor=_consents_actor(source),
+                via=platform_name or "local")
+        return dvc_consent.list_grants_text()
     if args[0] == "revoke":
         if len(args) != 2:
             return "Use /consents revoke <id>."
