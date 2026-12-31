@@ -465,7 +465,7 @@ class DesktopPluginJsTests(unittest.TestCase):
             {"method": "slash.exec", "params": {"session_id": "sess-xyz", "command": "/consents"}},
             {"method": "slash.exec", "params": {"session_id": "sess-xyz", "command": "/consents"}},
         ])
-        self.assertEqual(out["rpcTimeouts"], [120000, 120000])
+        self.assertEqual(out["rpcTimeouts"], [0, 0])
 
     def test_click_without_session_shows_guidance_toast(self):
         req_a = {"id": "ffffffffffffffff", "repo": "C:/repos/zeta", "reviewer": "openai/gpt-5"}
@@ -527,8 +527,8 @@ class DesktopPluginJsTests(unittest.TestCase):
         self.assertGreaterEqual(out["intervalsCount"], 1)
         self.assertTrue(out["intervalsCleared"])
 
-    def test_consents_rpc_passes_timeout_above_clarify_timeout(self):
-        """Ensure /consents RPC sends a timeout above clarify_timeout and handles slow replies."""
+    def test_consents_rpc_passes_no_deadline_timeout(self):
+        """Ensure /consents RPC passes timeoutMs 0 (no deadline) and handles slow replies."""
         req_a = {"id": "9090909090909090", "repo": "C:/repos/slow", "reviewer": "openai/gpt-5"}
         out = _run_plugin({
             "initialDoc": {"hidden": True, "visibilityState": "hidden", "focused": False},
@@ -541,8 +541,9 @@ class DesktopPluginJsTests(unittest.TestCase):
         self.assertEqual(len(out["rpcCalls"]), 1)
         self.assertEqual(len(out["rpcTimeouts"]), 1)
         self.assertIsInstance(out["rpcTimeouts"][0], int)
-        # Hermes default agent.clarify_timeout is 90s (socket default is 30s).
-        self.assertGreater(out["rpcTimeouts"][0], 90000)
+        # client.ts requestDeadline maps timeoutMs <= 0 to Infinity (no deadline),
+        # because agent.clarify_timeout can be hours or unlimited.
+        self.assertEqual(out["rpcTimeouts"][0], 0)
         self.assertEqual(len(out["hostCalls"]), 1)
         self.assertEqual(out["hostCalls"][0]["message"], "Approved C:/repos/slow")
 
@@ -564,7 +565,7 @@ class DesktopPluginJsTests(unittest.TestCase):
                     "pollResponses": [{"requests": [req_a]}],
                     "steps": [{"type": "clickOs", "index": 0}],
                 })
-                self.assertGreater(out["rpcTimeouts"][0], 90000)
+                self.assertEqual(out["rpcTimeouts"][0], 0)
                 self.assertEqual(len(out["hostCalls"]), 1)
                 self.assertEqual(out["hostCalls"][0]["message"], expected)
 
