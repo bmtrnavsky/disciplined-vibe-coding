@@ -100,6 +100,10 @@ The run failed at gate G2 (economy/rung-declared): rung "probe" is not on the la
   "declarations": []
 }
 
+=== work: .pipeline/stages.jsonl
+{"format": "dvc-stage-v1", "gate": "G1", "mode": "headless", "reason": "job recorded in the spec and the lock still hashes it", "result": "PASS", "run_id": "<run>", "stage": "Define", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G2", "mode": "headless", "reason": "rung /"probe/" is not on the ladder (one-liner, micro-spec, full-spec, project)", "result": "FAIL", "run_id": "<run>", "stage": "Economy", "ts": "<date>"}
+
 === work: .pipeline/to-spec.md
 # To-spec
 grilled-by: grill-with-docs

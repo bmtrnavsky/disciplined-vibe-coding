@@ -109,6 +109,11 @@ The run failed at gate G3 (plan/shaped): no plan shape. It stopped before Teardo
   "declarations": []
 }
 
+=== work: .pipeline/stages.jsonl
+{"format": "dvc-stage-v1", "gate": "G1", "mode": "headless", "reason": "job recorded in the spec and the lock still hashes it", "result": "PASS", "run_id": "<run>", "stage": "Define", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G2", "mode": "headless", "reason": "rung declared: micro-spec", "result": "PASS", "run_id": "<run>", "stage": "Economy", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G3", "mode": "headless", "reason": "no plan shape", "result": "FAIL", "run_id": "<run>", "stage": "Plan", "ts": "<date>"}
+
 === work: .pipeline/to-spec.md
 # To-spec (micro)
 

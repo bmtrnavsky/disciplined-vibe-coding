@@ -491,16 +491,16 @@ class TestRunnerStageLogWithDoneHook(RunnerBaseCase):
         """Parking for consent prints the shared approval block and gates Telegram on card_sent."""
         exit_code, output = self._run_pipeline("--allow-thin-spec")
         self.assertEqual(exit_code, 4, output)
-        self.assertIn(f"Repo: {dvc_consent.repo_path(self.repo)}", output)
-        self.assertIn("Reviewer model: alpha", output)
+        self.assertIn(f"Repo: {consent.repo_path(self.repo)}", output)
+        self.assertIn("Reviewer model: test/alpha", output)
         self.assertIn('dvc_consent.py" grant --workdir', output)
         self.assertIn("--review-only", output)
         self.assertNotIn("Tap Approve in Telegram, or", output)
 
         cfg = {"hermes_profile": str(self.profile), "model": "chosen by Hermes"}
-        where = dvc_consent.destination(cfg, self.repo)
-        request = dvc_consent.write_request(self.repo, cfg, where)
-        dvc_consent.record_event("card_sent", request_ids=[request["id"]])
+        where = consent.destination(cfg, self.repo)
+        request = consent.write_request(self.repo, cfg, where, (), "test")
+        consent.record_event("card_sent", request_ids=[request["id"]])
         exit_code_two, output_two = self._run_pipeline("--review-only")
         self.assertEqual(exit_code_two, 4, output_two)
         self.assertIn("Tap Approve in Telegram, or", output_two)

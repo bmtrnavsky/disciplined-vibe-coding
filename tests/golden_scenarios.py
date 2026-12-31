@@ -62,7 +62,8 @@ class Session:
 
     def run(self, job="add a retry", build=BUILD_OK, extra=()):
         """One unattended run in test mode."""
-        argv = ["--job", job, "--workdir", str(self.work), "--test-mode"]
+        argv = ["--job", job, "--workdir", str(self.work), "--test-mode",
+                "--allow-thin-spec"]
         if build:
             argv += ["--build", build]
         argv += list(extra)
