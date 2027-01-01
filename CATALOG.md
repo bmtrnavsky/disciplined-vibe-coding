@@ -87,11 +87,14 @@ capabilities:
   user enables **Disciplined Vibe Coding** in Hermes Desktop (**Hermes Market →
   Plugins** / **Capabilities → Plugins**); when enabled, it stays quiet while
   nothing waits, notifies once per new request (`ctx.os.notify` when
-  backgrounded, `host.notify` when focused), and clicking opens `/consents`
-  (Windows notifications have no action buttons). It also registers a
+  backgrounded, `host.notify` when focused) with the text "Click to review, or
+  type /consents in a Hermes chat.", and clicking opens `/consents` (Windows
+  notifications have no action buttons). It also registers a
   **Settings → Plugins** page titled **Disciplined Vibe Coding** with
-  **Approving DVC jobs** guidance and a **Review waiting approvals** button
-  that opens `/consents`; the page never approves, denies, or revokes.
+  **Approving DVC jobs** guidance (type `/consents` in a Hermes chat; if the
+  chat started in Telegram, approve in Telegram or start a new Hermes chat) and
+  a **Review waiting approvals** button that opens `/consents`; the page never
+  approves, denies, or revokes.
 - `spec_lock.py` and `scripts/` are standard-library Python and shell that the
   agent or user runs; nothing there runs by itself.
 - Ships three optional hooks in `hooks/`, documented in `HOOKS.md`, switched off and never registered by the plugin (`provides_hooks: []`): a research-freshness shell hook (`readcheck.sh`) and two stdlib Python hooks (`dvc_start.py`, `dvc_done.py`). `dvc_start.py` nudges a coding job to load DVC; `dvc_done.py` refuses a done claim when code changed and fresh DVC stage logs are missing. Each runs only if the user adds it to a profile's `hooks:` config; `HOOKS.md` gives the steps for Windows and Linux.

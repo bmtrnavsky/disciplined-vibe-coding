@@ -295,6 +295,10 @@ class Consent051Tests(unittest.TestCase):
         request = self.make_request()
         where = consent.destination(self.cfg, self.repo)
         cmd = consent.grant_command(self.repo, self.cfg, hermes_profile=str(self.profile))
+        expected_consents = (
+            "Or type /consents in a Hermes chat. If this chat started in Telegram, "
+            "approve there or start a new Hermes chat."
+        )
         # No adapter, no card_sent -> never claims card sent, never mentions /consents.
         msg_none = consent.approval_message(
             str(self.repo), where, cmd, request_id=request["id"],
@@ -304,6 +308,7 @@ class Consent051Tests(unittest.TestCase):
         self.assertIn(cmd, msg_none)
         self.assertNotIn("Tap Approve in Telegram, or", msg_none)
         self.assertNotIn("/consents", msg_none)
+        self.assertNotIn(expected_consents, msg_none)
 
         # card_sent for a DIFFERENT request must NOT trigger the Telegram line.
         consent.record_event("card_sent", batch="aaaaaaaaaaaa",
@@ -313,6 +318,7 @@ class Consent051Tests(unittest.TestCase):
             str(self.repo), where, cmd, request_id=request["id"],
             wait_seconds=0, consents_available=False)
         self.assertNotIn("Tap Approve in Telegram, or", msg_other)
+        self.assertNotIn(expected_consents, msg_other)
 
         # card_sent for THIS request enables "Tap Approve in Telegram, or".
         consent.record_event("card_sent", batch="bbbbbbbbbbbb",
@@ -323,7 +329,7 @@ class Consent051Tests(unittest.TestCase):
             wait_seconds=0, consents_available=True)
         self.assertIn("Tap Approve in Telegram, or", msg_sent)
         self.assertIn(cmd, msg_sent)
-        self.assertIn("/consents", msg_sent)
+        self.assertIn(expected_consents, msg_sent)
 
     def test_item8_card_sent_event_records_request_ids(self):
         request = self.make_request()
@@ -501,7 +507,11 @@ class Consent051Tests(unittest.TestCase):
         with patch.object(hermes, "installed_in", return_value=self.profile):
             msg = consent.approval_message(
                 str(self.repo), where, cmd, request_id=request["id"], wait_seconds=0)
-        self.assertIn("/consents", msg)
+        self.assertIn(
+            "Or type /consents in a Hermes chat. If this chat started in Telegram, "
+            "approve there or start a new Hermes chat.",
+            msg,
+        )
         self.assertNotIn("Tap Approve in Telegram, or", msg)
 
     def test_approval_message_mentions_consents_in_hermes_when_telegram_unavailable(self):

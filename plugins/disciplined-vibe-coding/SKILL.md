@@ -198,7 +198,9 @@ it only writes a waiting request, never a grant), or you can run
 and exits NEEDS CONSENT (4)). When either `dvc_consent.py request` or
 `dvc_run.py` stops with `NEEDS CONSENT` (exit 4), it prints one short waiting-for-consent block (repo, reviewer model, exact
 terminal command, and Telegram or `/consents` instructions only when actually
-available/sent). **Put that printed block in your chat reply word for word,
+available/sent; its `/consents` line says to type `/consents` in a Hermes chat
+and, if the chat started in Telegram, to approve in Telegram or start a new
+Hermes chat). **Put that printed block in your chat reply word for word,
 then wait** (and on a card, block the card for input). **Never run
 `dvc_consent.py grant`, `/consents`, or any approval yourself** — approval
 belongs exclusively to the user. A run that ends `NEEDS CONSENT` (exit 4) has

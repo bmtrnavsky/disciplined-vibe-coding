@@ -8,10 +8,10 @@ const PLUGIN_ID = 'disciplined-vibe-coding'
 const STORAGE_KEY = 'notifiedRequestIds'
 const POLL_INTERVAL_MS = 10000
 const APPROVAL_GUIDANCE_HEADING = 'Approving DVC jobs'
-const APPROVAL_GUIDANCE_PRIMARY = 'To approve a job, type /consents in any Hermes chat.'
+const APPROVAL_GUIDANCE_PRIMARY = 'To approve a job, type /consents in a Hermes chat.'
+const APPROVAL_GUIDANCE_TELEGRAM = 'If the chat started in Telegram, approve it in Telegram, or start a new Hermes chat and type /consents there.'
 const APPROVAL_GUIDANCE_BULLETS = [
   'DVC asks before it sends your code to the reviewer model, once per project.',
-  'Telegram connected? Tap Approve on the card.',
   'Prefer a terminal? Run the command DVC prints in the chat.',
   'To see or undo approvals: type /consents when nothing is waiting. To undo one, type /consents revoke and its ID.',
   'Windows notifications have no buttons. Click one to open the approval prompt.'
@@ -55,7 +55,7 @@ function formatSummary(items) {
     const reviewer = item.reviewer ? ' (' + item.reviewer + ')' : ''
     return {
       title: 'DVC approval waiting',
-      body: label + reviewer + ' — Click to review, or type /consents in chat.'
+      body: label + reviewer + ' — Click to review, or type /consents in a Hermes chat.'
     }
   }
   const names = items.map(function (item) {
@@ -63,7 +63,7 @@ function formatSummary(items) {
   })
   return {
     title: items.length + ' DVC approvals waiting',
-    body: names.join(', ') + ' — Click to review, or type /consents in chat.'
+    body: names.join(', ') + ' — Click to review, or type /consents in a Hermes chat.'
   }
 }
 
@@ -77,7 +77,7 @@ function openConsentsPrompt() {
     host.notify({
       kind: 'info',
       title: 'DVC approvals waiting',
-      message: 'Open a chat and run /consents to review waiting approvals.'
+      message: 'Start a new Hermes chat and type /consents.'
     })
     return Promise.resolve(false)
   }
@@ -102,7 +102,7 @@ function openConsentsPrompt() {
       host.notify({
         kind: 'warning',
         title: 'Could not open /consents',
-        message: 'Run /consents in the chat or use the terminal command printed by DVC.'
+        message: 'Couldn’t open approvals in this chat. If it started in Telegram, approve it there, or start a new Hermes chat and type /consents.'
       })
       return false
     }
@@ -136,9 +136,17 @@ function ApprovalsSettingsPage() {
     children: jsx(ListRow, {
       wide: true,
       title: APPROVAL_GUIDANCE_HEADING,
-      description: jsx('p', {
-        style: { margin: '0.25rem 0 0', fontSize: '1.05rem', fontWeight: 500 },
-        children: APPROVAL_GUIDANCE_PRIMARY
+      description: jsx('div', {
+        children: [
+          jsx('p', {
+            style: { margin: '0.25rem 0 0', fontSize: '1.05rem', fontWeight: 500 },
+            children: APPROVAL_GUIDANCE_PRIMARY
+          }, 'primary-guidance'),
+          jsx('p', {
+            style: { margin: '0.25rem 0 0' },
+            children: APPROVAL_GUIDANCE_TELEGRAM
+          }, 'telegram-guidance')
+        ]
       }),
       below: jsx('div', {
         style: { marginTop: '0.5rem' },

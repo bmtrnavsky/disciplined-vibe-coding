@@ -1001,7 +1001,10 @@ def approval_message(repo, where, grant_cmd, *, request_id=None,
     if review_cmd:
         lines.append(f"Then review the saved work: {review_cmd}")
     if consents_available:
-        lines.append("Or run /consents in Hermes chat to review and approve or deny.")
+        lines.append(
+            "Or type /consents in a Hermes chat. If this chat started in Telegram, "
+            "approve there or start a new Hermes chat."
+        )
     return "\n".join(lines)
 
 

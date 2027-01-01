@@ -544,11 +544,11 @@ class DesktopPluginJsTests(unittest.TestCase):
         self.assertEqual(out["hostCalls"], [])
         self.assertEqual(len(out["osCalls"]), 2)
         self.assertIn("alpha", out["osCalls"][0]["body"])
-        self.assertIn("Click to review, or type /consents in chat.", out["osCalls"][0]["body"])
+        self.assertIn("Click to review, or type /consents in a Hermes chat.", out["osCalls"][0]["body"])
         self.assertTrue(out["osCalls"][0]["hasOnActivate"])
         self.assertEqual(out["osCalls"][0]["actionsCount"], 0)
         self.assertIn("beta", out["osCalls"][1]["body"])
-        self.assertIn("Click to review, or type /consents in chat.", out["osCalls"][1]["body"])
+        self.assertIn("Click to review, or type /consents in a Hermes chat.", out["osCalls"][1]["body"])
         self.assertNotIn("alpha", out["osCalls"][1]["body"])
 
     def test_foreground_uses_host_notify_once_and_no_repeat(self):
@@ -564,7 +564,7 @@ class DesktopPluginJsTests(unittest.TestCase):
         self.assertEqual(out["osCalls"], [])
         self.assertEqual(len(out["hostCalls"]), 1)
         self.assertIn("gamma", out["hostCalls"][0]["message"])
-        self.assertIn("Click to review, or type /consents in chat.", out["hostCalls"][0]["message"])
+        self.assertIn("Click to review, or type /consents in a Hermes chat.", out["hostCalls"][0]["message"])
         self.assertTrue(out["hostCalls"][0]["hasAction"])
 
     def test_clicking_notifications_invokes_consents_without_args(self):
@@ -600,7 +600,38 @@ class DesktopPluginJsTests(unittest.TestCase):
         })
         self.assertEqual(out["rpcCalls"], [])
         self.assertEqual(len(out["hostCalls"]), 1)
-        self.assertIn("/consents", out["hostCalls"][0]["message"])
+        self.assertEqual(
+            out["hostCalls"][0]["message"],
+            "Start a new Hermes chat and type /consents.",
+        )
+
+    def test_click_rpc_reject_shows_warning_toast(self):
+        req_a = {"id": "1313131313131313", "repo": "C:/repos/reject", "reviewer": "openai/gpt-5"}
+        out = _run_plugin({
+            "initialDoc": {"hidden": True, "visibilityState": "hidden", "focused": False},
+            "focusedSessionId": "sess-reject",
+            "rpcReject": True,
+            "pollResponses": [{"requests": [req_a]}],
+            "steps": [{"type": "clickOs", "index": 0}],
+        })
+        self.assertEqual(out["rpcCalls"], [
+            {"method": "slash.exec", "params": {"session_id": "sess-reject", "command": "/consents"}},
+        ])
+        self.assertEqual(out["rpcTimeouts"], [0])
+        self.assertEqual(len(out["hostCalls"]), 1)
+        self.assertEqual(out["hostCalls"][0]["kind"], "warning")
+        self.assertEqual(out["hostCalls"][0]["title"], "Could not open /consents")
+        self.assertEqual(
+            out["hostCalls"][0]["message"],
+            "Couldn\u2019t open approvals in this chat. If it started in Telegram, "
+            "approve it there, or start a new Hermes chat and type /consents.",
+        )
+        self.assertFalse(out["hostCalls"][0]["hasAction"])
+        self.assertEqual(len(out["osCalls"]), 1)
+        self.assertTrue(all(
+            call["opts"] is None or call["opts"].get("method", "GET") == "GET"
+            for call in out["restCalls"]
+        ))
 
     def test_multiple_new_requests_in_single_poll_notify_once_together(self):
         req_a = {"id": "1212121212121212", "repo": "C:/repos/one", "reviewer": "openai/gpt-5"}
@@ -616,7 +647,7 @@ class DesktopPluginJsTests(unittest.TestCase):
         self.assertEqual(len(out["osCalls"]), 1)
         self.assertIn("one", out["osCalls"][0]["body"])
         self.assertIn("two", out["osCalls"][0]["body"])
-        self.assertIn("Click to review, or type /consents in chat.", out["osCalls"][0]["body"])
+        self.assertIn("Click to review, or type /consents in a Hermes chat.", out["osCalls"][0]["body"])
 
     def test_backend_error_is_silent_and_keeps_seen_ids(self):
         req_a = {"id": "5656565656565656", "repo": "C:/repos/eta", "reviewer": "openai/gpt-5"}
@@ -696,11 +727,15 @@ class DesktopPluginJsTests(unittest.TestCase):
     def test_settings_page_registers_and_renders_exact_guidance(self):
         # Long because: it walks the whole serialized settings page tree and checks heading, larger line, button order, bullets, and no className in one place.
         expected_heading = "Approving DVC jobs"
-        expected_primary = "To approve a job, type /consents in any Hermes chat."
+        expected_primary = "To approve a job, type /consents in a Hermes chat."
+        expected_telegram = (
+            "If the chat started in Telegram, approve it in Telegram, "
+            "or start a new Hermes chat and type /consents there."
+        )
         removed_bullet = "To approve: type /consents in any Hermes chat, or click the button below."
+        removed_telegram_bullet = "Telegram connected? Tap Approve on the card."
         expected_bullets = [
             "DVC asks before it sends your code to the reviewer model, once per project.",
-            "Telegram connected? Tap Approve on the card.",
             "Prefer a terminal? Run the command DVC prints in the chat.",
             "To see or undo approvals: type /consents when nothing is waiting. To undo one, type /consents revoke and its ID.",
             "Windows notifications have no buttons. Click one to open the approval prompt.",
@@ -745,9 +780,14 @@ class DesktopPluginJsTests(unittest.TestCase):
 
         desc = row["props"].get("description")
         self.assertIsInstance(desc, dict)
-        self.assertIn(desc.get("type"), ("p", "div"))
-        self.assertEqual(text_of(desc), expected_primary)
-        font_size = str((desc.get("props", {}).get("style") or {}).get("fontSize", ""))
+        self.assertEqual(desc.get("type"), "div")
+        desc_children = desc.get("props", {}).get("children")
+        self.assertIsInstance(desc_children, list)
+        self.assertEqual(len(desc_children), 2)
+        primary_p, telegram_p = desc_children
+        self.assertEqual(primary_p.get("type"), "p")
+        self.assertEqual(text_of(primary_p), expected_primary)
+        font_size = str((primary_p.get("props", {}).get("style") or {}).get("fontSize", ""))
         self.assertTrue(font_size, "Primary approval line must set a larger inline fontSize")
         if font_size.endswith(("rem", "em")):
             unit_len = 3 if font_size.endswith("rem") else 2
@@ -756,6 +796,20 @@ class DesktopPluginJsTests(unittest.TestCase):
             self.assertGreater(float(font_size[:-2]), 16.0)
         else:
             self.fail(f"Unexpected fontSize unit on primary approval line: {font_size!r}")
+
+        self.assertEqual(telegram_p.get("type"), "p")
+        self.assertEqual(text_of(telegram_p), expected_telegram)
+        telegram_style = telegram_p.get("props", {}).get("style") or {}
+        telegram_font_size = str(telegram_style.get("fontSize", ""))
+        if telegram_font_size:
+            if telegram_font_size.endswith(("rem", "em")):
+                unit_len = 3 if telegram_font_size.endswith("rem") else 2
+                self.assertLessEqual(float(telegram_font_size[:-unit_len]), 1.0)
+            elif telegram_font_size.endswith("px"):
+                self.assertLessEqual(float(telegram_font_size[:-2]), 16.0)
+            else:
+                self.fail(f"Unexpected fontSize unit on Telegram guidance line: {telegram_font_size!r}")
+        self.assertNotIn("fontWeight", telegram_style)
 
         below_nodes = list(walk(row["props"].get("below")))
         below_types = [n.get("type") for n in below_nodes]
@@ -766,7 +820,9 @@ class DesktopPluginJsTests(unittest.TestCase):
         bullet_texts = [text_of(li) for li in list_items]
         self.assertEqual(bullet_texts, expected_bullets)
         self.assertNotIn(removed_bullet, bullet_texts)
+        self.assertNotIn(removed_telegram_bullet, bullet_texts)
         self.assertNotIn(expected_primary, bullet_texts)
+        self.assertNotIn(expected_telegram, bullet_texts)
         self.assertEqual(len(buttons), 1)
         self.assertEqual(text_of(buttons[0]), expected_button)
         self.assertTrue(buttons[0]["props"].get("hasOnClick"))

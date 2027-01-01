@@ -161,8 +161,10 @@ the data, verify every run.
 
 The optional unattended runner (`scripts/dvc_run.py`) has a second model review
 each build. That model starts fresh, with no memory of the work. It sends nothing
-until you approve the repo: in Hermes chat, type `/consents` to review a waiting
-approval or see existing approvals. Details are in
+until you approve the repo: type `/consents` in a Hermes chat to review a
+waiting approval or see existing approvals. If the chat started in Telegram,
+approve it in Telegram, or start a new Hermes chat and type `/consents` there.
+Details are in
 [What leaves your machine](#what-leaves-your-machine).
 
 **In Hermes,** Hermes makes that call, so this pack needs no API key and any
@@ -232,12 +234,13 @@ re-checks the same allowlist and the home chat before changing any file.
 Approve/Deny buttons. A card that is approved shows a **Revoke `<repo>`**
 button.
 
-In Hermes chat, `/consents` lists active approvals, revokes by id
-(`/consents revoke <id>`), and when requests are waiting shows the full terms
-one repo at a time and asks **Approve / Deny / Not now** through Hermes's
-interactive choice picker (`ctx.ask_choice`); no typed argument such as
-`/consents approve` can ever approve, and if the picker is unavailable it
-changes nothing and prints the terminal command.
+Type `/consents` in a Hermes chat to list active approvals, revoke by id
+(`/consents revoke <id>`), or — when requests are waiting — see the full terms
+one repo at a time and choose **Approve / Deny / Not now** through Hermes's
+interactive choice picker (`ctx.ask_choice`). If the chat started in Telegram,
+approve it in Telegram, or start a new Hermes chat and type `/consents` there.
+No typed argument such as `/consents approve` can ever approve, and if the
+picker is unavailable it changes nothing and prints the terminal command.
 
 The standalone local desktop page (`python scripts/dvc_consent_desktop.py`)
 opens a 127.0.0.1-only page with no bot and no token, using the same checks;
@@ -254,12 +257,15 @@ Plugins** (classic) — click **Rescan** or restart Hermes Desktop if it does no
 appear right away after installing or updating. When enabled, it stays quiet
 while nothing is waiting and notifies once per new request (`ctx.os.notify`
 when Hermes is in the background, `host.notify` when Hermes is in front).
+Notifications read "Click to review, or type /consents in a Hermes chat."
 **Windows OS notifications have no action buttons**; click the notification
 body (or **Open `/consents`** on the in-app toast) to open the `/consents`
-prompt in your focused chat. The plugin also registers a **Settings → Plugins**
-page titled **Disciplined Vibe Coding** showing **Approving DVC jobs** guidance
-and a **Review waiting approvals** button that opens `/consents`; the page
-never approves, denies, or revokes anything.
+prompt in your focused chat. If `/consents` cannot open in a chat that started
+in Telegram, approve it in Telegram or start a new Hermes chat and type
+`/consents` there. The plugin also registers a **Settings → Plugins** page
+titled **Disciplined Vibe Coding** showing **Approving DVC jobs** guidance and
+a **Review waiting approvals** button that opens `/consents`; the page never
+approves, denies, or revokes anything.
 
 No bot token is stored in this pack: phone cards use Hermes's own gateway bot.
 If Hermes lacks the internals the adapter needs, it logs an error, `request`
