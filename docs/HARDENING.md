@@ -19,8 +19,9 @@ user's approval for the repo and destination (`scripts/dvc_consent.py`), for
 both the Hermes call and the direct one. Secret detection
 (`scripts/dvc_select.py`) is a tripwire, not a guarantee.
 
-Phone and desktop approval reuse that gate. `request` writes only a pending
-file under `~/.dvc/consent/pending/` and never a grant. One isolated adapter
+Phone and desktop approval reuse that gate. `request`, and a run that
+stops for approval, write only a pending file under `~/.dvc/consent/pending/`
+and never a grant. One isolated adapter
 file at the plugin root (`dvc_consent_cards.py`) uses the Hermes gateway's own
 Telegram bot through `register_platform_handler`, `register_sdk_button` and
 `/consents`; taps are allowlist-checked by the gateway and re-checked in the

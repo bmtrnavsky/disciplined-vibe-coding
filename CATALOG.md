@@ -14,7 +14,7 @@ description: Define/Plan/Build/Verify pipeline with five folded-in practices, fo
 maintainer: bmtrnavsky
 tier: community
 category: general
-version: "0.5.0"
+version: "0.5.1"
 docs_url: https://github.com/bmtrnavsky/disciplined-vibe-coding#readme
 readme: true
 capabilities:
@@ -68,8 +68,9 @@ capabilities:
   lazy call to `dvc_consent_cards.py`, which registers one Telegram platform
   handler, one Telegram button prefix (`dvcconsent`), and a `/consents` slash
   command (using `ctx.ask_choice` when requests wait; no typed argument can
-  approve) for phone and chat approval. A waiting request is written only by
-  `scripts/dvc_consent.py request` (exit 4, never a grant). Only a sender the
+  approve) for phone and chat approval. A waiting request is written by
+  `scripts/dvc_consent.py request` or by `scripts/dvc_run.py` when a run stops
+  for approval (exit 4 both ways, never a grant). Only a sender the
   gateway's own allowlist admits, in the home chat, can tap a card. The adapter
   uses the gateway's own Telegram bot: no bot token is stored in this repository
   and `TELEGRAM_BOT_TOKEN` is never read. Card text carries only repo paths, the

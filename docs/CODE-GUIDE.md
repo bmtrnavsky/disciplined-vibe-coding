@@ -13,6 +13,8 @@ stops at the first check that fails.
 | `scripts/dvc_consent.py` | The user's approval per repo, needed before anything is sent: `grant`, `request`, `revoke`, `list`, the pending/used request store and card events (`~/.dvc/consent`). `request` writes only a pending file and exits NEEDS CONSENT (4). |
 | `dvc_consent_cards.py` | The isolated Hermes Telegram adapter: approval cards through the gateway's own bot, allowlist-checked taps and `/consents`, batch and revoke buttons, disk-backed state; fails loudly to `adapter-status.json` when Hermes lacks the host internals. |
 | `scripts/dvc_consent_desktop.py` | The localhost-only desktop prompt (127.0.0.1, random path, POST-only) using the same approval code; no bot and no token. |
+| `desktop/plugin.js` | The opt-in Hermes Desktop notifier and settings page. It opens `/consents` and never approves, denies or revokes. |
+| `dvc_desktop_routes.py`, `dashboard/` | The read-only backend route the notifier polls: waiting requests only. |
 | `scripts/dvc_select.py` | Which files may be sent: what the build changed, `--since`/`--include` scoped by the grant, nested-repo skip, ignore rules, secret names and the secret tripwire. |
 | `scripts/dvc_env.py` | The account's real home folder (even if `HOME` changed) and which agent program started the process. |
 | `scripts/dvc_lock.py` | The one-run-per-folder OS lock and the lock that keeps audit lines whole. |
@@ -26,7 +28,7 @@ stops at the first check that fails.
 | `__init__.py` | Registers the skills with the plugin host, the reviewer model slot, the `dvc-review` command, and the guarded consent-card registration. |
 | `scripts/selfcheck.sh` | Looks for required wording in files. It does not test behaviour. |
 | `scripts/update.sh`, `hooks/readcheck.sh`, `hooks/dvc_hook_common.py`, `hooks/dvc_start.py`, `hooks/dvc_done.py` | Install update and optional hooks plus shared hook helpers (all switched off; see `HOOKS.md`). |
-| `tests/dvc_behavioural.py` | The real test suite. `tests/golden/` holds recorded output. |
+| `tests/dvc_behavioural.py` | The real test suite; it also runs `tests/test_*_051.py`. `tests/golden/` holds recorded output. |
 
 ## The order a run follows (`dvc_run.py`)
 
@@ -35,13 +37,13 @@ stops at the first check that fails.
 | Start | Refuse if the last run here FAILED (a crash or Ctrl-C counts) or history was tampered with (`--fresh` overrides); take the one-run-per-folder OS lock (`BUSY` if another run holds it). | exit 3 or 8 |
 | Grill check | An unanswered grill round for this job, or answered rounds with no grilled spec, means a person is needed. | exit 4 |
 | Setup check | The state folder is writable and, when Hermes is the route, `hermes` can start. | exit 7 |
-| Define | Write the spec (or keep a grilled one) and lock its hash. | exit 1 |
+| Define | Write the spec (or keep a grilled or filled-in one) and lock its hash. Without filled `Consequences` and `Alternatives considered` sections it stops here (`--allow-thin-spec` skips that check). | exit 1 or 7 |
 | Rung ceiling | A spec bigger than micro-spec is out of scope. | exit 5 |
 | **G1** spec locked | The spec records this job and still matches the lock. | exit 1 |
 | **G2** rung declared | The spec names a rung on the ladder. | exit 1 |
 | Plan, **G3** plan shaped | Write the plan; check it has the required shape. | exit 1 |
 | Build, **G5** proof green | Run `--build`. No command: exit 2. Failure or timeout: exit 1. If no code file is in the review set, stop before any model call as NO CODE. | exit 1, 2 or 6 |
-| Teardown, **G4** review pass | The goldfish reviews the spec, plan, build output and review set. Without the user's approval nothing is sent and the run parks (NEEDS CONSENT); withheld or left-out code ends PARTLY REVIEWED. | exit 1, 4 or 9 |
+| Teardown, **G4** review pass | The goldfish reviews the spec, plan, build output and review set. Without the user's approval nothing is sent, and the run files a waiting request and parks (NEEDS CONSENT); withheld or left-out code ends PARTLY REVIEWED. | exit 1, 4 or 9 |
 | **G6** done-claim mapped | G1–G5 are all recorded PASS. | exit 1 |
 | **G7** spec stable | The spec is unchanged, or the change was declared outside Build. | exit 1 |
 | End | Every exit after "Start" writes `.pipeline/run-report.md`. | exit 0 on success |

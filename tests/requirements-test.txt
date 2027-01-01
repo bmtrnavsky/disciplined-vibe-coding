@@ -1,6 +1,9 @@
 # Test-only dependencies for tests/dvc_behavioural.py: property tests
-# (hypothesis) and the phone approval cards (python-telegram-bot).
+# (hypothesis), the phone approval cards (python-telegram-bot) and the
+# read-only desktop route (fastapi, and httpx for its test client).
 # Runtime scripts stay standard-library only; Hermes supplies its own
 # Telegram library to the approval cards.
 hypothesis>=6.100,<7
 python-telegram-bot>=22
+fastapi>=0.110
+httpx>=0.27
