@@ -38,6 +38,9 @@ Fixed:
   `--hermes-profile`.
 - **Approve all** on the local desktop page approved requests that arrived after
   the page was opened. It now covers only what the page showed.
+- The local desktop page looks up the request ID it receives among the waiting
+  requests, so text from a browser never becomes part of a file path. This
+  clears every open GitHub code scanning alert.
 - A new file held back for lack of an approved `--allow` pattern could be sent by
   the next job. It now stays held back until a pattern covers it or a later
   build changes it.

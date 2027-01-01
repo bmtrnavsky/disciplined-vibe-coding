@@ -6824,6 +6824,17 @@ class DesktopPrompt(ConsentCase):
         self.assertEqual(self.grants(), [])
         self.assertEqual(call("GET", f"/{nonce}/approve/{req1['id']}")[0], 405)
 
+        # An ID DVC never stored is refused before any decision code runs.
+        unknown = "0" * 16
+        with mock.patch.object(desktop.dvc_consent, "approve_request") as approve, \
+                mock.patch.object(desktop.dvc_consent, "deny_request") as deny:
+            for verb in ("approve", "deny"):
+                status, _, body = call("POST", f"/{nonce}/{verb}/{unknown}")
+                self.assertEqual(status, 409, body)
+                self.assertIn("already answered or is unknown", body)
+        approve.assert_not_called()
+        deny.assert_not_called()
+
         status, headers, page = call("GET", f"/{nonce}/")
         self.assertEqual(status, 200, page)
         self.assertEqual(headers.get("Cache-Control"), "no-store")

@@ -35,6 +35,18 @@ MAX_FORM_BYTES = 65536
 MAX_SNAPSHOTS = 16
 
 
+def _stored_request_id(submitted):
+    """Return the waiting request ID that equals ``submitted``, or refuse.
+
+    The returned ID is read from DVC's own folder, so text sent by a browser is
+    only compared, never used to build a file path.
+    """
+    for path in dvc_consent.pending_dir().glob("*.json"):
+        if path.stem == submitted:
+            return path.stem
+    raise dvc_consent.RequestRefused(dvc_consent.ALREADY_ANSWERED_TEXT)
+
+
 def _snapshot_entry(request):
     """Capture the exact identity and terms of one displayed request."""
     return {
@@ -149,10 +161,11 @@ class DesktopHandler(BaseHTTPRequestHandler):
     def _post(self, rest, prefix):
         """Handle one POST approve, deny, or snapshot-bound approve-all request."""
         if rest.startswith("approve/"):
-            request_id = rest[len("approve/"):]
-            if not dvc_consent.request_id_valid(request_id):
+            submitted = rest[len("approve/"):]
+            if not dvc_consent.request_id_valid(submitted):
                 return self._send(404, "Not found.", "text/plain; charset=utf-8")
             try:
+                request_id = _stored_request_id(submitted)
                 grant = dvc_consent.approve_request(
                     request_id, actor="local", via="desktop")
             except dvc_consent.LookupUnavailable as exc:
@@ -164,10 +177,11 @@ class DesktopHandler(BaseHTTPRequestHandler):
             return self._send(200, self._page(
                 f"<p>Approved {html.escape(grant['repo'])}</p>"))
         if rest.startswith("deny/"):
-            request_id = rest[len("deny/"):]
-            if not dvc_consent.request_id_valid(request_id):
+            submitted = rest[len("deny/"):]
+            if not dvc_consent.request_id_valid(submitted):
                 return self._send(404, "Not found.", "text/plain; charset=utf-8")
             try:
+                request_id = _stored_request_id(submitted)
                 used = dvc_consent.deny_request(
                     request_id, actor="local", via="desktop")
             except dvc_consent.RequestRefused as exc:
