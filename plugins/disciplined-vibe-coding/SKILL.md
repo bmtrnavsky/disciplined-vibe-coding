@@ -2,7 +2,7 @@
 name: disciplined-vibe-coding
 description: Run any coding task through Intake, Define, Economy gate, Plan, Teardown, Build, Verify, Commit — with Wayfinder tracking riding along. Use at the start of any build, fix, or multi-session project.
 phase: Any
-version: 0.5.0
+version: 0.5.1
 ---
 
 # Disciplined vibe-coding pipeline — end to end
@@ -178,17 +178,33 @@ pre-build plan it did not write itself, so it substitutes the post-build
 drift review. Interactive sessions carry the pre-build gate because that
 is where a plan worth reviewing exists.
 
+**Spec before headless Build.** Before calling `scripts/dvc_run.py`, write
+`.pipeline/to-spec.md` with truthful, filled `## Consequences` and
+`## Alternatives considered` sections (matching `--job` on the `Job:` line).
+If either section is missing, blank, or placeholder text, `dvc_run.py` stops
+before Build as `SETUP NEEDED` (exit 7, not `FAILED`), names what is missing,
+and prints a short fill-in template. Do not invent filler text to get past it,
+and do not pass `--allow-thin-spec` on real work.
+
 **Consent to send.** The unattended review sends files, so the user approves
 each repo once. It sees what `--build` creates or changes, plus the spec, plan
 and build log; with `--since REF` it also reviews tracked files differing from
 REF, and with `--include GLOB` untracked files only where an approved `--allow`
-pattern matches. When the repo has no valid approval, run
-`python scripts/dvc_consent.py request --workdir PATH` yourself at the start of
-the card: it writes a waiting request and exits NEEDS CONSENT (4). Never run
-`dvc_consent.py grant` yourself; the approval is the user's. A run that ends
-NEEDS CONSENT (exit 4) has not failed: block the card for input and give the
-user the commands the run printed (the phone card appears when the Hermes
-gateway is running; otherwise run the terminal grant).
+pattern matches. When the repo has no valid approval, `dvc_run.py` files a waiting request
+itself (or reuses an already-waiting request for the same repo and destination;
+it only writes a waiting request, never a grant), or you can run
+`python scripts/dvc_consent.py request --workdir PATH` at the start of the card
+(it also reuses any matching waiting request instead of writing a duplicate,
+and exits NEEDS CONSENT (4)). When either `dvc_consent.py request` or
+`dvc_run.py` stops with `NEEDS CONSENT` (exit 4), it prints one short waiting-for-consent block (repo, reviewer model, exact
+terminal command, and Telegram or `/consents` instructions only when actually
+available/sent; its `/consents` line says to type `/consents` in a Hermes chat
+and, if the chat started in Telegram, to approve in Telegram or start a new
+Hermes chat). **Put that printed block in your chat reply word for word,
+then wait** (and on a card, block the card for input). **Never run
+`dvc_consent.py grant`, `/consents`, or any approval yourself** — approval
+belongs exclusively to the user. A run that ends `NEEDS CONSENT` (exit 4) has
+not failed: build output and packet are kept for `--review-only`.
 
 **Which model reviews (Hermes).** Hermes makes the unattended review call, so any
 model this profile can use will do and DVC needs no key. Never ask for one. With

@@ -12,14 +12,16 @@ code. Teardown is the pre-build review; drift is the later check of spec
 against shipped code. Our Define/Plan/Build/Verify loop, gates, and
 friction contract are unchanged — only the narrative names travel.
 
-The whole pack is plain Markdown plus one optional shell hook. Any agent
-that reads `SKILL.md` files can run it. Copy the directories; nothing
+The skills are plain Markdown, so any agent that reads `SKILL.md` files can
+run them. The pack also has standard-library Python scripts (`scripts/`,
+`spec_lock.py`) for the gates and the unattended runner, and three optional
+Hermes hooks (`hooks/`), all switched off. Copy the directories; nothing
 needs compiling.
 
 What to copy:
 
 ```text
-skills/         the ten stage skills (Define → Plan → Build → Verify loop)
+skills/         the thirteen skills (Define → Plan → Build → Verify loop)
 plugins/disciplined-vibe-coding/
   SKILL.md      the pipeline overlay (stages, gates, rung rules)
   references/   economy ladder
@@ -54,7 +56,8 @@ Three rules travel with every copy:
   discovery signal most loaders read.
 - Keep `references/` and `templates/` next to `SKILL.md` in the same
   folder, and load them only when the stage calls for them.
-- The `readcheck.sh` hook is Hermes-only; skip it elsewhere.
+- The hooks (`readcheck.sh`, `dvc_start.py`, `dvc_done.py`) are Hermes-only;
+  skip them elsewhere.
 
 ## Agents with no skill loader
 

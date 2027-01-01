@@ -14,9 +14,10 @@ For security problems, do not open a public issue. Use the repository's Security
 
 ## Pull requests
 
-Keep changes small and focused. Describe the problem and the behavior after the change. Add or update tests for behavior changes, and run both suites before opening the PR:
+Keep changes small and focused. Describe the problem and the behavior after the change. Add or update tests for behavior changes, and run both suites before opening the PR. The first line installs the test-only packages:
 
 ```bash
+python -m pip install -r tests/requirements-test.txt
 python tests/dvc_behavioural.py
 bash scripts/selfcheck.sh
 ```

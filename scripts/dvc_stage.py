@@ -43,6 +43,7 @@ import time
 from pathlib import Path
 
 STAGES = ("Define", "Economy", "Plan", "Teardown", "Build", "Verify")
+HEADLESS_STAGES = ("Define", "Economy", "Plan", "Build", "Teardown", "Verify")
 SPEC_OR_PLAN = ("Define", "Economy", "Plan")
 LOG_REL = ".pipeline/stages.jsonl"
 FORMAT = "dvc-stage-v1"
@@ -66,9 +67,9 @@ def plan_digest(path):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _stage_position(stage_entry):
+def _stage_position(stage_entry, stages=STAGES):
     """Where a log entry's stage sits in the pipeline order."""
-    return STAGES.index(stage_entry["stage"])
+    return stages.index(stage_entry["stage"])
 
 
 def _stage_log_path(workdir):
@@ -84,11 +85,13 @@ def _append_entry(workdir, stage_entry):
     return stage_entry
 
 
-def log(workdir, stage_name, gate, result, reason="", by="", bypass_reason="", plan=None):
+def log(workdir, stage_name, gate, result, reason="", by="", bypass_reason="", plan=None,
+        mode=None, run_id=None):
     """Record one stage exit. Returns the record written.
 
     plan= binds the record to a plan file's digest, which is how a Teardown
     pass proves it reviewed this plan body (to-tickets check reads it).
+    mode="headless" with run_id= is set by dvc_run.py only (no CLI flag).
     """
     if stage_name not in STAGES:
         raise SystemExit(f"unknown stage {stage_name!r}; one of {', '.join(STAGES)}")
@@ -100,6 +103,9 @@ def log(workdir, stage_name, gate, result, reason="", by="", bypass_reason="", p
     stage_entry = {"format": FORMAT, "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                    "stage": stage_name, "gate": gate, "result": result,
                    "reason": reason}
+    if mode == "headless" and isinstance(run_id, str) and run_id.strip():
+        stage_entry["mode"] = "headless"
+        stage_entry["run_id"] = run_id.strip()
     if by or bypass_reason:
         stage_entry["by"], stage_entry["why"] = by, bypass_reason
     if plan:
@@ -152,7 +158,7 @@ def _split_into_loops(records):
     return loops
 
 
-def _stage_ran_early(loop, stage_limit, before):
+def _stage_ran_early(loop, stage_limit, before, stages=STAGES):
     """A stage at or past `before` was recorded after the last FAIL."""
     if stage_limit is None:
         return None
@@ -160,7 +166,7 @@ def _stage_ran_early(loop, stage_limit, before):
              if stage_entry.get("result") == "FAIL"]
     tail = loop[fails[-1] + 1:] if fails else loop
     for stage_entry in tail:
-        if _stage_position(stage_entry) >= stage_limit:
+        if _stage_position(stage_entry, stages) >= stage_limit:
             return (f"{stage_entry['stage']} is recorded while checking the "
                     f"stages before {before}; the gate was not asked before "
                     "the stage ran")
@@ -182,10 +188,10 @@ def _build_without_teardown(loop):
     return None
 
 
-def _step_back_without_fail(loop):
+def _step_back_without_fail(loop, stages=STAGES):
     """An earlier stage recorded right after anything other than a FAIL."""
     for previous_entry, stage_entry in zip(loop, loop[1:]):
-        if (_stage_position(stage_entry) < _stage_position(previous_entry)
+        if (_stage_position(stage_entry, stages) < _stage_position(previous_entry, stages)
                 and previous_entry.get("result") != "FAIL"):
             return (f"stage order defect: {stage_entry['stage']} recorded "
                     f"after {previous_entry['stage']} with no failed gate "
@@ -195,12 +201,12 @@ def _step_back_without_fail(loop):
     return None
 
 
-def _fail_never_cleared(loop, stage_limit):
+def _fail_never_cleared(loop, stage_limit, stages=STAGES):
     """A FAIL with no later PASS or BYPASS of the same gate and stage."""
     for position, stage_entry in enumerate(loop):
         if stage_entry.get("result") != "FAIL":
             continue
-        if stage_limit is not None and _stage_position(stage_entry) >= stage_limit:
+        if stage_limit is not None and _stage_position(stage_entry, stages) >= stage_limit:
             continue
         gate = stage_entry.get("gate")
         if not any(later_entry.get("gate") == gate
@@ -226,13 +232,30 @@ def _stage_never_logged(loop, required, before):
             "unlogged bypass")
 
 
+def _is_headless_loop(loop):
+    """True only when every entry in the loop is a headless runner record."""
+    return bool(loop) and all(
+        entry.get("mode") == "headless"
+        and isinstance(entry.get("run_id"), str)
+        and bool(entry.get("run_id").strip())
+        for entry in loop)
+
+
 def _check_loop(loop, required, stage_limit=None, before=None):
     """Return (loop_is_clean, reason). The rule order is deliberate."""
-    reason = (_stage_ran_early(loop, stage_limit, before)
-              or _build_without_teardown(loop)
-              or _step_back_without_fail(loop)
-              or _fail_never_cleared(loop, stage_limit)
-              or _stage_never_logged(loop, required, before))
+    if _is_headless_loop(loop):
+        active_limit = HEADLESS_STAGES.index(before) if before else None
+        active_required = HEADLESS_STAGES[:active_limit] if before else HEADLESS_STAGES
+        reason = (_stage_ran_early(loop, active_limit, before, HEADLESS_STAGES)
+                  or _step_back_without_fail(loop, HEADLESS_STAGES)
+                  or _fail_never_cleared(loop, active_limit, HEADLESS_STAGES)
+                  or _stage_never_logged(loop, active_required, before))
+    else:
+        reason = (_stage_ran_early(loop, stage_limit, before)
+                  or _build_without_teardown(loop)
+                  or _step_back_without_fail(loop)
+                  or _fail_never_cleared(loop, stage_limit)
+                  or _stage_never_logged(loop, required, before))
     if reason:
         return False, reason
     return True, None
@@ -272,8 +295,10 @@ def check(workdir, before=None):
         return False, (f"loop {loop_count} of {loop_count}: {reason}" if loop_count > 1 else reason)
 
     bypasses = sum(1 for r in records if r.get("result") == "BYPASS")
+    active_stages = HEADLESS_STAGES if _is_headless_loop(loops[-1]) else STAGES
+    active_required = active_stages[:active_stages.index(before)] if before else active_stages
     scope = f"before {before}" if before else "whole pipeline"
-    return True, (f"{scope}: {len(required)} stage(s) passed or bypassed "
+    return True, (f"{scope}: {len(active_required)} stage(s) passed or bypassed "
                   f"({bypasses} logged bypass(es)); {loop_count} loop(s)")
 
 

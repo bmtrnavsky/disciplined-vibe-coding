@@ -24,7 +24,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -33,6 +32,7 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 import dvc_env  # noqa: E402
+from dvc_files import atomic_write_json as _atomic_json  # noqa: E402
 import dvc_hermes  # noqa: E402
 import dvc_lock  # noqa: E402
 import dvc_select  # noqa: E402
@@ -45,6 +45,13 @@ CARD_PREFIX = "dvcconsent"
 REQUEST_ID_RE = re.compile(r"^[0-9a-f]{16}$")
 BATCH_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 GRANT_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+CARD_WAIT_SECONDS = 30
+HERMES_UNAVAILABLE_TEXT = "Hermes didn't answer, tap again."
+ALREADY_ANSWERED_TEXT = "This request was already answered or is unknown."
+FOLDER_CHANGED_REASON = "the folder changed"
+FOLDER_CHANGED_TEXT = FOLDER_CHANGED_REASON + "; run request again"
+DESTINATION_CHANGED_REASON = "the destination changed"
+DESTINATION_CHANGED_TEXT = DESTINATION_CHANGED_REASON + "; run request again"
 
 
 class NeedsConsent(Exception):
@@ -62,6 +69,10 @@ class NeedsConsent(Exception):
 
 class RequestRefused(Exception):
     """An approval request cannot be answered: unknown, used, or stale."""
+
+
+class LookupUnavailable(Exception):
+    """Hermes settings could not be read; the request stays waiting."""
 
 
 # ---------- where grants live, and what a repo is ----------
@@ -85,27 +96,6 @@ def batches_dir():
 
 def new_request_id():
     return os.urandom(8).hex()
-
-
-def _atomic_json(path, data):
-    """Write one JSON file atomically: temp file, fsync, then replace."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle, temp_name = tempfile.mkstemp(
-        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.write(json.dumps(data, indent=2) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp_name, path)
-    except BaseException:
-        try:
-            os.unlink(temp_name)
-        except OSError:
-            pass
-        raise
-    return data
 
 
 def _real(path):
@@ -224,7 +214,17 @@ def _main_model_name(entry):
     return f"{provider or 'auto'}/{model or '(its default model)'}"
 
 
-def destination(cfg, workdir):
+def _config_value(profile, workdir, key, cache=None):
+    """One profile setting, optionally reused within one card build."""
+    if cache is None:
+        return dvc_hermes.config_value(profile, workdir, key)
+    cache_key = (os.path.normcase(os.path.realpath(profile)), key)
+    if cache_key not in cache:
+        cache[cache_key] = dvc_hermes.config_value(profile, workdir, key)
+    return cache[cache_key]
+
+
+def destination(cfg, workdir, cache=None):
     """Where a review would go with this configuration.
 
     ``cfg`` is what dvc_goldfish._config() returns. Raises HermesReviewError
@@ -236,7 +236,7 @@ def destination(cfg, workdir):
         return {"route": "direct", "base_url": cfg["base_url"].rstrip("/"),
                 "model": cfg["model"]}
     profile = Path(cfg["hermes_profile"])
-    slot = dvc_hermes.config_value(profile, workdir, "auxiliary.dvc_reviewer")
+    slot = _config_value(profile, workdir, "auxiliary.dvc_reviewer", cache)
     slot = slot if isinstance(slot, dict) else {}
     chain = slot.get("fallback_chain")
     where = {"route": "hermes", "profile": os.path.realpath(profile),
@@ -245,7 +245,7 @@ def destination(cfg, workdir):
                                 if isinstance(entry, dict)]}
     if where["reviewer"] == UNSET:
         where["main"] = _main_model_name(
-            dvc_hermes.config_value(profile, workdir, "model"))
+            _config_value(profile, workdir, "model", cache))
     return where
 
 
@@ -369,14 +369,14 @@ def _at_a_terminal():
     return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
 
 
-def _hermes_destination_notes(cfg, workdir):
+def _hermes_destination_notes(cfg, workdir, cache=None):
     """What else a person should know about a Hermes destination."""
     profile = Path(cfg["hermes_profile"])
-    main = dvc_hermes.config_value(profile, workdir, "model")
+    main = _config_value(profile, workdir, "model", cache)
     if isinstance(main, dict):
         main = (f"{main.get('provider') or 'auto'}/"
                 f"{main.get('default') or '?'}")
-    others = dvc_hermes.config_value(profile, workdir, "fallback_providers")
+    others = _config_value(profile, workdir, "fallback_providers", cache)
     lines = [f"  The profile's own model is {main or 'not set'}.",
              "  If the reviewer model fails, Hermes may send the same files to "
              "the profile's own model or another fallback. DVC cannot turn "
@@ -388,7 +388,7 @@ def _hermes_destination_notes(cfg, workdir):
     return lines
 
 
-def terms(repo, cfg, where, workdir, globs, until):
+def terms(repo, cfg, where, workdir, globs, until, cache=None):
     """Exactly what approving means."""
     lines = [
         f"Approve unattended reviews for: {repo}",
@@ -414,7 +414,7 @@ def terms(repo, cfg, where, workdir, globs, until):
         f"  {describe(where)}",
     ]
     if where["route"] == "hermes":
-        lines += _hermes_destination_notes(cfg, workdir)
+        lines += _hermes_destination_notes(cfg, workdir, cache)
     lines += ["", "Lasts: " + (f"until {local_time(until)}" if until else
                                "until you revoke it or the destination changes")]
     return "\n".join(lines)
@@ -521,27 +521,52 @@ def open_requests():
     return found
 
 
+def find_open_request(repo, where, allow=()):
+    """Return the newest waiting request matching repo, destination, and allow patterns, or None."""
+    target_fingerprint = fingerprint(where)
+    repo_key = os.path.normcase(repo)
+    target_allow = normalize_allow(allow)
+    matches = [
+        item for item in open_requests()
+        if os.path.normcase(item.get("repo", "")) == repo_key
+        and item.get("fingerprint") == target_fingerprint
+        and normalize_allow(item.get("allow", [])) == target_allow
+    ]
+    return matches[-1] if matches else None
+
+
 def _request_lock():
     return dvc_lock.FileLock(consent_dir() / "requests.lock", blocking=True)
 
 
-def _load_pending(request_id):
-    """The pending request for one id, or raise RequestRefused."""
+def _live_request(request_id):
+    """Return ``(request, pending_path, used_path)`` if still pending and readable, else None."""
     used_path = used_dir() / f"{request_id}.json"
     pending_path = pending_dir() / f"{request_id}.json"
     if used_path.exists() or not pending_path.is_file():
-        raise RequestRefused("This request was already answered or is unknown.")
+        return None
     request = _read_request(pending_path)
     if request is None or request["id"] != request_id:
-        raise RequestRefused("This request was already answered or is unknown.")
+        return None
     return request, pending_path, used_path
 
 
-def _where_or_none(cfg, workdir):
+def _load_pending(request_id):
+    """The pending request for one id, or raise RequestRefused."""
+    live = _live_request(request_id)
+    if live is None:
+        raise RequestRefused(ALREADY_ANSWERED_TEXT)
+    return live
+
+
+def _read_destination(cfg, workdir, cache=None):
+    """Compute destination or raise LookupUnavailable when Hermes cannot answer."""
     try:
-        return destination(cfg, workdir)
-    except Exception:
-        return None
+        if cache is None:
+            return destination(cfg, workdir)
+        return destination(cfg, workdir, cache)
+    except (dvc_hermes.HermesReviewError, OSError) as exc:
+        raise LookupUnavailable(HERMES_UNAVAILABLE_TEXT) from exc
 
 
 def normalize_allow(globs):
@@ -576,18 +601,15 @@ def _mark_stale(request, pending_path, used_path, *, actor, via, reason):
 
 
 def discard_stale(request_id, *, actor="gateway", via="telegram",
-                  reason="the destination changed"):
+                  reason=DESTINATION_CHANGED_REASON):
     """Mark one pending request stale under the lock if it still exists."""
     if not request_id_valid(request_id):
         return None
     with _request_lock():
-        used_path = used_dir() / f"{request_id}.json"
-        pending_path = pending_dir() / f"{request_id}.json"
-        if used_path.exists() or not pending_path.is_file():
+        live = _live_request(request_id)
+        if live is None:
             return None
-        request = _read_request(pending_path)
-        if request is None or request["id"] != request_id:
-            return None
+        request, pending_path, used_path = live
         return _mark_stale(request, pending_path, used_path,
                            actor=actor, via=via, reason=reason)
 
@@ -600,20 +622,20 @@ def approve_request(request_id, *, actor, via, workdir_override=None):
     a pending file.
     """
     if not request_id_valid(request_id):
-        raise RequestRefused("This request was already answered or is unknown.")
+        raise RequestRefused(ALREADY_ANSWERED_TEXT)
     with _request_lock():
         request, pending_path, used_path = _load_pending(request_id)
         effective_workdir = workdir_override or request["workdir"]
         real_repo = repo_path(effective_workdir)
         if os.path.normcase(real_repo) != os.path.normcase(request["repo"]):
             _mark_stale(request, pending_path, used_path,
-                        actor=actor, via=via, reason="the folder changed")
-            raise RequestRefused("the folder changed; run request again")
-        where = _where_or_none(request["cfg"], effective_workdir)
-        if where is None or fingerprint(where) != request["fingerprint"]:
+                        actor=actor, via=via, reason=FOLDER_CHANGED_REASON)
+            raise RequestRefused(FOLDER_CHANGED_TEXT)
+        where = _read_destination(request["cfg"], effective_workdir)
+        if fingerprint(where) != request["fingerprint"]:
             _mark_stale(request, pending_path, used_path,
-                        actor=actor, via=via, reason="the destination changed")
-            raise RequestRefused("the destination changed; run request again")
+                        actor=actor, via=via, reason=DESTINATION_CHANGED_REASON)
+            raise RequestRefused(DESTINATION_CHANGED_TEXT)
         grant = save_grant(effective_workdir, where,
                            normalize_allow(request["allow"]), until=None)
         used = dict(request, used={
@@ -629,7 +651,7 @@ def approve_request(request_id, *, actor, via, workdir_override=None):
 def deny_request(request_id, *, actor, via):
     """Deny one pending request; no grant is written."""
     if not request_id_valid(request_id):
-        raise RequestRefused("This request was already answered or is unknown.")
+        raise RequestRefused(ALREADY_ANSWERED_TEXT)
     with _request_lock():
         request, pending_path, used_path = _load_pending(request_id)
         used = dict(request, used={
@@ -642,13 +664,16 @@ def deny_request(request_id, *, actor, via):
         return used
 
 
-def approve_group(group, *, actor, via):
+def approve_group(group, *, actor, via, cache=None):
     """Approve every still-valid request in one batch group; one grant.
 
     Recomputes the real folder, destination and combined --allow patterns from
     each pending request and refuses (marking them stale) if anything differs
-    from the group snapshot shown on the card.
+    from the group snapshot shown on the card. A tap passes one cache so each
+    profile setting is read once across the requests in that tap.
     """
+    # Long because: one locked transaction checks every request, aborts on
+    # transient outages without marking stale, saves one grant, then marks used.
     refused, claimed = [], []
     expected_repo = str(group.get("repo") or "")
     expected_fp = group.get("fingerprint")
@@ -658,34 +683,34 @@ def approve_group(group, *, actor, via):
         for request_id in group.get("request_ids") or []:
             if not request_id_valid(request_id):
                 refused.append({"request": str(request_id),
-                                "reason": "This request was already answered or is unknown."})
+                                "reason": ALREADY_ANSWERED_TEXT})
                 continue
-            used_path = used_dir() / f"{request_id}.json"
-            pending_path = pending_dir() / f"{request_id}.json"
-            if used_path.exists() or not pending_path.is_file():
+            live = _live_request(request_id)
+            if live is None:
                 refused.append({"request": request_id,
-                                "reason": "This request was already answered or is unknown."})
+                                "reason": ALREADY_ANSWERED_TEXT})
                 continue
-            request = _read_request(pending_path)
-            if request is None or request["id"] != request_id:
-                refused.append({"request": request_id,
-                                "reason": "This request was already answered or is unknown."})
-                continue
+            request, pending_path, used_path = live
             real_repo = repo_path(request["workdir"])
             if expected_repo and os.path.normcase(real_repo) != os.path.normcase(expected_repo):
                 _mark_stale(request, pending_path, used_path,
-                            actor=actor, via=via, reason="the folder changed")
+                            actor=actor, via=via, reason=FOLDER_CHANGED_REASON)
                 refused.append({"request": request_id,
-                                "reason": "the folder changed; run request again"})
+                                "reason": FOLDER_CHANGED_TEXT})
                 continue
-            where = _where_or_none(request["cfg"], request["workdir"])
-            if (where is None
-                    or fingerprint(where) != request["fingerprint"]
+            try:
+                where = _read_destination(request["cfg"], request["workdir"], cache)
+            except LookupUnavailable:
+                refused.append({"request": request_id,
+                                "reason": HERMES_UNAVAILABLE_TEXT,
+                                "transient": True})
+                return {"grant": None, "refused": refused, "transient": True}
+            if (fingerprint(where) != request["fingerprint"]
                     or request["fingerprint"] != expected_fp):
                 _mark_stale(request, pending_path, used_path,
-                            actor=actor, via=via, reason="the destination changed")
+                            actor=actor, via=via, reason=DESTINATION_CHANGED_REASON)
                 refused.append({"request": request_id,
-                                "reason": "the destination changed; run request again"})
+                                "reason": DESTINATION_CHANGED_TEXT})
                 continue
             claimed.append((request, real_repo, where, used_path, pending_path))
         if not claimed:
@@ -719,19 +744,14 @@ def deny_group(group, *, actor, via):
         for request_id in group.get("request_ids") or []:
             if not request_id_valid(request_id):
                 refused.append({"request": str(request_id),
-                                "reason": "This request was already answered or is unknown."})
+                                "reason": ALREADY_ANSWERED_TEXT})
                 continue
-            used_path = used_dir() / f"{request_id}.json"
-            pending_path = pending_dir() / f"{request_id}.json"
-            if used_path.exists() or not pending_path.is_file():
+            live = _live_request(request_id)
+            if live is None:
                 refused.append({"request": request_id,
-                                "reason": "This request was already answered or is unknown."})
+                                "reason": ALREADY_ANSWERED_TEXT})
                 continue
-            request = _read_request(pending_path)
-            if request is None or request["id"] != request_id:
-                refused.append({"request": request_id,
-                                "reason": "This request was already answered or is unknown."})
-                continue
+            request, pending_path, used_path = live
             used = dict(request, used={
                 "at": int(time.time()), "by": actor, "via": via,
                 "outcome": "denied", "grant": None})
@@ -838,6 +858,7 @@ def _cfg_for_args(args):
 
 
 def _cmd_grant(args):
+    """Interactively grant repo approval after refusing agent-started or non-terminal runs."""
     import dvc_goldfish  # here, not at the top: it imports this module
 
     workdir = Path(args.workdir)
@@ -878,21 +899,123 @@ def _cmd_grant(args):
     return 0
 
 
-def _grant_command(args, cfg, workdir, globs):
-    """The terminal grant command that reproduces this route and its patterns."""
+def reviewer_model_text(where, *, show_profile_default=True):
+    """Return reviewer model label; strict legacy format by default, tolerant short label when False."""
+    if show_profile_default:
+        if where["route"] == "direct":
+            return str(where["model"])
+        reviewer = where["reviewer"]
+        if reviewer != UNSET:
+            return str(reviewer)
+        return f"{where.get('main') or UNSET} (profile default)"
+    if not isinstance(where, dict):
+        return UNSET
+    if where.get("route") == "direct":
+        return str(where.get("model") or UNSET)
+    raw_reviewer = str(where.get("reviewer") or "")
+    if not raw_reviewer or raw_reviewer == UNSET:
+        return str(where.get("main") or UNSET)
+    return raw_reviewer
+
+
+def grant_command(workdir, cfg, globs=(), hermes_profile=None):
+    """The exact terminal grant command for this workdir, route, and patterns."""
     scripts = Path(__file__).resolve().parent
     parts = [f'python "{scripts / "dvc_consent.py"}" grant '
-             f'--workdir "{workdir.resolve()}"']
+             f'--workdir "{Path(workdir).resolve()}"']
     for glob in globs:
         parts.append(f'--allow "{glob}"')
-    if getattr(args, "hermes_profile", None):
-        parts.append(f'--hermes-profile "{args.hermes_profile}"')
+    if hermes_profile:
+        parts.append(f'--hermes-profile "{hermes_profile}"')
     elif "hermes_profile" not in cfg:
         parts.append(f'--base-url "{cfg["base_url"]}" --model "{cfg["model"]}"')
     return " ".join(parts)
 
 
+def card_sent_for_request(request_id):
+    """True when events.log records a card_sent event containing request_id."""
+    if not request_id_valid(request_id):
+        return False
+    events_path = consent_dir() / "events.log"
+    if not events_path.is_file():
+        return False
+    try:
+        lines = events_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    for line in reversed(lines):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(event, dict)
+                and event.get("kind") == "card_sent"
+                and request_id in (event.get("request_ids") or ())):
+            return True
+    return False
+
+
+def wait_for_card_sent(request_id, timeout=None, poll_interval=0.2):
+    """Wait briefly for a card_sent event covering request_id when adapter is up."""
+    if not request_id_valid(request_id):
+        return False
+    if card_sent_for_request(request_id):
+        return True
+    status = adapter_status()
+    if status is None or status.get("available") is not True:
+        return False
+    budget = CARD_WAIT_SECONDS if timeout is None else max(0.0, float(timeout))
+    if budget <= 0:
+        return False
+    deadline = time.monotonic() + budget
+    while time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
+        time.sleep(min(poll_interval, max(0.0, remaining)))
+        if card_sent_for_request(request_id):
+            return True
+    return False
+
+
+def approval_message(repo, where, grant_cmd, *, request_id=None,
+                     review_cmd=None, wait_seconds=None,
+                     consents_available=None):
+    """Build the shared waiting-for-consent block with truthful card status."""
+    status = adapter_status()
+    card_was_sent = (wait_for_card_sent(request_id, timeout=wait_seconds)
+                     if request_id else False)
+    if consents_available is None:
+        consents_available = dvc_hermes.installed_in() is not None
+    lines = ["STOP: NEEDS CONSENT — waiting for approval."]
+    if request_id:
+        lines.append(f"Request: {request_id}")
+    lines.append(f"Repo: {repo}")
+    lines.append(f"Reviewer model: {reviewer_model_text(where)}")
+    if status is not None and status.get("available") is False:
+        reason = status.get("reason") or "the Hermes gateway did not attach"
+        lines.append(f"Warning: phone approval is not available ({reason}); "
+                     "the terminal grant below still works.")
+    if card_was_sent:
+        lines.append(f"Tap Approve in Telegram, or run this yourself in a terminal: {grant_cmd}")
+    else:
+        lines.append(f"Run this yourself in a terminal: {grant_cmd}")
+    if review_cmd:
+        lines.append(f"Then review the saved work: {review_cmd}")
+    if consents_available:
+        lines.append(
+            "Or type /consents in a Hermes chat. If this chat started in Telegram, "
+            "approve there or start a new Hermes chat."
+        )
+    return "\n".join(lines)
+
+
+def _grant_command(args, cfg, workdir, globs):
+    """Compatibility wrapper around grant_command for parsed CLI arguments."""
+    return grant_command(workdir, cfg, globs,
+                         hermes_profile=getattr(args, "hermes_profile", None))
+
+
 def _cmd_request(args):
+    """Create or reuse a pending approval request and print the shared approval block."""
     import dvc_goldfish  # here, not at the top: it imports this module
 
     workdir = Path(args.workdir)
@@ -917,24 +1040,25 @@ def _cmd_request(args):
     if already:
         print(f"Already approved for {repo}: {describe(where)}", flush=True)
         return 0
-    request = write_request(workdir, cfg, where, globs, dvc_env.agent_program())
+    with _request_lock():
+        request = find_open_request(repo, where, normalize_allow(globs))
+        reused = request is not None
+        if request is None:
+            request = write_request(workdir, cfg, where, globs, dvc_env.agent_program())
     print(text, flush=True)
     print("", flush=True)
-    print(f"Request {request['id']} is waiting for approval.", flush=True)
-    status = adapter_status()
-    if status is not None and status.get("available") is False:
-        reason = status.get("reason") or "the Hermes gateway did not attach"
-        print(f"Warning: phone approval is not available ({reason}); "
-              "the terminal grant below still works.", flush=True)
+    if reused:
+        print(f"Request {request['id']} is already waiting for approval.", flush=True)
+    else:
+        print(f"Request {request['id']} is waiting for approval.", flush=True)
     approve = _grant_command(args, cfg, workdir, globs)
-    print("STOP: NEEDS CONSENT — approval requested (phone card sent when the "
-          "Hermes gateway is running).\n"
-          f"If no card appears, run this yourself in a terminal: {approve}",
+    print(approval_message(repo, where, approve, request_id=request["id"]),
           flush=True)
     return 4
 
 
 def _cmd_revoke(args):
+    """Revoke one repo approval, refusing if multiple destinations match without flags."""
     import dvc_goldfish  # here, not at the top: it imports this module
     workdir = Path(args.workdir)
     try:
@@ -966,6 +1090,7 @@ def _cmd_revoke(args):
 
 
 def _cmd_list(_args):
+    """Print stored approvals, flagging ended or unreadable grant files."""
     rows = []
     for path in consent_dir().glob("*.json"):
         try:

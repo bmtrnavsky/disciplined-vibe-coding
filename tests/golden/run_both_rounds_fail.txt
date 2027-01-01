@@ -340,6 +340,13 @@ The run failed at Teardown: the goldfish stopped it by the first-fail rule on ro
   "declarations": []
 }
 
+=== work: .pipeline/stages.jsonl
+{"format": "dvc-stage-v1", "gate": "G1", "mode": "headless", "reason": "job recorded in the spec and the lock still hashes it", "result": "PASS", "run_id": "<run>", "stage": "Define", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G2", "mode": "headless", "reason": "rung declared: micro-spec", "result": "PASS", "run_id": "<run>", "stage": "Economy", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G3", "mode": "headless", "reason": "01-add-a-retry.md: micro plan shape (# Plan ... micro)", "result": "PASS", "run_id": "<run>", "stage": "Plan", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G5", "mode": "headless", "reason": "build command exit 0", "result": "PASS", "run_id": "<run>", "stage": "Build", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G4", "mode": "headless", "reason": "goldfish loop ended in FAILURE STUB /u2014 no model consulted (see objections above)", "result": "FAIL", "run_id": "<run>", "stage": "Teardown", "ts": "<date>"}
+
 === work: .pipeline/to-spec.md
 # To-spec (micro)
 
@@ -384,5 +391,8 @@ built
 {
   "pending": [
     "out.txt"
-  ]
+  ],
+  "reasons": {
+    "out.txt": "review failed"
+  }
 }

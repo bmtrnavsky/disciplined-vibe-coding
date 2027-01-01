@@ -14,7 +14,7 @@ description: Define/Plan/Build/Verify pipeline with five folded-in practices, fo
 maintainer: bmtrnavsky
 tier: community
 category: general
-version: "0.5.0"
+version: "0.5.1"
 docs_url: https://github.com/bmtrnavsky/disciplined-vibe-coding#readme
 readme: true
 capabilities:
@@ -37,7 +37,7 @@ capabilities:
 
 ## Disclosure lines for the PR description (rule 13)
 
-- Skill content is Markdown: ten stage skills under `skills/`, a pipeline
+- Skill content is Markdown: thirteen skills under `skills/`, a pipeline
   overlay under `plugins/disciplined-vibe-coding/`. No binaries, no
   runtime dependencies, no background processes, no telemetry.
 - Network use from this pack's own code is only in the optional unattended
@@ -67,15 +67,35 @@ capabilities:
   `hermes dvc-review` command that the unattended runner uses. It also guards a
   lazy call to `dvc_consent_cards.py`, which registers one Telegram platform
   handler, one Telegram button prefix (`dvcconsent`), and a `/consents` slash
-  command for phone approval. A waiting request is written only by
-  `scripts/dvc_consent.py request` (exit 4, never a grant). Only a sender the
+  command (using `ctx.ask_choice` when requests wait; no typed argument can
+  approve) for phone and chat approval. A waiting request is written by
+  `scripts/dvc_consent.py request` or by `scripts/dvc_run.py` when a run stops
+  for approval (exit 4 both ways, never a grant). Only a sender the
   gateway's own allowlist admits, in the home chat, can tap a card. The adapter
   uses the gateway's own Telegram bot: no bot token is stored in this repository
   and `TELEGRAM_BOT_TOKEN` is never read. Card text carries only repo paths, the
   destination description, and the approval terms the terminal `grant` already
   shows; no code or file content is sent through Telegram. If Hermes lacks the
   host internals, the adapter logs an error, records `adapter-status.json`, and
-  the terminal `grant` still works.
+  the terminal `grant` still works. After installing or updating DVC, restart
+  the Hermes gateway or phone approval cards will not send.
+- Ships an opt-in Hermes Desktop notifier (`desktop/plugin.js`,
+  `@hermes/plugin-sdk`, `defaultEnabled: false`) and a small read-only backend
+  route (`dashboard/manifest.json`, `dashboard/plugin_api.py`,
+  `dvc_desktop_routes.py`) exposing only `GET /api/plugins/disciplined-vibe-coding/requests`
+  with safe display metadata (`id`, `created`, `repo`, `reviewer`, `allow`). No
+  route can approve, deny, or revoke. The desktop notifier stays off until the
+  user enables **Disciplined Vibe Coding** in Hermes Desktop (**Hermes Market →
+  Plugins** / **Capabilities → Plugins**); when enabled, it stays quiet while
+  nothing waits, notifies once per new request (`ctx.os.notify` when
+  backgrounded, `host.notify` when focused) with the text "Click to review, or
+  type /consents in a Hermes chat.", and clicking opens `/consents` (Windows
+  notifications have no action buttons). It also registers a
+  **Settings → Plugins** page titled **Disciplined Vibe Coding** with
+  **Approving DVC jobs** guidance (type `/consents` in a Hermes chat; if the
+  chat started in Telegram, approve in Telegram or start a new Hermes chat) and
+  a **Review waiting approvals** button that opens `/consents`; the page never
+  approves, denies, or revokes.
 - `spec_lock.py` and `scripts/` are standard-library Python and shell that the
   agent or user runs; nothing there runs by itself.
 - Ships three optional hooks in `hooks/`, documented in `HOOKS.md`, switched off and never registered by the plugin (`provides_hooks: []`): a research-freshness shell hook (`readcheck.sh`) and two stdlib Python hooks (`dvc_start.py`, `dvc_done.py`). `dvc_start.py` nudges a coding job to load DVC; `dvc_done.py` refuses a done claim when code changed and fresh DVC stage logs are missing. Each runs only if the user adds it to a profile's `hooks:` config; `HOOKS.md` gives the steps for Windows and Linux.

@@ -22,11 +22,11 @@ import hashlib
 import json
 import os
 import stat
-import tempfile
 import time
 from pathlib import Path
 
 import dvc_env
+from dvc_files import atomic_write_json as _atomic_write_json, file_sha256 as _file_sha256
 
 REPORT_REL = ".pipeline/run-report.md"
 SPEC_REL = ".pipeline/to-spec.md"
@@ -61,26 +61,6 @@ def review_path_for(workdir):
     return history_path_for(workdir).with_suffix(".review.json")
 
 
-def _atomic_write_json(path, payload):
-    """Write JSON outside the workdir atomically (tmp + replace)."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle, temp_name = tempfile.mkstemp(
-        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.write(json.dumps(payload, indent=2) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp_name, path)
-    except BaseException:
-        try:
-            os.unlink(temp_name)
-        except OSError:
-            pass
-        raise
-
-
 def load_pending(workdir):
     """Paths kept in the review set until a review passes."""
     try:
@@ -91,11 +71,33 @@ def load_pending(workdir):
         return []
 
 
-def save_pending(workdir, paths):
-    """Keep these paths in the review set until a review passes."""
+def load_pending_reasons(workdir):
+    """Map of pending path to saved reason for why each file is pending."""
+    try:
+        data = json.loads(review_path_for(workdir).read_text(encoding="utf-8"))
+        pending_set = {entry for entry in data.get("pending", [])
+                       if isinstance(entry, str)}
+        raw_reasons = data.get("reasons", {})
+        if not isinstance(raw_reasons, dict):
+            return {}
+        return {str(path): str(reason) for path, reason in raw_reasons.items()
+                if path in pending_set and isinstance(reason, str) and reason}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def save_pending(workdir, paths, reasons=None):
+    """Keep these paths (and optional per-path reasons) until a review passes."""
+    sorted_paths = sorted(set(paths))
+    path_set = set(sorted_paths)
+    kept_reasons = {}
+    if isinstance(reasons, dict):
+        kept_reasons = {str(path): str(reason)
+                        for path, reason in reasons.items()
+                        if path in path_set and isinstance(reason, str) and reason}
     try:
         _atomic_write_json(review_path_for(workdir),
-                           {"pending": sorted(set(paths))})
+                           {"pending": sorted_paths, "reasons": kept_reasons})
     except OSError:
         pass
 
@@ -189,15 +191,6 @@ def new_record(job_description):
 
 def _short_hash(full_hash):
     return (full_hash or "?")[:12]
-
-
-def _file_sha256(path):
-    """The file's sha256, read in pieces so its size does not matter."""
-    digest = hashlib.sha256()
-    with open(path, "rb") as file_handle:
-        for chunk in iter(lambda: file_handle.read(65536), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _rung_line(spec_text):

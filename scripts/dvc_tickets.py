@@ -21,7 +21,6 @@ than v2 carry no digest; they are compared by raw sha256.
 """
 
 import argparse
-import hashlib
 import json
 import sys
 import time
@@ -29,14 +28,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dvc_stage  # noqa: E402
+from dvc_files import file_sha256 as _file_sha256  # noqa: E402
 
 APPROVALS_REL = ".pipeline/ticket-approval.json"
 PLANS_REL = ".pipeline/plans"
 FORMAT = "dvc-tickets-v2"
-
-
-def _file_sha256(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _plan_path(workdir, plan):

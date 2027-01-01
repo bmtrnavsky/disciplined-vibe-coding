@@ -357,7 +357,7 @@ def _file_content(path):
 
 
 def _git(workdir, *arguments):
-    """Output of a git command, as bytes. Raises on failure."""
+    """Output of a git command, as bytes. Raises on failure so compare_with_commit reports git errors (kept separate from dvc_select._git)."""
     # fsmonitor names a program to run; the folder's settings must not pick it.
     return subprocess.run(["git", "-c", "core.fsmonitor=false", "-C",
                            str(workdir), *arguments], check=True,
