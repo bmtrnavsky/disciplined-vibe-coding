@@ -344,6 +344,66 @@ class Consent051Tests(unittest.TestCase):
         self.assertNotIn("Tap Approve in Telegram, or", text)
         self.assertNotIn("phone card sent", text.lower())
 
+    def test_wait_for_card_sent_waits_past_12s_and_stops_on_card_sent(self):
+        request = self.make_request()
+        consent._atomic_json(
+            consent.consent_dir() / "adapter-status.json",
+            {"available": True, "reason": "ok"},
+        )
+        real_time = consent.time.time
+
+        class FakeClock:
+            def __init__(self):
+                self.now = 0.0
+                self.recorded = False
+
+            def time(self):
+                return real_time()
+
+            def monotonic(self):
+                return self.now
+
+            def sleep(self, seconds):
+                self.now += seconds
+                if not self.recorded and self.now >= 15.0:
+                    self.recorded = True
+                    consent.record_event("card_sent", request_ids=[request["id"]])
+
+        clock = FakeClock()
+        with patch.object(consent, "time", clock):
+            found = consent.wait_for_card_sent(request["id"])
+        self.assertTrue(found)
+        self.assertGreaterEqual(clock.now, 15.0)
+        self.assertLess(clock.now, 16.0)
+        self.assertEqual(consent.CARD_WAIT_SECONDS, 30)
+
+    def test_wait_for_card_sent_does_not_wait_without_telegram(self):
+        request = self.make_request()
+        calls = []
+
+        class RecordingClock:
+            def monotonic(self):
+                calls.append("monotonic")
+                return 0.0
+
+            def sleep(self, seconds):
+                calls.append(("sleep", seconds))
+
+        status_path = consent.consent_dir() / "adapter-status.json"
+        for label, status in (
+            ("missing", None),
+            ("unavailable", {"available": False, "reason": "no telegram"}),
+        ):
+            with self.subTest(status=label):
+                calls.clear()
+                if status is None:
+                    status_path.unlink(missing_ok=True)
+                else:
+                    consent._atomic_json(status_path, status)
+                with patch.object(consent, "time", RecordingClock()):
+                    self.assertFalse(consent.wait_for_card_sent(request["id"]))
+                self.assertEqual(calls, [])
+
     # ---------- /consents interactive choice ----------
 
     def test_item9_consents_typed_approve_is_always_refused(self):
