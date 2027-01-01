@@ -96,8 +96,9 @@ python spec_lock.py declare --by NAME --why REASON    # record a change
 These two hooks make DVC start by itself when the plugin is enabled but the
 agent never loads DVC. They are a separate change from the consent fix: they
 ship in `hooks/` only, the plugin never registers them, and nothing runs until a
-profile's `config.yaml` names them. Both are standard-library Python and work on
-Windows and Linux.
+profile's `config.yaml` names them. Both are standard-library Python, share
+`hooks/dvc_hook_common.py` (while still running standalone from any folder),
+and work on Windows and Linux.
 
 ```yaml
 # Windows example (use python3 and POSIX paths on Linux/macOS)

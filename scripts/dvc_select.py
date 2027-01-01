@@ -26,6 +26,8 @@ DENIED_NAMES = (".env*", "*.pem", "*.key", "id_rsa*", "*.pfx", ".npmrc",
                 ".netrc", "credentials*", "*.kdbx")
 
 WITHHELD = "withheld: looks like a secret"
+NEEDS_ALLOW_REASON = "not covered by an approved --allow pattern"
+NEEDS_OPT_IN_REASON = "new untracked file needs an approved --allow pattern"
 
 SECRET_PATTERNS = tuple(re.compile(pattern) for pattern in (
     rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----",
@@ -152,7 +154,7 @@ def changed_since(before: dict, after: dict) -> dict:
 
 
 def _git(workdir, arguments, timeout=60):
-    """Run git in workdir; return CompletedProcess or None when unavailable."""
+    """Run git in workdir; return CompletedProcess or None when unavailable so review planning works without git (kept separate from dvc_cleancode._git)."""
     path = os.pathsep.join(dvc_hermes._safe_path_folders(workdir))
     git = shutil.which("git", path=path)
     if not git:
@@ -200,8 +202,35 @@ def git_untracked(workdir):
     return untracked, ignored
 
 
+def _review_sources(workdir, changed, since, include, pending, pending_reasons):
+    """Collect candidate (path, requested) pairs, include matches, and held-back paths."""
+    sources = []
+    include_rels = set()
+    held_back_pending = set()
+    changed_set = set(changed)
+    reasons_map = pending_reasons or {}
+    for rel in sorted(changed):
+        sources.append((rel, False))
+    for rel in sorted(pending or ()):
+        if rel not in changed_set and reasons_map.get(rel) == NEEDS_OPT_IN_REASON:
+            held_back_pending.add(rel)
+        sources.append((rel, False))
+    if since:
+        for rel in sorted(git_changed_since(workdir, since)):
+            sources.append((rel, True))
+    if include:
+        untracked, _ = git_untracked(workdir)
+        already = {rel for rel, _ in sources}
+        for rel in sorted(untracked):
+            if rel not in already and any(
+                    fnmatch.fnmatch(rel, glob) for glob in include):
+                sources.append((rel, True))
+                include_rels.add(rel)
+    return sources, include_rels, held_back_pending
+
+
 def review_plan(workdir, changed=None, since=None, include=(), pending=(),
-                allow_globs=()):
+                allow_globs=(), pending_reasons=None):
     """Which code files enter the review set, and which were left out.
 
     ``changed`` maps build-changed paths to their sha256. None means "every
@@ -209,7 +238,9 @@ def review_plan(workdir, changed=None, since=None, include=(), pending=(),
     tracked files that differ from that ref, committed or not; ``include``
     adds untracked files matching its globs, but only when a pattern the user
     approved in the grant (``allow_globs``) matches the file. ``pending`` are
-    files an earlier review did not pass, kept until one passes.
+    files an earlier review did not pass, kept until one passes; entries whose
+    ``pending_reasons`` value is ``NEEDS_OPT_IN_REASON`` stay held back until an
+    approved ``allow_globs`` pattern covers them or a later build changes them.
 
     Ignored, skipped and nested-repository files never enter the set, whatever
     the flags. Returns {"code": sorted paths, "left_out": [{"path", "why",
@@ -234,38 +265,26 @@ def review_plan(workdir, changed=None, since=None, include=(), pending=(),
                 chosen.add(rel)
         return {"code": sorted(chosen), "left_out": []}
 
-    sources = []
-    include_rels = set()
-    for rel in sorted(changed):
-        sources.append((rel, False))
-    for rel in sorted(pending or ()):
-        sources.append((rel, False))
-    if since:
-        for rel in sorted(git_changed_since(workdir, since)):
-            sources.append((rel, True))
-    if include:
-        untracked, _ = git_untracked(workdir)
-        already = {rel for rel, _ in sources}
-        for rel in sorted(untracked):
-            if rel not in already and any(
-                    fnmatch.fnmatch(rel, glob) for glob in include):
-                sources.append((rel, True))
-                include_rels.add(rel)
+    sources, include_rels, held_back_pending = _review_sources(
+        workdir, changed, since, include, pending, pending_reasons)
     ignored = git_ignored(workdir, [rel for rel, _ in sources])
+    left_out_paths = set()
     for rel, requested in sources:
         if rel in ignored or not usable(rel):
             continue
-        # include is opt-in: an empty allowlist does not cover new files.
-        if rel in include_rels and (not allow_globs
-                                    or not allowed(rel, allow_globs)):
-            left_out.append({"path": rel,
-                             "why": "not covered by an approved --allow pattern",
-                             "partial": True})
+        # include and held-back pending files are opt-in: an empty allowlist does not cover them.
+        if (rel in include_rels or rel in held_back_pending) and (
+                not allow_globs or not allowed(rel, allow_globs)):
+            if rel not in left_out_paths:
+                left_out_paths.add(rel)
+                left_out.append({"path": rel, "why": NEEDS_OPT_IN_REASON,
+                                 "partial": True})
             continue
         if allow_globs and not allowed(rel, allow_globs):
-            left_out.append({"path": rel,
-                             "why": "not covered by an approved --allow pattern",
-                             "partial": requested})
+            if rel not in left_out_paths:
+                left_out_paths.add(rel)
+                left_out.append({"path": rel, "why": NEEDS_ALLOW_REASON,
+                                 "partial": requested})
             continue
         chosen.add(rel)
     return {"code": sorted(chosen), "left_out": left_out}

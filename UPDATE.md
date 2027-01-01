@@ -49,3 +49,8 @@ repo, and the Hermes command in `README.md` gets the current version): `sh scrip
 `<fresh-tree>` is a fresh clone or export of the pack at the target version.
 The updater replaces itself (`scripts/update.sh`) as part of step 1 — it
 re-execs from a temp copy first, so one run is enough; no re-run needed.
+
+**After installing or updating DVC, restart the Hermes gateway** (otherwise
+phone approval cards will not send from the updated plugin code). If you use
+the opt-in Hermes Desktop notifier (`desktop/plugin.js`), run **Rescan** in
+Hermes Desktop's Plugins page or restart Hermes Desktop to pick up changes.

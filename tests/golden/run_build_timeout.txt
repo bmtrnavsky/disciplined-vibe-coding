@@ -113,6 +113,12 @@ The run failed at Build: the build command timed out after 1s and was killed. It
   "declarations": []
 }
 
+=== work: .pipeline/stages.jsonl
+{"format": "dvc-stage-v1", "gate": "G1", "mode": "headless", "reason": "job recorded in the spec and the lock still hashes it", "result": "PASS", "run_id": "<run>", "stage": "Define", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G2", "mode": "headless", "reason": "rung declared: micro-spec", "result": "PASS", "run_id": "<run>", "stage": "Economy", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G3", "mode": "headless", "reason": "01-add-a-retry.md: micro plan shape (# Plan ... micro)", "result": "PASS", "run_id": "<run>", "stage": "Plan", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G5", "mode": "headless", "reason": "build timed out after 1s; killed so an unattended run cannot hang", "result": "FAIL", "run_id": "<run>", "stage": "Build", "ts": "<date>"}
+
 === work: .pipeline/to-spec.md
 # To-spec (micro)
 

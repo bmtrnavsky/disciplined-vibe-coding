@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
-[![Version](https://img.shields.io/badge/version-0.5.0-orange.svg)](plugins/disciplined-vibe-coding/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.5.1-orange.svg)](plugins/disciplined-vibe-coding/CHANGELOG.md)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
 > **On version 0.3.0 to 0.3.5? Update now.** Those versions can send your
@@ -42,7 +42,7 @@ by watching it applied the same way each time. Full pipeline with stages
 and artifacts: `plugins/disciplined-vibe-coding/SKILL.md`. Using another
 agent? See `READERS.md`.
 
-What the loop refuses is covered by `tests/dvc_behavioural.py` (324/324
+What the loop refuses is covered by `tests/dvc_behavioural.py` (331/331
 green; install the test packages once with
 `python -m pip install -r tests/requirements-test.txt`, then run
 `python tests/dvc_behavioural.py`): no building before
@@ -88,8 +88,10 @@ as it goes, use this.
 
 Three ways in. All are plain files; nothing to compile.
 
-**Hermes:** run this, then restart Hermes. The same command updates an older
-copy. For one profile only, put `-p NAME` right after `hermes`.
+**Hermes:** run this, then **restart Hermes and the Hermes gateway** (if you do
+not restart the Hermes gateway after installing or updating DVC, phone approval
+cards will not send). The same command updates an older copy. For one profile
+only, put `-p NAME` right after `hermes`.
 
 ```bash
 hermes plugins install bmtrnavsky/disciplined-vibe-coding --force --enable
@@ -159,7 +161,10 @@ the data, verify every run.
 
 The optional unattended runner (`scripts/dvc_run.py`) has a second model review
 each build. That model starts fresh, with no memory of the work. It sends nothing
-until you approve the repo; see
+until you approve the repo: type `/consents` in a Hermes chat to review a
+waiting approval or see existing approvals. If the chat started in Telegram,
+approve it in Telegram, or start a new Hermes chat and type `/consents` there.
+Details are in
 [What leaves your machine](#what-leaves-your-machine).
 
 **In Hermes,** Hermes makes that call, so this pack needs no API key and any
@@ -203,28 +208,69 @@ narrows what is sent; `--until 06:00` (your computer's local time, at most 16
 hours) ends the approval by itself. `grant` refuses to run when an agent program
 started it: that stops accidents, not a determined agent.
 
-**Approving on your phone or desktop.** If Hermes's Telegram gateway is running,
-with `/sethome` set to your chat once and your Telegram user id in the gateway's
-allowed-user list, an agent can ask for approval instead of only parking the run:
+**Approving on your phone, in chat, or on desktop.** If Hermes's Telegram
+gateway is running (restart the gateway after installing or updating DVC, or
+phone approval cards will not send), with `/sethome` set to your chat once and
+your Telegram user id in the gateway's allowed-user list, an agent can ask for
+approval instead of only parking the run:
 
 ```bash
 python scripts/dvc_consent.py request --workdir PATH
 ```
 
 `request` writes a waiting request and exits `NEEDS CONSENT` (4); it never
-approves anything. Hermes's own bot sends one card covering the waiting repos,
-with **Approve all**, **Review each** and **Deny**. Only a sender the gateway's
-allowed-user list admits can tap a button, and the handler re-checks the same
-allowlist and the home chat before changing any file. **Review each** sends one
-card per repo with the full terms and its own Approve/Deny buttons. A card that
-is approved shows a **Revoke `<repo>`** button; `/consents` lists approvals and
-waiting requests, and `/consents revoke <id>` takes one back. The local desktop
-prompt (`python scripts/dvc_consent_desktop.py`) opens a 127.0.0.1-only page
-with no bot and no token, using the same checks. No bot token is stored in this
-pack: the card uses Hermes's own gateway bot. If Hermes lacks the internals the
-adapter needs, it logs an error, `request` reports that phone approval is not
-available, and the terminal `grant` command still works. Like `grant`, these
-paths stop accidents, not a determined agent.
+approves anything, and both `request` and a parked `dvc_run.py` reuse an
+already-waiting request for the same repo and destination instead of writing a
+duplicate. When `dvc_run.py` stops for `NEEDS CONSENT`, it files the waiting
+request itself (only a waiting request, never a grant), so Telegram cards,
+the desktop route, and `/consents` all see it right away. Both `request` and a
+parked `dvc_run.py` print one short waiting block naming the repo, reviewer
+model, and exact terminal `grant` command, adding "Tap Approve in Telegram, or"
+only when a `card_sent` event is actually recorded for that request. Hermes's own bot sends one card covering
+the waiting repos, with **Approve all**, **Review each** and **Deny**. Only a
+sender the gateway's allowed-user list admits can tap a button, and the handler
+re-checks the same allowlist and the home chat before changing any file.
+**Review each** sends one card per repo with the full terms and its own
+Approve/Deny buttons. A card that is approved shows a **Revoke `<repo>`**
+button.
+
+Type `/consents` in a Hermes chat to list active approvals, revoke by id
+(`/consents revoke <id>`), or — when requests are waiting — see the full terms
+one repo at a time and choose **Approve / Deny / Not now** through Hermes's
+interactive choice picker (`ctx.ask_choice`). If the chat started in Telegram,
+approve it in Telegram, or start a new Hermes chat and type `/consents` there.
+No typed argument such as `/consents approve` can ever approve, and if the
+picker is unavailable it changes nothing and prints the terminal command.
+
+The standalone local desktop page (`python scripts/dvc_consent_desktop.py`)
+opens a 127.0.0.1-only page with no bot and no token, using the same checks;
+**Approve all** covers only the requests and terms shown on that rendered page,
+and later arrivals wait for a refresh.
+
+**Optional Hermes Desktop notifier.** The package also ships an opt-in Hermes
+Desktop notifier (`desktop/plugin.js`) backed by a strictly read-only route
+(`GET /api/plugins/disciplined-vibe-coding/requests` — no route can approve,
+deny, or revoke). **It is off by default (`defaultEnabled: false`) until you
+turn it on.** To enable it in Hermes Desktop, switch **Disciplined Vibe
+Coding** on under **Hermes Market → Plugins** (redesign) or **Capabilities →
+Plugins** (classic) — click **Rescan** or restart Hermes Desktop if it does not
+appear right away after installing or updating. When enabled, it stays quiet
+while nothing is waiting and notifies once per new request (`ctx.os.notify`
+when Hermes is in the background, `host.notify` when Hermes is in front).
+Notifications read "Click to review, or type /consents in a Hermes chat."
+**Windows OS notifications have no action buttons**; click the notification
+body (or **Open `/consents`** on the in-app toast) to open the `/consents`
+prompt in your focused chat. If `/consents` cannot open in a chat that started
+in Telegram, approve it in Telegram or start a new Hermes chat and type
+`/consents` there. The plugin also registers a **Settings → Plugins** page
+titled **Disciplined Vibe Coding** showing **Approving DVC jobs** guidance and
+a **Review waiting approvals** button that opens `/consents`; the page never
+approves, denies, or revokes anything.
+
+No bot token is stored in this pack: phone cards use Hermes's own gateway bot.
+If Hermes lacks the internals the adapter needs, it logs an error, `request`
+reports that phone approval is not available, and the terminal `grant` command
+still works. Like `grant`, these paths stop accidents, not a determined agent.
 
 **What is sent,** with every review:
 

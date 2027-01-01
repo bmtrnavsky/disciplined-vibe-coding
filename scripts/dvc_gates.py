@@ -193,6 +193,60 @@ def check_rung_declared(workdir):
     return True, f"rung declared: {rung}"
 
 
+# Required sections for a full autonomous spec check before Build.
+SPEC_REQUIRED_SECTIONS = ("Consequences", "Alternatives considered")
+PLACEHOLDER_RE = re.compile(
+    r"^(?:todo|tbd|n/?a|none|tbc|\.{2,}|\[[^\]]*\]|<[^>]*>)$",
+    re.IGNORECASE)
+SPEC_SECTION_PROMPTS = {
+    "Consequences": "What changes or could break if we build exactly this?",
+    "Alternatives considered": "What else solves this, and why is this option stronger?",
+}
+_SPEC_PROMPT_TEXTS = frozenset(
+    " ".join(prompt.split()).casefold() for prompt in SPEC_SECTION_PROMPTS.values()
+)
+
+
+def _is_spec_section_content(line):
+    """True when a line carries real spec prose, not a blank, placeholder, or template prompt."""
+    if not _is_plan_content(line):
+        return False
+    cleaned = BULLET_RE.sub("", line.strip()).strip()
+    if PLACEHOLDER_RE.match(cleaned):
+        return False
+    return " ".join(cleaned.split()).casefold() not in _SPEC_PROMPT_TEXTS
+
+
+def check_spec_sections(workdir):
+    """Return (ok, missing_names, reason) for required spec sections."""
+    try:
+        text = (Path(workdir) / SPEC_REL).read_text(encoding="utf-8")
+    except OSError as exc:
+        return False, list(SPEC_REQUIRED_SECTIONS), f"spec unreadable ({exc})"
+    sections = _sections(text)
+    missing = []
+    for display_name in SPEC_REQUIRED_SECTIONS:
+        needle = display_name.lower()
+        matching_bodies = [body for head, body in sections
+                           if head == needle or head.startswith(needle + " ")]
+        filled = any(_is_spec_section_content(line)
+                     for body in matching_bodies for line in body)
+        if not filled:
+            missing.append(display_name)
+    if not missing:
+        return True, [], "Consequences and Alternatives considered are filled"
+    return False, missing, "missing or empty section(s): " + ", ".join(missing)
+
+
+def spec_sections_template(missing=SPEC_REQUIRED_SECTIONS):
+    """Return a short markdown fill-in template for the missing spec sections."""
+    blocks = []
+    for display_name in missing:
+        prompt = SPEC_SECTION_PROMPTS.get(display_name, "Fill in details.")
+        blocks.append(f"## {display_name}\n- {prompt}")
+    return "\n\n".join(blocks)
+
+
 def check_runner_rung(workdir):
     """Not a gate: is the declared rung within what dvc_run can honor?
 

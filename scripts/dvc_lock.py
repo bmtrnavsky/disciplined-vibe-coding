@@ -28,6 +28,7 @@ class FileLock:
         self._handle = None
 
     def acquire(self):
+        """Lock the file handle via msvcrt or flock; raise AlreadyLocked if busy and non-blocking."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         handle = open(self.path, "a+b")
         try:
@@ -62,6 +63,7 @@ class FileLock:
         return self
 
     def release(self):
+        """Unlock and close the held file handle, if any."""
         handle, self._handle = self._handle, None
         if handle is None:
             return

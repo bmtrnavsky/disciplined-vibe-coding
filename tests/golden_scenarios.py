@@ -62,7 +62,8 @@ class Session:
 
     def run(self, job="add a retry", build=BUILD_OK, extra=()):
         """One unattended run in test mode."""
-        argv = ["--job", job, "--workdir", str(self.work), "--test-mode"]
+        argv = ["--job", job, "--workdir", str(self.work), "--test-mode",
+                "--allow-thin-spec"]
         if build:
             argv += ["--build", build]
         argv += list(extra)
@@ -75,6 +76,7 @@ class Session:
         path.write_bytes(text.encode("utf-8"))
 
     def dump_saved_files(self):
+        """Append sorted workdir and history files (masking packet contents) to the transcript."""
         for base, tag in ((self.work, "work"), (self.root / "history", "history")):
             for path in sorted(base.rglob("*"), key=lambda p: p.as_posix()):
                 if not path.is_file() or path.name == "manifest.json":
@@ -190,6 +192,7 @@ def loop_objection_answered(session):
 
 
 def run_review_error(session):
+    """Simulate a reviewer error during the run."""
     with mock.patch.object(dvc_goldfish, "do_review_run",
                            side_effect=dvc_goldfish.DvcReviewError("no provider")):
         session.run()
@@ -210,6 +213,7 @@ def run_self_declared_drift(session):
 
 
 def run_crash(session):
+    """Simulate an unexpected crash inside the spec-lock gate."""
     with mock.patch.object(dvc_gates, "check_spec_locked",
                            side_effect=RuntimeError("boom")):
         session.run()
@@ -259,6 +263,7 @@ def run_grilled_fails_g2(session):
 
 
 def run_fails_g3(session):
+    """Simulate a failing G3 plan-shape gate."""
     with mock.patch.object(dvc_gates, "check_plan_shaped",
                            return_value=(False, "no plan shape")):
         session.run()

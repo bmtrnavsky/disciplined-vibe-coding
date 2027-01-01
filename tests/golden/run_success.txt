@@ -328,6 +328,15 @@ The run succeeded: all seven gates passed and the goldfish raised no standing ob
   "declarations": []
 }
 
+=== work: .pipeline/stages.jsonl
+{"format": "dvc-stage-v1", "gate": "G1", "mode": "headless", "reason": "job recorded in the spec and the lock still hashes it", "result": "PASS", "run_id": "<run>", "stage": "Define", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G2", "mode": "headless", "reason": "rung declared: micro-spec", "result": "PASS", "run_id": "<run>", "stage": "Economy", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G3", "mode": "headless", "reason": "01-add-a-retry.md: micro plan shape (# Plan ... micro)", "result": "PASS", "run_id": "<run>", "stage": "Plan", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G5", "mode": "headless", "reason": "build command exit 0", "result": "PASS", "run_id": "<run>", "stage": "Build", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G4", "mode": "headless", "reason": "goldfish loop PASS STUB /u2014 no model consulted, no standing objection", "result": "PASS", "run_id": "<run>", "stage": "Teardown", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G6", "mode": "headless", "reason": "Define, Economy, Plan, Build and Teardown all recorded PASS; this Verify maps to them", "result": "PASS", "run_id": "<run>", "stage": "Verify", "ts": "<date>"}
+{"format": "dvc-stage-v1", "gate": "G7", "mode": "headless", "reason": "spec unchanged since Define (sha256:<hex>)", "result": "PASS", "run_id": "<run>", "stage": "Verify", "ts": "<date>"}
+
 === work: .pipeline/to-spec.md
 # To-spec (micro)
 

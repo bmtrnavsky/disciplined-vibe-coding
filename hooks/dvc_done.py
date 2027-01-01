@@ -24,6 +24,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+_HOOKS_DIR = str(Path(__file__).resolve().parent)
+if _HOOKS_DIR not in sys.path:
+    sys.path.insert(0, _HOOKS_DIR)
+from dvc_hook_common import _kanban_db, _real_home, run_main
+
 PACK = Path(__file__).resolve().parent.parent
 SKIP_DIRS = {".pipeline", ".turing", ".git", "__pycache__", ".venv", "venv",
              "node_modules", ".hg", ".svn"}
@@ -34,36 +39,13 @@ CODE_EXT = {".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".c",
 STAGES = ("Define", "Economy", "Plan", "Teardown", "Build", "Verify")
 
 
-def _real_home():
-    if os.environ.get("HERMES_REAL_HOME"):
-        return Path(os.environ["HERMES_REAL_HOME"])
-    if os.name == "nt" and os.environ.get("USERPROFILE"):
-        return Path(os.environ["USERPROFILE"])
-    try:
-        import pwd
-        return Path(pwd.getpwuid(os.getuid()).pw_dir)
-    except Exception:
-        return Path.home()
-
-
-def _log_error(workdir, exc):
-    try:
-        folder = _real_home() / ".dvc" / "hooks"
-        folder.mkdir(parents=True, exist_ok=True)
-        with open(folder / "errors.log", "a", encoding="utf-8") as handle:
-            handle.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} "
-                         f"dvc_done workdir={workdir} "
-                         f"{type(exc).__name__}: {exc}\n")
-    except Exception:
-        pass
-
-
 def _state_path(task_id):
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", task_id)[:80] or "unknown"
     return _real_home() / ".dvc" / "hooks" / "done" / f"{safe}.json"
 
 
 def _load_state(task_id):
+    """Load saved hook state for a task; return empty dict if missing or unreadable."""
     try:
         data = json.loads(_state_path(task_id).read_text(encoding="utf-8"))
         if isinstance(data, dict):
@@ -74,27 +56,12 @@ def _load_state(task_id):
 
 
 def _save_state(task_id, state):
+    """Atomically write hook state JSON for a task."""
     path = _state_path(task_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + ".tmp")
     temp.write_text(json.dumps(state, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(temp, path)
-
-
-def _kanban_db():
-    candidates = []
-    if os.environ.get("HERMES_KANBAN_DB"):
-        candidates.append(Path(os.environ["HERMES_KANBAN_DB"]))
-    home = os.environ.get("HERMES_HOME", "").strip()
-    if home:
-        p = Path(home)
-        root = p.parent.parent if p.parent.name == "profiles" else p
-        candidates.append(root / "kanban.db")
-    candidates.append(_real_home() / ".hermes-home" / "kanban.db")
-    for path in candidates:
-        if path.is_file():
-            return path
-    return None
 
 
 def _card_started_at(task_id):
@@ -184,6 +151,7 @@ def _code_changed(workdir, started_at):
 
 
 def _which_git():
+    """Return the path to git on PATH, or None if not found."""
     for folder in os.environ.get("PATH", "").split(os.pathsep):
         candidate = Path(folder or ".") / ("git.exe" if os.name == "nt" else "git")
         if candidate.is_file():
@@ -192,6 +160,7 @@ def _which_git():
 
 
 def _parse_ts(text):
+    """Parse an ISO timestamp string into epoch seconds; return 0.0 if invalid."""
     try:
         return datetime.strptime(str(text), "%Y-%m-%dT%H:%M:%S%z").timestamp()
     except (ValueError, TypeError):
@@ -241,6 +210,7 @@ def _stage_check(workdir, started_at):
 
 
 def decide(payload):
+    """Return a block decision when kanban_complete runs with changed code and missing stages."""
     if payload.get("hook_event_name") != "pre_tool_call":
         return {}
     if payload.get("tool_name") != "kanban_complete":
@@ -290,6 +260,7 @@ def decide(payload):
 
 
 def _clear_state(task_id):
+    """Delete saved hook state for a task; ignore missing or unremovable files."""
     try:
         _state_path(task_id).unlink()
     except OSError:
@@ -297,20 +268,8 @@ def _clear_state(task_id):
 
 
 def main():
-    payload = {}
-    try:
-        raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
-        if raw.strip():
-            payload = json.loads(raw)
-    except Exception:
-        payload = {}
-    try:
-        answer = decide(payload if isinstance(payload, dict) else {})
-    except Exception as exc:
-        _log_error(payload.get("cwd") if isinstance(payload, dict) else "?", exc)
-        answer = {}
-    print(json.dumps(answer))
-    return 0
+    """Read a hook JSON payload from stdin, print the decision JSON, and log crashes."""
+    return run_main(decide, "dvc_done")
 
 
 if __name__ == "__main__":

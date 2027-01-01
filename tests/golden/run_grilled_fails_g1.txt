@@ -99,6 +99,9 @@ The run failed at gate G1 (define/spec-locked): spec has no "Job:" line, so the 
   "declarations": []
 }
 
+=== work: .pipeline/stages.jsonl
+{"format": "dvc-stage-v1", "gate": "G1", "mode": "headless", "reason": "spec has no /"Job:/" line, so the --job input is not recorded in it; a spec written from templates/to-spec.md needs /"Job: <the exact --job text>/" under its title", "result": "FAIL", "run_id": "<run>", "stage": "Define", "ts": "<date>"}
+
 === work: .pipeline/to-spec.md
 # To-spec
 grilled-by: grill-with-docs

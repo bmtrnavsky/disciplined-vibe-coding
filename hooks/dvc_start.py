@@ -11,13 +11,15 @@ disciplined-vibe-coding skill before writing code. It goes quiet once that
 skill's text is already in the conversation, and on questions or non-code work.
 """
 
-import json
-import os
 import re
 import sqlite3
 import sys
-import time
 from pathlib import Path
+
+_HOOKS_DIR = str(Path(__file__).resolve().parent)
+if _HOOKS_DIR not in sys.path:
+    sys.path.insert(0, _HOOKS_DIR)
+from dvc_hook_common import _kanban_db, run_main
 
 MARKERS = ("Friction contract (hard rule)", "Disciplined vibe-coding pipeline")
 CODE_KEYWORDS = re.compile(
@@ -38,47 +40,8 @@ CODE_EXT = {".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".c",
             ".kt", ".sql", ".html", ".css"}
 
 
-def _real_home():
-    if os.environ.get("HERMES_REAL_HOME"):
-        return Path(os.environ["HERMES_REAL_HOME"])
-    if os.name == "nt" and os.environ.get("USERPROFILE"):
-        return Path(os.environ["USERPROFILE"])
-    try:
-        import pwd
-        return Path(pwd.getpwuid(os.getuid()).pw_dir)
-    except Exception:
-        return Path.home()
-
-
-def _log_error(workdir, exc):
-    try:
-        folder = _real_home() / ".dvc" / "hooks"
-        folder.mkdir(parents=True, exist_ok=True)
-        with open(folder / "errors.log", "a", encoding="utf-8") as handle:
-            handle.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} "
-                         f"dvc_start workdir={workdir} "
-                         f"{type(exc).__name__}: {exc}\n")
-    except Exception:
-        pass
-
-
-def _kanban_db():
-    candidates = []
-    if os.environ.get("HERMES_KANBAN_DB"):
-        candidates.append(Path(os.environ["HERMES_KANBAN_DB"]))
-    home = os.environ.get("HERMES_HOME", "").strip()
-    if home:
-        p = Path(home)
-        root = p.parent.parent if p.parent.name == "profiles" else p
-        candidates.append(root / "kanban.db")
-    candidates.append(_real_home() / ".hermes-home" / "kanban.db")
-    for path in candidates:
-        if path.is_file():
-            return path
-    return None
-
-
 def _card(task_id):
+    """Read a kanban task's (title, body) read-only from kanban.db; None if unavailable."""
     path = _kanban_db()
     if not path:
         return None
@@ -95,6 +58,7 @@ def _card(task_id):
 
 
 def _text_of(value):
+    """Extract plain text from a string or list of message content parts."""
     if isinstance(value, str):
         return value
     if isinstance(value, list):
@@ -109,6 +73,7 @@ def _text_of(value):
 
 
 def _skill_loaded(extra):
+    """True when conversation history already contains a DVC skill marker."""
     history = extra.get("conversation_history")
     if not isinstance(history, list):
         return False
@@ -122,6 +87,7 @@ def _skill_loaded(extra):
 
 
 def _code_folder(cwd):
+    """True when ``cwd`` looks like a code project; False if a child holds its own .git."""
     folder = Path(cwd)
     if (folder / ".git").exists() or (folder / ".pipeline").is_dir():
         return True
@@ -138,6 +104,7 @@ def _code_folder(cwd):
 
 
 def _coding_job(payload):
+    """True when the hook payload represents an active coding card or coding request."""
     extra = payload.get("extra") if isinstance(payload.get("extra"), dict) else {}
     task_id = extra.get("kanban_task_id")
     if task_id:
@@ -157,6 +124,7 @@ def _coding_job(payload):
 
 
 def decide(payload):
+    """Inject the DVC skill reminder on coding jobs unless the skill is already loaded."""
     extra = payload.get("extra") if isinstance(payload.get("extra"), dict) else {}
     if _skill_loaded(extra):
         return {}
@@ -170,21 +138,8 @@ def decide(payload):
 
 
 def main():
-    payload = {}
-    try:
-        raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
-        if raw.strip():
-            payload = json.loads(raw)
-    except Exception:
-        payload = {}
-    try:
-        answer = decide(payload if isinstance(payload, dict) else {})
-    except Exception as exc:
-        _log_error(payload.get("cwd") if isinstance(payload, dict) else "?",
-                   exc)
-        answer = {}
-    print(json.dumps(answer))
-    return 0
+    """Read a hook JSON payload from stdin, print the decision JSON, and log crashes."""
+    return run_main(decide, "dvc_start")
 
 
 if __name__ == "__main__":

@@ -293,11 +293,11 @@ def _config(test_mode: bool = False, hermes_profile=None):
                 raise DvcReviewError(
                     f"--hermes-profile {hermes_profile!r} is not a Hermes "
                     "profile folder (no config.yaml)")
-            return {"hermes_profile": profile, "model": "chosen by Hermes",
+            return {"hermes_profile": str(profile), "model": "chosen by Hermes",
                     "max_tokens": cap}
         profile = dvc_hermes.installed_in()
         if profile:
-            return {"hermes_profile": profile, "model": "chosen by Hermes",
+            return {"hermes_profile": str(profile), "model": "chosen by Hermes",
                     "max_tokens": cap}
         if _stub_allowed(test_mode):
             # Tests only: the canned verdict replaces the call, nothing is sent.
@@ -377,7 +377,8 @@ def _safe_read_bytes(root: Path, path: Path, rel: str) -> bytes:
 
 
 def _assemble(workdir, spec_at_define=None, changed=None, since=None,
-              include=(), pending=(), allow_globs=(), review_mode=False):
+              include=(), pending=(), allow_globs=(), review_mode=False,
+              pending_reasons=None):
     """Build the packet entries and note every file not sent.
 
     Returns {"files": [(rel, bytes)], "inventory": [lines], "withheld_other":
@@ -386,6 +387,7 @@ def _assemble(workdir, spec_at_define=None, changed=None, since=None,
     or a review set whose every code file is withheld, raises NeedsConsent:
     the reviewer cannot see what it judges.
     """
+    # Long because: packet assembly validates spec, lock, plans, build log, and code in order.
     workdir = Path(workdir)
     root = workdir.resolve()
     files = []
@@ -452,7 +454,8 @@ def _assemble(workdir, spec_at_define=None, changed=None, since=None,
 
     plan = dvc_select.review_plan(workdir, changed=changed, since=since,
                                   include=include, pending=pending,
-                                  allow_globs=allow_globs)
+                                  allow_globs=allow_globs,
+                                  pending_reasons=pending_reasons)
     code = plan["code"]
     left_out = plan["left_out"]
     if review_mode and not code:
@@ -517,10 +520,10 @@ def _assemble(workdir, spec_at_define=None, changed=None, since=None,
 
 def _packet_files(workdir: Path, spec_at_define: bytes | None = None,
                   changed=None, since=None, include=(), pending=(),
-                  allow_globs=(), review_mode=False):
+                  allow_globs=(), review_mode=False, pending_reasons=None):
     """The packet entries as (relative path, bytes) pairs."""
     return _assemble(workdir, spec_at_define, changed, since, include, pending,
-                     allow_globs, review_mode)["files"]
+                     allow_globs, review_mode, pending_reasons)["files"]
 
 
 def _collect_outputs(workdir: Path, changed=None):
@@ -535,7 +538,8 @@ def _collect_outputs(workdir: Path, changed=None):
 
 def do_packet(workdir, spec_at_define: bytes | None = None,
               test_mode: bool = False, changed=None, since=None, include=(),
-              pending=(), allow_globs=(), review_mode=False) -> dict:
+              pending=(), allow_globs=(), review_mode=False,
+              pending_reasons=None) -> dict:
     """Assemble the fixed file set under .pipeline/packets/<hash>/.
 
     The directory name is the packet's own content hash, so the builder
@@ -547,7 +551,7 @@ def do_packet(workdir, spec_at_define: bytes | None = None,
     workdir = Path(workdir)
     cap = _max_tokens()
     assembled = _assemble(workdir, spec_at_define, changed, since, include,
-                          pending, allow_globs, review_mode)
+                          pending, allow_globs, review_mode, pending_reasons)
     files = assembled["files"]
     digest = hashlib.sha256(f"{FORMAT_PACKET}\n".encode())
     manifest_files = []
@@ -884,7 +888,8 @@ def _ask_hermes(cfg, workdir, brief, user_msg):
             f"{MODEL_ENV} does nothing inside Hermes, which picks the model; "
             "unset it and set auxiliary.dvc_reviewer.model there; failing closed")
     try:
-        reply = dvc_hermes.ask(cfg["hermes_profile"], workdir, brief, user_msg)
+        reply = dvc_hermes.ask(
+            Path(cfg["hermes_profile"]), workdir, brief, user_msg)
     except dvc_hermes.HermesReviewError as exc:
         raise DvcReviewError(f"{exc}; failing closed") from None
     print(f"goldfish reviewer model: {reply[1]}")
@@ -929,7 +934,8 @@ def do_review_run(workdir, rounds: list[str],
                   spec_at_define: bytes | None = None,
                   test_mode: bool = False, iteration: int = 0,
                   changed=None, since=None, include=(), pending=(),
-                  allow_globs=(), cfg=None, run_id=None) -> dict:
+                  allow_globs=(), cfg=None, run_id=None,
+                  pending_reasons=None) -> dict:
     """One packet, one model call PER ROUND. Returns the iteration's merged
     verdicts, the recorded calls, and the loose envelope facts.
 
@@ -944,12 +950,13 @@ def do_review_run(workdir, rounds: list[str],
     iteration selects the stub's per-iteration script; it never reaches the
     provider (a real call is identical on every iteration).
     """
+    # Long because: each round must re-check consent, audit, call, parse, and record in order.
     workdir = Path(workdir)
     cfg = cfg if cfg is not None else _config(test_mode=test_mode)
     packet = do_packet(workdir, spec_at_define, test_mode=test_mode,
                        changed=changed, since=since, include=include,
                        pending=pending, allow_globs=allow_globs,
-                       review_mode=True)
+                       review_mode=True, pending_reasons=pending_reasons)
     packet_dir = Path(packet["dir"])
     manifest = json.loads((packet_dir / "manifest.json").read_text(
         encoding="utf-8"))
@@ -958,15 +965,22 @@ def do_review_run(workdir, rounds: list[str],
     results = {}
     for i, round_name in enumerate(rounds):
         try:
-            grant = dvc_consent.check(cfg, workdir)
-            where = cfg["destination"]
+            round_cfg = {key: value for key, value in cfg.items()
+                         if key != "destination"}
+            where = dvc_consent.destination(round_cfg, workdir)
+            round_cfg["destination"] = where
+            grant = dvc_consent.check(round_cfg, workdir)
             dvc_consent.audit(grant, run_id, round_name, where, manifest["files"])
         except dvc_consent.NeedsConsent as stop:
-            if any(verdict != "PASS" for verdict, _ in results.values()):
+            if any(entry.get("verdict") != "pass" for entry in results.values()):
                 raise DvcReviewError(
                     f"round '{round_name}': approval was taken back after an "
                     f"objection was heard ({stop})") from None
             raise
+        except dvc_hermes.HermesReviewError as exc:
+            raise DvcReviewError(
+                f"round '{round_name}': could not read reviewer setting "
+                f"({exc}); failing closed") from None
         except OSError as exc:
             raise DvcReviewError(
                 f"round '{round_name}': the send log could not be written "
@@ -977,7 +991,7 @@ def do_review_run(workdir, rounds: list[str],
         if stub_script is not None:
             stub = stub_script[i] if i < len(stub_script) else "P"
         text, response_id, input_tokens, output_tokens, model = _ask_reviewer(
-            cfg, workdir, brief, round_name, packet_dir, manifest, stub, test_mode)
+            round_cfg, workdir, brief, round_name, packet_dir, manifest, stub, test_mode)
         request_hash = _request_hash(model, brief, packet_dir, manifest)
         try:
             verdicts = parse_verdicts(text, [round_name])
@@ -1192,7 +1206,7 @@ def _apply_stop_rules(workdir, state, first_failed_round, can_rework):
 
 def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
              test_mode=False, changed=None, since=None, include=(),
-             pending=(), allow_globs=(), cfg=None):
+             pending=(), allow_globs=(), cfg=None, pending_reasons=None):
     """Run rounds until no objection (PASS) or a stop rule fires (FAIL).
 
     Each iteration assembles a fresh packet from the workdir and makes one
@@ -1210,6 +1224,7 @@ def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
     changed keeps every workdir file. Raises NeedsConsent when nothing may
     be sent; state["selection"] names what was reviewed and what was not.
     """
+    # Long because: the retry loop tracks iteration counts, verdicts, and stop rules together.
     workdir = Path(workdir)
     state = new_state(run_id)
     review_number = 0
@@ -1221,7 +1236,8 @@ def run_loop(workdir, elephant_respond, run_id, spec_at_define=None,
                                  test_mode=test_mode, iteration=iteration,
                                  changed=changed, since=since, include=include,
                                  pending=pending, allow_globs=allow_globs,
-                                 cfg=cfg, run_id=run_id)
+                                 cfg=cfg, run_id=run_id,
+                                 pending_reasons=pending_reasons)
         except DvcReviewError as exc:
             return _end_on_review_error(workdir, state, exc,
                                         review_number + 1)

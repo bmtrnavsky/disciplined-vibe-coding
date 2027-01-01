@@ -221,8 +221,9 @@ def grill_parked(workdir, job_description):
     return None
 
 
-def cmd_define(workdir, job_description, should_overwrite_grilled=False):
-    """Define stage: write the short spec (or keep a grilled one) and lock it.
+def cmd_define(workdir, job_description, should_overwrite_grilled=False,
+               allow_thin_spec=False, run_id=None):
+    """Define stage: write the short spec (or keep a caller/grilled one) and lock it.
 
     Returns the spec's hash, or None when it could not be locked.
     """
@@ -231,18 +232,30 @@ def cmd_define(workdir, job_description, should_overwrite_grilled=False):
     spec = workdir / spec_rel
     spec.parent.mkdir(parents=True, exist_ok=True)
     spec_is_grilled = _spec_is_grilled(spec)
+    caller_sections_ok, caller_missing, _ = (
+        dvc_gates.check_spec_sections(workdir)
+        if spec.is_file() else (False, list(dvc_gates.SPEC_REQUIRED_SECTIONS), "")
+    )
+    caller_partial = (
+        spec.is_file() and not allow_thin_spec
+        and len(caller_missing) < len(dvc_gates.SPEC_REQUIRED_SECTIONS)
+    )
     if spec_is_grilled and not should_overwrite_grilled:
         # The grilled spec is loaded and locked, not replaced: the gates then
         # grade it as the run's spec (a job it does not record still fails G1).
         print("spec: grilled spec loaded, not overwritten (grilled-by line "
               "found); pass --overwrite-grilled-spec to replace it", flush=True)
+    elif (caller_sections_ok or caller_partial) and not should_overwrite_grilled:
+        print("spec: existing spec loaded, not overwritten "
+              "(Consequences/Alternatives considered preserved)", flush=True)
     else:
         if spec_is_grilled:
             # The flag is the only way in, and the bypass is logged (an
             # unlogged bypass is a pipeline defect).
             dvc_stage.log(workdir, "Define", "G1", "BYPASS",
                           "operator flag replaced a grilled spec",
-                          by="operator", bypass_reason="--overwrite-grilled-spec")
+                          by="operator", bypass_reason="--overwrite-grilled-spec",
+                          mode="headless" if run_id else None, run_id=run_id)
             print("spec: BYPASS — operator flag replaced a grilled spec; "
                   "logged in .pipeline/stages.jsonl", flush=True)
         spec.write_text(
@@ -307,7 +320,7 @@ def _define_spec_bytes(workdir):
 
 def cmd_teardown_review(workdir, run_id, spec_at_define, test_mode=False,
                         changed=None, since=None, include=(), pending=(),
-                        allow_globs=(), cfg=None):
+                        allow_globs=(), cfg=None, pending_reasons=None):
     """Teardown stage: run the blind review of the build output.
 
     Returns the review state; its outcome is PASS or FAIL. Raises
@@ -329,8 +342,20 @@ def cmd_teardown_review(workdir, run_id, spec_at_define, test_mode=False,
                                   spec_at_define=spec_at_define,
                                   test_mode=test_mode, changed=changed,
                                   since=since, include=include, pending=pending,
-                                  allow_globs=allow_globs, cfg=cfg)
+                                  allow_globs=allow_globs, cfg=cfg,
+                                  pending_reasons=pending_reasons)
     return state
+
+
+GATE_TO_STAGE = {
+    "G1": "Define",
+    "G2": "Economy",
+    "G3": "Plan",
+    "G4": "Teardown",
+    "G5": "Build",
+    "G6": "Verify",
+    "G7": "Verify",
+}
 
 
 def gate_or_stop(workdir, run_record, gate_id, name, gate_passed, reason, next_stage,
@@ -342,11 +367,16 @@ def gate_or_stop(workdir, run_record, gate_id, name, gate_passed, reason, next_s
     should_record=False prints the line without touching the report record --
     for Verify's own mapping line, which main() already recorded.
     """
+    result = "PASS" if gate_passed else "FAIL"
     if should_record:
         run_record["gates"].append({"id": gate_id, "name": name,
-                                   "outcome": "PASS" if gate_passed else "FAIL",
+                                   "outcome": result,
                                    "reason": reason})
-    dvc_gates.wayfinder_append(workdir, gate_id, "PASS" if gate_passed else "FAIL", reason)
+        stage_name = GATE_TO_STAGE.get(gate_id)
+        if stage_name and run_record.get("run_id"):
+            dvc_stage.log(workdir, stage_name, gate_id, result, reason,
+                          mode="headless", run_id=run_record["run_id"])
+    dvc_gates.wayfinder_append(workdir, gate_id, result, reason)
     if gate_passed:
         print(f"GATE PASS: {gate_id} {name} — {reason}.", flush=True)
         return True
@@ -656,6 +686,7 @@ def main(argv=None):
     or Ctrl-C still writes a FAILED report. One run per folder: the second
     caller exits at once with BUSY (exit 8) and is not FAILED.
     """
+    # Long because: CLI parsing, folder lock, refusal guard, and crash reporting stay together.
     parser = argparse.ArgumentParser(description="DVC autonomous run (no input)")
     parser.add_argument("--job", help="one-line job description")
     parser.add_argument("--workdir", default=".", help="build workdir")
@@ -666,6 +697,9 @@ def main(argv=None):
     parser.add_argument("--overwrite-grilled-spec", action="store_true",
                         help="replace a grilled .pipeline/to-spec.md with the "
                              "runner's micro template; the bypass is logged")
+    parser.add_argument("--allow-thin-spec", action="store_true",
+                        help="skip the check requiring filled Consequences and "
+                             "Alternatives considered sections in the spec")
     parser.add_argument("--review-only", action="store_true",
                         help="review the saved work of a NEEDS CONSENT run; "
                              "nothing is rebuilt")
@@ -782,9 +816,11 @@ def _stop_if_grill_parked(args, workdir, run_record):
                      "written and nothing was built.", 4)
 
 
-def _stop_unless_spec_defined(args, workdir, run_record):
-    """Define stage, then the runner's rung ceiling."""
-    locked_hash = cmd_define(workdir, args.job, args.overwrite_grilled_spec)
+def _stop_unless_spec_defined(args, workdir, run_record, run_id=None):
+    """Define stage, rung ceiling, and required spec sections check."""
+    locked_hash = cmd_define(
+        workdir, args.job, args.overwrite_grilled_spec,
+        allow_thin_spec=args.allow_thin_spec, run_id=run_id)
     if locked_hash is None:
         return _stop_run(workdir, run_record, "FAILED",
                          "The run failed at Define: the spec "
@@ -799,6 +835,18 @@ def _stop_unless_spec_defined(args, workdir, run_record):
         return _stop_run(workdir, run_record, "OUT OF SCOPE",
                          f"The run did not plan or build: {reason}. "
                          "The spec on disk was kept as written.", 5)
+    if not args.allow_thin_spec:
+        sections_ok, missing, section_reason = dvc_gates.check_spec_sections(workdir)
+        if not sections_ok:
+            template = dvc_gates.spec_sections_template(missing)
+            print(f"STOP: SETUP NEEDED — spec missing: {', '.join(missing)}",
+                  flush=True)
+            print(template, flush=True)
+            return _stop_run(
+                workdir, run_record, "SETUP NEEDED",
+                f"The run stopped before Build: {section_reason}. "
+                f"Fill these sections in {DEFAULT_SPEC} and rerun "
+                "(or pass --allow-thin-spec):\n\n" + template, 7)
     return None
 
 
@@ -919,6 +967,7 @@ def _parked_path(workdir):
 
 
 def _load_parked(workdir):
+    """Load saved parked-work metadata for ``workdir``; return None if missing or malformed."""
     try:
         parked = json.loads(_parked_path(workdir).read_text(encoding="utf-8"))
         parked["job"], parked["run_id"], parked["changed"], parked["kept"]
@@ -961,9 +1010,15 @@ def _add_unreviewed(workdir, job_description, changed):
                 changed.setdefault(rel, sha)
 
 
+def _matching_open_request_id(repo, where, allow=()):
+    """Return the newest pending request id matching repo, destination, and allow patterns."""
+    match = dvc_consent.find_open_request(repo, where, allow)
+    return match["id"] if match else None
+
+
 def _park_for_consent(args, workdir, run_record, spec_at_define, declared, stop,
                       cfg=None):
-    """End the run as NEEDS CONSENT (exit 4) and save what a review needs."""
+    """End the run as NEEDS CONSENT (exit 4), file/reuse a waiting request, and save review state."""
     kept = [dvc_report.LOCK_REL, "build-log.txt"]
     kept += [p.relative_to(workdir).as_posix()
              for p in (workdir / dvc_report.PLANS_REL).glob("*.md")]
@@ -973,28 +1028,58 @@ def _park_for_consent(args, workdir, run_record, spec_at_define, declared, stop,
     parked["spec"] = base64.b64encode(spec_at_define or b"").decode("ascii")
     parked["declared_during_build"] = declared
     parked["program"] = dvc_env.agent_program()
+    parked["since"] = args.since
+    parked["include"] = list(args.include or ())
     parked["kept"] = {rel: _current_hash(workdir, rel) for rel in kept}
     path = _parked_path(workdir)
     dvc_report._atomic_write_json(path, parked)
     run_record["not_sent"] = stop.not_sent
 
     scripts = Path(__file__).resolve().parent
-    where = f'--workdir "{workdir.resolve()}"'
-    review = f'python "{scripts / "dvc_run.py"}" --review-only {where}'
+    where_flag = f'--workdir "{workdir.resolve()}"'
+    review = f'python "{scripts / "dvc_run.py"}" --review-only {where_flag}'
     if args.hermes_profile:
         review += f' --hermes-profile "{args.hermes_profile}"'
     if stop.can_approve:
-        approve = f'python "{scripts / "dvc_consent.py"}" grant {where}'
-        if args.hermes_profile:
-            approve += f' --hermes-profile "{args.hermes_profile}"'
         cfg = cfg or dvc_goldfish._config(test_mode=args.test_mode,
                                           hermes_profile=args.hermes_profile)
-        if "hermes_profile" not in cfg:  # your terminal may be set up differently
-            approve += f' --base-url "{cfg["base_url"]}" --model "{cfg["model"]}"'
-        advice = (f"To approve, run this yourself in a terminal: {approve} "
-                  f"Then review the saved work: {review}")
-    else:
-        advice = "Fix that, then run the job again."
+        destination = cfg.get("destination") or dvc_consent.destination(cfg, workdir)
+        repo = dvc_consent.repo_path(workdir)
+        grant = dvc_consent.load_grant(workdir, destination)
+        allow = grant["allow"] if grant else ()
+        approve = dvc_consent.grant_command(
+            workdir, cfg, allow, hermes_profile=args.hermes_profile)
+        matching_id = None
+        filing_error = None
+        try:
+            with dvc_consent._request_lock():
+                matching_id = _matching_open_request_id(repo, destination, allow)
+                if matching_id is None:
+                    request = dvc_consent.write_request(
+                        workdir, cfg, destination, allow, dvc_env.agent_program())
+                    matching_id = request["id"]
+        except (OSError, dvc_hermes.HermesReviewError) as exc:
+            matching_id = None
+            filing_error = " ".join(str(exc).split())
+        block = dvc_consent.approval_message(
+            repo, destination, approve, request_id=matching_id, review_cmd=review)
+        if filing_error is not None:
+            request_cmd = f'python "{scripts / "dvc_consent.py"}" request {where_flag}'
+            for glob in allow:
+                request_cmd += f' --allow "{glob}"'
+            if args.hermes_profile:
+                request_cmd += f' --hermes-profile "{args.hermes_profile}"'
+            elif "hermes_profile" not in cfg:
+                request_cmd += f' --base-url "{cfg["base_url"]}" --model "{cfg["model"]}"'
+            detail = f" ({filing_error})" if filing_error else ""
+            block += (f"\nNote: the waiting request could not be filed{detail}; "
+                      f"run {request_cmd}")
+        print(f"{block}\nReason: {stop}", flush=True)
+        return _stop_run(
+            workdir, run_record, "NEEDS CONSENT",
+            f"The review is waiting, the run has not failed: {stop}. "
+            f"The build output and the review packet were kept.\n{block}", 4)
+    advice = "Fix that, then run the job again."
     print(f"STOP: NEEDS CONSENT — {stop}. {advice}", flush=True)
     return _stop_run(workdir, run_record, "NEEDS CONSENT",
                      f"The review is waiting, the run has not failed: {stop}. "
@@ -1009,7 +1094,8 @@ def _review_selection(args, workdir, cfg, run_record):
     return dvc_select.review_plan(
         workdir, changed=run_record["changed"], since=args.since,
         include=args.include, pending=dvc_report.load_pending(workdir),
-        allow_globs=allow), list(allow)
+        allow_globs=allow,
+        pending_reasons=dvc_report.load_pending_reasons(workdir)), list(allow)
 
 
 def _no_code_stop(args, workdir, run_record, selection, allow):
@@ -1042,9 +1128,63 @@ def _no_code_stop(args, workdir, run_record, selection, allow):
         "kept from an earlier review)." + advice + " Rerun with: " + command, 6)
 
 
+def _partial_pending_entries(selection):
+    """Paths and saved reasons for files withheld or left out as partial."""
+    paths = ([entry["path"] for entry in selection.get("withheld_code", [])]
+             + [entry["path"] for entry in selection.get("left_out", [])
+                if entry.get("partial")])
+    reasons = {entry["path"]: entry["why"]
+               for entry in selection.get("withheld_code", [])
+               if entry.get("why")}
+    reasons.update({entry["path"]: entry["why"]
+                    for entry in selection.get("left_out", [])
+                    if entry.get("partial") and entry.get("why")})
+    return paths, reasons
+
+
+PENDING_REVIEW_REASON = "review not yet passed"
+FAILED_REVIEW_REASON = "review failed"
+
+
+def _planned_pending_entries(selection, pending, pending_reasons, changed):
+    """Paths and reasons to persist before the first model call."""
+    planned_paths = set(pending) | set(selection.get("code", ()))
+    changed_set = set(changed or ())
+    planned_reasons = {
+        path: reason for path, reason in (pending_reasons or {}).items()
+        if not (path in changed_set and reason == dvc_select.NEEDS_OPT_IN_REASON)
+    }
+    for entry in selection.get("left_out", []):
+        if entry.get("partial"):
+            planned_paths.add(entry["path"])
+            if entry.get("why"):
+                planned_reasons[entry["path"]] = entry["why"]
+    for path in planned_paths:
+        if path in changed_set and planned_reasons.get(path) == dvc_select.NEEDS_OPT_IN_REASON:
+            planned_reasons[path] = PENDING_REVIEW_REASON
+        planned_reasons.setdefault(path, PENDING_REVIEW_REASON)
+    return planned_paths, planned_reasons
+
+
+def _save_review_pending(workdir, planned_paths, planned_reasons, selection, outcome):
+    """Persist planned, sent, and partial files with a reason for each path."""
+    sent_code = set(selection.get("sent_code", ()))
+    left_for_pending, left_reasons = _partial_pending_entries(selection)
+    all_paths = planned_paths | sent_code | set(left_for_pending)
+    kept_reasons = dict(planned_reasons)
+    if outcome.get("rule") != "review-error":
+        for path in sent_code:
+            kept_reasons[path] = FAILED_REVIEW_REASON
+    kept_reasons.update(left_reasons)
+    for path in all_paths:
+        kept_reasons.setdefault(path, PENDING_REVIEW_REASON)
+    dvc_report.save_pending(workdir, all_paths, kept_reasons)
+
+
 def _stop_unless_review_passed(args, workdir, run_record, spec_at_define,
                                declared_during_build=(), cfg=None):
     """Teardown(review) stage and gate G4."""
+    # Long because: selects, persists pending, runs review, handles consent park, and records G4.
     selection, allow = _review_selection(args, workdir, cfg, run_record)
     run_record["not_sent"] = {"withheld": [], "left_out": selection["left_out"]}
     if not selection["code"]:
@@ -1052,12 +1192,18 @@ def _stop_unless_review_passed(args, workdir, run_record, spec_at_define,
     # If the review never finishes, the report quotes the answers from here on.
     run_record["first_review_call"] = dvc_goldfish._next_call_number(workdir)
     pending = dvc_report.load_pending(workdir)
+    pending_reasons = dvc_report.load_pending_reasons(workdir)
+    planned_paths, planned_reasons = _planned_pending_entries(
+        selection, pending, pending_reasons, run_record["changed"])
+    # Save the review set before the first model call so no outage drops it.
+    dvc_report.save_pending(workdir, planned_paths, planned_reasons)
     try:
         state = cmd_teardown_review(workdir, run_record["run_id"], spec_at_define,
                                     test_mode=args.test_mode,
                                     changed=run_record["changed"],
                                     since=args.since, include=args.include,
-                                    pending=pending, allow_globs=allow, cfg=cfg)
+                                    pending=pending, allow_globs=allow, cfg=cfg,
+                                    pending_reasons=pending_reasons)
     except dvc_consent.NeedsConsent as stop:
         return _park_for_consent(args, workdir, run_record, spec_at_define,
                                  declared_during_build, stop, cfg)
@@ -1068,14 +1214,12 @@ def _stop_unless_review_passed(args, workdir, run_record, spec_at_define,
         "withheld": list(sel.get("withheld_code", []))
                     + list(sel.get("withheld_other", [])),
         "left_out": list(sel.get("left_out", []))}
-    left_for_pending = ([entry["path"] for entry in sel.get("withheld_code", [])]
-                        + [entry["path"] for entry in sel.get("left_out", [])
-                           if entry.get("partial")])
+    left_for_pending, left_reasons = _partial_pending_entries(sel)
     stub_mark = " STUB — no model consulted" if state.get("stub") else ""
     if state["outcome"]["result"] == "PASS":
         if sel.get("partial"):
             run_record["partial"] = True
-            dvc_report.save_pending(workdir, left_for_pending)
+            dvc_report.save_pending(workdir, left_for_pending, left_reasons)
             gate_or_stop(workdir, run_record, "G4", "teardown/goldfish-pass", True,
                          f"goldfish loop PASS{stub_mark}, but "
                          f"{len(left_for_pending)} file(s) were not reviewed "
@@ -1087,8 +1231,8 @@ def _stop_unless_review_passed(args, workdir, run_record, spec_at_define,
                      f"goldfish loop PASS{stub_mark}, no standing objection",
                      "Verify")
         return None
-    dvc_report.save_pending(
-        workdir, list(sel.get("sent_code", [])) + left_for_pending)
+    _save_review_pending(workdir, planned_paths, planned_reasons, sel,
+                         state.get("outcome") or {})
     gate_or_stop(workdir, run_record, "G4", "teardown/goldfish-pass", False,
                  f"goldfish loop ended in FAILURE{stub_mark} "
                  "(see objections above)",
@@ -1145,6 +1289,10 @@ def _review_saved_work(args, workdir, run_record, parked, start_time):
     for key in ("run_id", "gates", "build_cmd", "build_rc", "locked_hash",
                 "clean_code", "changed"):
         run_record[key] = parked[key]
+    if args.since is None:
+        args.since = parked.get("since")
+    if not args.include:
+        args.include = list(parked.get("include") or ())
     declared = tuple(tuple(pair) for pair in parked["declared_during_build"])
     print(f"review only: run {parked['run_id']}; nothing is rebuilt", flush=True)
     exit_code, cfg = _preflight(args, workdir, run_record)
@@ -1163,10 +1311,10 @@ def _run_pipeline(args, workdir, run_record, start_time):
     exit_code = _stop_if_grill_parked(args, workdir, run_record)
     if exit_code is not None:
         return exit_code
-    exit_code = _stop_unless_spec_defined(args, workdir, run_record)
+    run_id = dvc_goldfish.make_run_id()
+    exit_code = _stop_unless_spec_defined(args, workdir, run_record, run_id=run_id)
     if exit_code is not None:
         return exit_code
-    run_id = dvc_goldfish.make_run_id()
     run_record["run_id"] = run_id
     print(f"run: {run_id}", flush=True)
     exit_code = _stop_unless_plan_ready(args, workdir, run_record)

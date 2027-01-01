@@ -1,5 +1,69 @@
 # Changelog
 
+## 0.5.1 - 2026-12-31
+
+**You can always tell when DVC is waiting for you, and unattended jobs stop
+losing work to small hiccups.**
+
+What may need a change from you:
+
+- **Restart the Hermes gateway after installing or updating.** Otherwise the old
+  code keeps running and phone approval cards do not send.
+- **Specs need two filled sections, `Consequences` and `Alternatives
+  considered`.** Without them the unattended runner stops before Build as
+  `SETUP NEEDED` (exit 7, not FAILED) and prints a short template to fill in.
+  `--allow-thin-spec` keeps the old behavior.
+
+Approvals:
+
+- A run that stops for approval now files the waiting request itself (never a
+  grant), so the phone card, the desktop notice and `/consents` all see it. A
+  matching request is reused, so there are no duplicates.
+- `/consents` shows each waiting repo's full terms and asks **Approve / Deny /
+  Not now**. No typed argument can approve. Hermes refuses slash commands from
+  its desktop and phone apps in a chat that started in Telegram: approve in
+  Telegram, or start a new Hermes chat.
+- The waiting message names the repo and the reviewer model, always gives the
+  terminal command, and mentions Telegram only when a card was really sent.
+- Added an opt-in Hermes Desktop notifier (`desktop/plugin.js`, off until you
+  turn it on) with a settings page that explains how to approve. Its backend
+  route only reads waiting requests; no route can approve, deny or revoke.
+  Windows notifications have no buttons; click one to open `/consents`. This
+  part is covered by automated tests with a stand-in for Hermes Desktop; the
+  Windows notification has not been confirmed by hand yet.
+
+Fixed:
+
+- `dvc_consent.py request` crashed when DVC ran from a Hermes profile without
+  `--hermes-profile`.
+- **Approve all** on the local desktop page approved requests that arrived after
+  the page was opened. It now covers only what the page showed.
+- The local desktop page looks up the request ID it receives among the waiting
+  requests, so text from a browser never becomes part of a file path. This
+  clears every open GitHub code scanning alert.
+- A new file held back for lack of an approved `--allow` pattern could be sent by
+  the next job. It now stays held back until a pattern covers it or a later
+  build changes it.
+- A reviewer outage, or a resume after `--since`, could drop files that still
+  needed review, so a later job passed without them. They now stay in line.
+- The reviewer setting is read again before each review round. If it no longer
+  matches the approval, nothing more is sent.
+- A brief failure to read Hermes settings no longer discards a waiting request,
+  and failing to file one no longer fails the run.
+- A phone card no longer says an approval did not save when it did.
+- Building or tapping a phone card no longer freezes the gateway while Hermes
+  settings are read.
+- The unattended runner writes its own stage log as each gate gives its result,
+  so the optional done hook no longer refuses a job that passed.
+
+Also: shared helpers for the two Python hooks (`hooks/dvc_hook_common.py`) and
+for file writes (`scripts/dvc_files.py`), descriptions on every longer function,
+and a test check that the suite leaves the real `~/.dvc` unchanged.
+
+Known limits: an approval gate stops accidents and ordinary agent calls, not a
+program running as you on your own computer. See `SECURITY.md` and
+`docs/HARDENING.md`.
+
 ## 0.5.0 - 2026-12-30
 
 **You can approve a waiting repo from your phone or a local desktop page.** The
