@@ -23,7 +23,10 @@ of loops, one per Define-to-Verify pass, and exits 1 on any of:
    a FAIL, and a new loop starts with Define right after a Verify pass;
 4. a Build with no Teardown PASS or BYPASS since the last Define, Economy or
    Plan record — the pre-build review gate the doctrine requires, so a
-   re-plan needs a fresh teardown.
+   re-plan needs a fresh teardown;
+5. a loop that recorded Define PASS while `.pipeline/spec.lock` is missing or
+   no longer hashes `.pipeline/to-spec.md` — a Define BYPASS needs no lock,
+   and `log` already refuses a Define PASS with no current lock.
 
 Every PASS is still self-attested: `check` proves a record was written, not
 that the review behind it was good.
@@ -42,10 +45,16 @@ import sys
 import time
 from pathlib import Path
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
 STAGES = ("Define", "Economy", "Plan", "Teardown", "Build", "Verify")
 HEADLESS_STAGES = ("Define", "Economy", "Plan", "Build", "Teardown", "Verify")
 SPEC_OR_PLAN = ("Define", "Economy", "Plan")
 LOG_REL = ".pipeline/stages.jsonl"
+SPEC_REL = ".pipeline/to-spec.md"
+LOCK_REL = ".pipeline/spec.lock"
 FORMAT = "dvc-stage-v1"
 
 # The plan digest leaves out exactly two kinds of bookkeeping: the Status
@@ -85,6 +94,43 @@ def _append_entry(workdir, stage_entry):
     return stage_entry
 
 
+def _spec_lock_problem(workdir):
+    """Why ``.pipeline/spec.lock`` does not cover ``.pipeline/to-spec.md``; None if it does.
+
+    Fails closed: a missing or unreadable lock, spec or spec_lock module
+    returns the reason instead of a pass.
+    """
+    try:
+        from spec_lock import lock_path_for, read_lock, sha256_file
+    except Exception as exc:  # fail closed when the module cannot be imported
+        return (f"{LOCK_REL} cannot be checked: spec_lock module unreadable "
+                f"({exc}); run `python spec_lock.py --workdir . lock`")
+    try:
+        lock = read_lock(lock_path_for(workdir))
+    except FileNotFoundError:
+        return (f"{LOCK_REL} is missing; it must hold the sha256 of {SPEC_REL} "
+                "— run `python spec_lock.py --workdir . lock`")
+    except OSError as exc:
+        return (f"{LOCK_REL} is unreadable ({exc.strerror or type(exc).__name__}); "
+                f"it must hold the sha256 of {SPEC_REL} — run "
+                "`python spec_lock.py --workdir . lock`")
+    except ValueError as exc:
+        return (f"{LOCK_REL} is not a valid lock ({type(exc).__name__}); it must "
+                f"hold the sha256 of {SPEC_REL} — run "
+                "`python spec_lock.py --workdir . lock`")
+    try:
+        current = sha256_file(Path(workdir) / SPEC_REL)
+    except OSError as exc:
+        return (f"{SPEC_REL} is unreadable ({exc.strerror or type(exc).__name__}); "
+                f"{LOCK_REL} cannot hash it — run `python spec_lock.py --workdir . lock`")
+    if lock.get("sha256") != current:
+        return (f"{LOCK_REL} does not hash {SPEC_REL} "
+                f"(lock {str(lock.get('sha256'))[:12]} != current {current[:12]}); "
+                "run `python spec_lock.py --workdir . lock` or "
+                "`python spec_lock.py --workdir . declare --by NAME --why REASON`")
+    return None
+
+
 def log(workdir, stage_name, gate, result, reason="", by="", bypass_reason="", plan=None,
         mode=None, run_id=None):
     """Record one stage exit. Returns the record written.
@@ -92,6 +138,7 @@ def log(workdir, stage_name, gate, result, reason="", by="", bypass_reason="", p
     plan= binds the record to a plan file's digest, which is how a Teardown
     pass proves it reviewed this plan body (to-tickets check reads it).
     mode="headless" with run_id= is set by dvc_run.py only (no CLI flag).
+    A Define PASS is refused unless the spec lock hashes the to-spec on disk.
     """
     if stage_name not in STAGES:
         raise SystemExit(f"unknown stage {stage_name!r}; one of {', '.join(STAGES)}")
@@ -100,6 +147,10 @@ def log(workdir, stage_name, gate, result, reason="", by="", bypass_reason="", p
     if result == "BYPASS" and not (by.strip() and bypass_reason.strip()):
         raise SystemExit("a bypass needs --by and --why: an unlogged bypass is a "
                          "pipeline defect")
+    if stage_name == "Define" and result == "PASS":
+        lock_problem = _spec_lock_problem(workdir)
+        if lock_problem:
+            raise SystemExit(f"refusing Define PASS: {lock_problem}")
     stage_entry = {"format": FORMAT, "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                    "stage": stage_name, "gate": gate, "result": result,
                    "reason": reason}
@@ -232,6 +283,17 @@ def _stage_never_logged(loop, required, before):
             "unlogged bypass")
 
 
+def _define_pass_without_lock(loop, workdir):
+    """A loop that recorded Define PASS with no spec lock hashing the spec."""
+    if not any(stage_entry["stage"] == "Define"
+               and stage_entry.get("result") == "PASS" for stage_entry in loop):
+        return None
+    problem = _spec_lock_problem(workdir)
+    if problem:
+        return f"spec lock: Define PASS was recorded but {problem}"
+    return None
+
+
 def _is_headless_loop(loop):
     """True only when every entry in the loop is a headless runner record."""
     return bool(loop) and all(
@@ -290,8 +352,14 @@ def check(workdir, before=None):
         log_is_clean, reason = _check_loop(loop, STAGES)
         if not log_is_clean:
             return False, f"loop {loop_number} of {loop_count}: {reason}"
+        reason = _define_pass_without_lock(loop, workdir)
+        if reason:
+            return False, f"loop {loop_number} of {loop_count}: {reason}"
     log_is_clean, reason = _check_loop(loops[-1], required, stage_limit if before else None, before)
     if not log_is_clean:
+        return False, (f"loop {loop_count} of {loop_count}: {reason}" if loop_count > 1 else reason)
+    reason = _define_pass_without_lock(loops[-1], workdir)
+    if reason:
         return False, (f"loop {loop_count} of {loop_count}: {reason}" if loop_count > 1 else reason)
 
     bypasses = sum(1 for r in records if r.get("result") == "BYPASS")

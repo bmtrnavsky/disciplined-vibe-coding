@@ -333,6 +333,9 @@ def cli_stage(session):
     stage("bypass without reason", "bypass", "--stage", "Define", "--gate", "G1",
           "--by", " ", "--why", " ")
     log("Define", "G1", "PASS")
+    session.put(".pipeline/to-spec.md", "# To-spec\n\nJob: probe\n")
+    session.call("lock spec", spec_lock.main, ["--workdir", workdir, "lock"])
+    log("Define", "G1", "PASS")
     stage("check before Plan", "check", "--before", "Plan")
     stage("check all, missing", "check")
     stage("check bad stage name", "check", "--before", "Nope")

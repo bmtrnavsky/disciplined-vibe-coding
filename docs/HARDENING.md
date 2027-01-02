@@ -106,6 +106,7 @@ is under `## 0.3.3`).
 | A Build logged during a failed Verify is not "ahead" on the rework check | `test_before_build_during_verify_rework` |
 | A defect in an earlier loop is reported, not hidden by the last loop | `test_closed_loop_defect_is_reported` |
 | `dvc_stage.py check` exit codes for the loop rules | `test_cli_exit_codes` |
+| Define PASS refused without a spec lock that hashes the to-spec; check() fails on missing or stale lock; Define BYPASS still records | `test_define_pass_without_a_lock_is_refused`, `test_define_pass_with_a_stale_lock_is_refused`, `test_define_pass_refused_when_lock_module_unreadable`, `test_define_pass_refused_when_lock_is_broken`, `test_check_fails_on_a_hand_written_define_pass_with_no_lock`, `test_check_fails_when_lock_no_longer_hashes_the_spec`, `test_matching_lock_lets_log_and_check_pass`, `test_define_bypass_without_a_lock_still_records` |
 | Publish: approval alone does not publish; a recorded Teardown pass is required | `test_check_fails_without_teardown` |
 | Publish: a Teardown pass with no plan digest refuses | `test_teardown_without_plan_digest_fails` |
 | Publish: a later Teardown FAIL, or a re-plan, voids the pass | `test_failed_or_stale_teardown_fails` |

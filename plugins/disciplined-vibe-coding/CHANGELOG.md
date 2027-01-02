@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.2 - 2027-01-01
+
+**A hand-run build can no longer record Define PASS without locking its spec.**
+
+Fixed:
+
+- `scripts/dvc_stage.py log` refuses a `Define PASS` unless `.pipeline/spec.lock`
+  exists in the workdir and hashes `.pipeline/to-spec.md`; the refusal names
+  both files and `python spec_lock.py --workdir . lock`. A logged `BYPASS`
+  still records, and the check fails closed on an unreadable lock or module.
+- `scripts/dvc_stage.py check` fails a loop that recorded `Define PASS` with no
+  lock, or with a lock that no longer hashes the to-spec on disk at check time;
+  a `Define BYPASS` needs no lock.
+- `SKILL.md` now tells builders running the stages outside `dvc_run.py` to run
+  `spec_lock.py --workdir <workdir> lock` before recording Define PASS, and
+  `declare --by NAME --why REASON` after any later change to the to-spec.
+
 ## 0.5.1 - 2026-12-31
 
 **You can always tell when DVC is waiting for you, and unattended jobs stop
