@@ -2,7 +2,7 @@
 name: disciplined-vibe-coding
 description: Run any coding task through Intake, Define, Economy gate, Plan, Teardown, Build, Verify, Commit — with Wayfinder tracking riding along. Use at the start of any build, fix, or multi-session project.
 phase: Any
-version: 0.5.1
+version: 0.5.2
 ---
 
 # Disciplined vibe-coding pipeline — end to end
@@ -118,6 +118,12 @@ the budget — 3 questions a round, 3 rounds a session, at most 9. Routine moves
 (obvious fix, single-file change) get a 3-line micro-spec, not the full
 artifact.
 Template: `templates/to-spec.md`.
+
+After `to-spec.md` is written and before recording Define PASS, a builder
+running the stages outside `dvc_run.py` runs
+`python <plugin>/spec_lock.py --workdir <workdir> lock`; after any later change
+to the to-spec, run `declare --by NAME --why REASON`. `dvc_stage.py` refuses
+a Define PASS without a lock that hashes the spec, and `check` fails on one.
 
 The elephant drafts here. The goldfish has not entered yet.
 

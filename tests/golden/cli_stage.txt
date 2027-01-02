@@ -46,6 +46,19 @@ $ bypass without reason
 --- SystemExit 'a bypass needs --by and --why: an unlogged bypass is a pipeline defect'
 $ log Define PASS
 --- stdout
+
+--- stderr
+
+--- SystemExit 'refusing Define PASS: .pipeline/spec.lock is missing; it must hold the sha256 of .pipeline/to-spec.md — run `python spec_lock.py --workdir . lock`'
+$ lock spec
+--- stdout
+locked .pipeline/to-spec.md sha256:<hex>
+
+--- stderr
+
+--- returned 0
+$ log Define PASS
+--- stdout
 PASS recorded: Define G1
 
 --- stderr
@@ -223,6 +236,14 @@ PASS recorded: Teardown G4
 --- stderr
 
 --- returned 0
+=== work: .pipeline/spec.lock
+{
+  "spec": ".pipeline/to-spec.md",
+  "sha256": "<hex>",
+  "locked_at": <epoch>,
+  "declarations": []
+}
+
 === work: .pipeline/stages.jsonl
 {"format": "dvc-stage-v1", "gate": "G1", "reason": "", "result": "PASS", "stage": "Define", "ts": "<date>"}
 {"format": "dvc-stage-v1", "gate": "G2", "reason": "", "result": "PASS", "stage": "Economy", "ts": "<date>"}
@@ -234,6 +255,11 @@ PASS recorded: Teardown G4
 {"format": "dvc-stage-v1", "gate": "G3", "reason": "", "result": "PASS", "stage": "Plan", "ts": "<date>"}
 {"format": "dvc-stage-v1", "gate": "G2", "reason": "", "result": "PASS", "stage": "Economy", "ts": "<date>"}
 {"format": "dvc-stage-v1", "gate": "G4", "plan": "plan.md", "plan_digest": "<hex>", "reason": "", "result": "PASS", "stage": "Teardown", "ts": "<date>"}
+
+=== work: .pipeline/to-spec.md
+# To-spec
+
+Job: probe
 
 === work: plan.md
 # Plan

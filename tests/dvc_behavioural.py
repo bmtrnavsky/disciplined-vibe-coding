@@ -1286,6 +1286,15 @@ def write_stage_log(work, *records):
     return path
 
 
+def write_locked_spec(work, text="# To-spec (micro)\n\nJob: probe\n\nrung: micro-spec\n"):
+    """Write ``work/.pipeline/to-spec.md`` and its lock; return the spec path."""
+    spec = work / ".pipeline" / "to-spec.md"
+    spec.parent.mkdir(parents=True, exist_ok=True)
+    spec.write_text(text, encoding="utf-8")
+    spec_lock.cmd_lock(str(work), ".pipeline/to-spec.md")
+    return spec
+
+
 class TestStageGateLog(unittest.TestCase):
     """M2: the interactive stage log is checkable, and the pre-build gate
     (M1) is one of its rules."""
@@ -1298,6 +1307,7 @@ class TestStageGateLog(unittest.TestCase):
 
     def test_full_pass_sequence_passes(self):
         with fresh_workdir() as work:
+            write_locked_spec(work)
             write_stage_log(work, *(stage_record(s) for s in dvc_stage.STAGES))
             passed, why = dvc_stage.check(work)
             self.assertTrue(passed, why)
@@ -1307,15 +1317,92 @@ class TestStageGateLog(unittest.TestCase):
                   stage_record("Plan", "G3", "FAIL"), stage_record("Teardown"),
                   stage_record("Build"), stage_record("Verify")]
         with fresh_workdir() as work:
+            write_locked_spec(work)
             write_stage_log(work, *failed)
             passed, why = dvc_stage.check(work)
             self.assertFalse(passed)
             self.assertIn("G3", why)
         with fresh_workdir() as work:
+            write_locked_spec(work)
             write_stage_log(work, *(failed[:3] + [stage_record(
                 "Plan", "G3", "BYPASS", by="Brad", why="probe")] + failed[3:]))
             passed, why = dvc_stage.check(work)
             self.assertTrue(passed, why)
+
+    def test_define_pass_without_a_lock_is_refused(self):
+        with fresh_workdir() as work:
+            write_locked_spec(work)
+            (work / ".pipeline" / "spec.lock").unlink()
+            with self.assertRaises(SystemExit) as ctx:
+                dvc_stage.log(work, "Define", "G1", "PASS", "no lock")
+            message = str(ctx.exception)
+            self.assertIn(".pipeline/spec.lock", message)
+            self.assertIn(".pipeline/to-spec.md", message)
+            self.assertIn("python spec_lock.py --workdir . lock", message)
+            self.assertFalse((work / ".pipeline" / "stages.jsonl").exists())
+
+    def test_define_pass_with_a_stale_lock_is_refused(self):
+        with fresh_workdir() as work:
+            spec = write_locked_spec(work)
+            spec.write_text("changed after lock\n", encoding="utf-8")
+            with self.assertRaises(SystemExit) as ctx:
+                dvc_stage.log(work, "Define", "G1", "PASS", "stale lock")
+            self.assertIn("spec.lock", str(ctx.exception))
+            self.assertFalse((work / ".pipeline" / "stages.jsonl").exists())
+
+    def test_define_pass_refused_when_lock_module_unreadable(self):
+        with fresh_workdir() as work:
+            write_locked_spec(work)
+            with mock.patch.dict(sys.modules, {"spec_lock": None}):
+                with self.assertRaises(SystemExit) as ctx:
+                    dvc_stage.log(work, "Define", "G1", "PASS", "no module")
+            self.assertIn("spec.lock", str(ctx.exception))
+
+    def test_define_pass_refused_when_lock_is_broken(self):
+        with fresh_workdir() as work:
+            write_locked_spec(work)
+            (work / ".pipeline" / "spec.lock").write_text("{}", encoding="utf-8")
+            with self.assertRaises(SystemExit) as ctx:
+                dvc_stage.log(work, "Define", "G1", "PASS", "broken lock")
+            self.assertIn("not a valid lock", str(ctx.exception))
+
+    def test_check_fails_on_a_hand_written_define_pass_with_no_lock(self):
+        with fresh_workdir() as work:
+            write_locked_spec(work)
+            (work / ".pipeline" / "spec.lock").unlink()
+            write_stage_log(work, *(stage_record(s) for s in dvc_stage.STAGES))
+            passed, why = dvc_stage.check(work)
+            self.assertFalse(passed)
+            self.assertIn("spec lock", why)
+
+    def test_matching_lock_lets_log_and_check_pass(self):
+        with fresh_workdir() as work:
+            write_locked_spec(work)
+            for stage in dvc_stage.STAGES:
+                dvc_stage.log(work, stage, "G?", "PASS", "locked spec")
+            passed, why = dvc_stage.check(work)
+            self.assertTrue(passed, why)
+
+    def test_check_fails_when_lock_no_longer_hashes_the_spec(self):
+        with fresh_workdir() as work:
+            spec = write_locked_spec(work)
+            write_stage_log(work, *(stage_record(s) for s in dvc_stage.STAGES))
+            passed, why = dvc_stage.check(work)
+            self.assertTrue(passed, why)
+            spec.write_text("edited after Define PASS\n", encoding="utf-8")
+            passed, why = dvc_stage.check(work)
+            self.assertFalse(passed)
+            self.assertIn("spec lock", why)
+
+    def test_define_bypass_without_a_lock_still_records(self):
+        with fresh_workdir() as work:
+            record = dvc_stage.log(work, "Define", "G1", "BYPASS",
+                                   "spec waived", by="Brad", bypass_reason="test")
+            for stage in dvc_stage.STAGES[1:]:
+                dvc_stage.log(work, stage, "G?", "PASS", "after bypass")
+            passed, why = dvc_stage.check(work)
+            self.assertTrue(passed, why)
+            self.assertEqual(record["result"], "BYPASS")
 
     def test_bypass_cannot_be_written_without_who_and_why(self):
         with fresh_workdir() as work:
@@ -1341,6 +1428,7 @@ class TestStageGateLog(unittest.TestCase):
     def test_before_build_refuses_a_missing_or_failed_gate(self):
         """The in-the-moment gate: execute asks before Build, not after."""
         with fresh_workdir() as work:
+            write_locked_spec(work)
             write_stage_log(work, stage_record("Define"), stage_record("Economy"),
                             stage_record("Plan", "G3", "FAIL"))
             passed, why = dvc_stage.check(work, "Build")
@@ -1369,6 +1457,7 @@ class TestStageLoops(unittest.TestCase):
               ("Build",), ("Plan",), ("Teardown",), ("Build",), ("Verify",))
 
     def _check(self, work, rows, before=None):
+        write_locked_spec(work)
         write_stage_log(work, *(stage_record(*row) for row in rows))
         return dvc_stage.check(work, before)
 
@@ -1440,6 +1529,7 @@ class TestStageLoops(unittest.TestCase):
     def test_cli_exit_codes(self):
         for rows, code in ((self.REWORK, 0), (self.REWIND, 1)):
             with fresh_workdir() as work:
+                write_locked_spec(work)
                 write_stage_log(work, *(stage_record(*row) for row in rows))
                 with redirect_stdout(io.StringIO()):
                     self.assertEqual(
@@ -5014,6 +5104,10 @@ class TestOptionalHooks(unittest.TestCase):
             encoding="utf-8")
         subprocess.run([sys.executable, str(self.work / "outside.py")],
                        cwd=self.work, check=True)
+        spec = self.work / ".pipeline" / "to-spec.md"
+        spec.parent.mkdir(parents=True, exist_ok=True)
+        spec.write_text("# To-spec (micro)\n\nJob: Fix app\n", encoding="utf-8")
+        self.assertEqual(spec_lock.cmd_lock(str(self.work), ".pipeline/to-spec.md"), 0)
         for stage, gate in self.FULL:
             subprocess.run([sys.executable, str(ROOT / "scripts" / "dvc_stage.py"),
                             "--workdir", str(self.work), "log", "--stage", stage,

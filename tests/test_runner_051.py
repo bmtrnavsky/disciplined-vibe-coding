@@ -24,6 +24,7 @@ import dvc_hermes as hermes  # noqa: E402
 import dvc_report as report  # noqa: E402
 import dvc_run as runner  # noqa: E402
 import dvc_select as selection  # noqa: E402
+import spec_lock  # noqa: E402
 
 LOCAL_APPROVAL = {"actor": "test-person", "via": "desktop"}
 
@@ -486,9 +487,17 @@ class TestRunnerStageLogWithDoneHook(RunnerBaseCase):
         decision = self._done_decision("card-fail", started_at)
         self.assertEqual(decision.get("action"), "block")
 
+    def _lock_spec(self, folder):
+        """Write a to-spec in ``folder`` and lock it for Define PASS records."""
+        spec = folder / ".pipeline" / "to-spec.md"
+        spec.parent.mkdir(parents=True, exist_ok=True)
+        spec.write_text("# To-spec (micro)\n\nJob: probe\n", encoding="utf-8")
+        self.assertEqual(spec_lock.cmd_lock(str(folder), ".pipeline/to-spec.md"), 0)
+
     def test_interactive_and_missing_run_id_still_require_pre_build_teardown(self):
         import dvc_stage
         interactive_dir = self._make_folder("interactive")
+        self._lock_spec(interactive_dir)
         for stage, gate in (("Define", "G1"), ("Economy", "G2"), ("Plan", "G3"),
                             ("Build", "G5"), ("Teardown", "G4"), ("Verify", "G7")):
             dvc_stage.log(interactive_dir, stage, gate, "PASS", "out of order")
@@ -497,6 +506,7 @@ class TestRunnerStageLogWithDoneHook(RunnerBaseCase):
         self.assertIn("pre-build gate", reason)
 
         spoof_dir = self._make_folder("spoof")
+        self._lock_spec(spoof_dir)
         for stage, gate in (("Define", "G1"), ("Economy", "G2"), ("Plan", "G3"),
                             ("Build", "G5"), ("Teardown", "G4"), ("Verify", "G7")):
             dvc_stage.log(spoof_dir, stage, gate, "PASS", "no run id", mode="headless")
@@ -507,6 +517,7 @@ class TestRunnerStageLogWithDoneHook(RunnerBaseCase):
     def test_headless_check_before_uses_headless_stage_order(self):
         import dvc_stage
         headless_dir = self._make_folder("headless-before")
+        self._lock_spec(headless_dir)
         for stage, gate in (("Define", "G1"), ("Economy", "G2"), ("Plan", "G3")):
             dvc_stage.log(headless_dir, stage, gate, "PASS", "ok",
                           mode="headless", run_id="run-1")
